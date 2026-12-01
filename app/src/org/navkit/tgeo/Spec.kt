@@ -128,7 +128,7 @@ class Spec private constructor() {
         @JvmStatic
         fun defaultVisible(key: String?): Boolean {
             if (key == null) return true
-            if (Cfg.K_DEBUG == key) return false
+            if (Cfg.K_DEBUG == key || org.navkit.core.AppSlimmer.K_SLIM_AUTO == key) return false
             if (K_TOOL_PRESET == key) return false
             if (DEFAULT_OFF.contains(key)) return false
             if (key.startsWith(K_TAB)) {
@@ -415,18 +415,11 @@ class Spec private constructor() {
             // 修复后的长度：2 + ids.length + (ids.length == 0 ? 1 : 0)，
             // 依次写 [0] 总开关、[1] preset、[2] 占位 或 [2..ids.length+1] 逐项 ——
             // 三个写入点互不重叠，preset 不会再被覆盖。
-            val tools = ArrayList<Row>(2 + ids.size + (if (ids.isEmpty()) 1 else 0))
+            val tools = ArrayList<Row>(1 + ids.size + (if (ids.isEmpty()) 1 else 0))
             tools.add(
                 Row(
-                    K_TOOLS, "显示首页工具宫格",
-                    "关闭后首页不再显示驾车 / 公交地铁 / 打车等工具入口。", true
-                )
-            )
-            tools.add(
-                Row(
-                    K_TOOL_PRESET, "只保留常用入口（前 " + TOOL_PRESET_COUNT + " 个）",
-                    "腾讯首次会把十几个偏好工具写进首页，把宫格填满。开启后按它自己的顺序只留前 " +
-                        TOOL_PRESET_COUNT + " 个，其余收入「更多工具」。", true
+                    K_TOOLS, "首页工具宫格",
+                    "打开 = 显示工具宫格，关闭 = 隐藏整个工具区。", true
                 )
             )
             if (ids.isEmpty()) {
@@ -441,7 +434,7 @@ class Spec private constructor() {
                     val label = if (titles[i].isEmpty()) ids[i] else titles[i]
                     tools.add(
                         Row(
-                            K_TOOL + ids[i], "显示「" + label + "」",
+                            K_TOOL + ids[i], label,
                             if (label == ids[i]) null else "工具 ID：" + ids[i], false
                         )
                     )
@@ -450,71 +443,64 @@ class Spec private constructor() {
 
             val arr = arrayOf(
                 Cat(
-                    CAT_BAR, "底部入口栏",
-                    "首页 / 探索 / 行程 / 我的。勾选为显示；隐藏后剩余入口均分。", bar.toTypedArray()
-                ),
-                Cat(
-                    CAT_TOOLS, "首页工具宫格",
-                    "按工具 ID 逐项控制。关闭整块时所有工具入口一起隐藏。", tools.toTypedArray()
-                ),
-                Cat(
-                    CAT_HOME, "首页通勤地址与信息流",
-                    "「设置家 / 设置公司」那一行，以及首页下方那一串推荐卡片（打车券 / 添加桌面 / 新人福利…）。",
+                    CAT_HOME, "首页",
+                    "所有开关统一：打开 = 显示保留，关闭 = 去除隐藏。",
                     arrayOf(
-                        Row(K_HOME_FAV, "显示「设置家 / 设置公司」", null, true),
-                        Row(
-                            K_HOME_FEED, "显示下方推荐信息流卡片",
-                            "关掉后首页下方那一串运营卡片不再出现。", true
-                        ),
-                        Row(
-                            K_HOME_BANNER, "显示首页悬浮活动横幅",
-                            "例如「新人专属」礼物图和动画推广，默认隐藏。", true
-                        )
+                        Row(K_SEEK_CHIPS, "搜索框上方快捷入口", "问一问、厕所、超市、美食等横向入口。", false),
+                        Row(K_HOME_FAV, "设置家 / 设置公司", null, false),
+                        Row(K_HOME_FEED, "下方推荐信息流卡片", "关闭后首页下方运营推荐卡片不再出现。", false),
+                        Row(K_HOME_BANNER, "首页悬浮活动横幅", "例如「新人专属」礼物图与动画推广。", false)
                     )
                 ),
                 Cat(
-                    CAT_CONTENT, "内容模块", "按数据层拦截，关闭后模块不再渲染，不留白。", arrayOf(
-                        Row(
-                            K_LOOK_AND_LOOK, "地点详情「大家都在看」",
-                            "关掉后地点详情页不再出现「看过「X」的人还看过」推荐模块。", true
-                        )
+                    CAT_TOOLS, "首页工具",
+                    "打开 = 显示对应工具，关闭 = 去除隐藏。", tools.toTypedArray()
+                ),
+                Cat(
+                    CAT_CONTENT, "地点详情", "打开 = 显示保留，关闭 = 去除隐藏（不留白）。", arrayOf(
+                        Row(K_LOOK_AND_LOOK, "大家都在看推荐", "关闭后地点详情页不再出现「看过该地的人还看过」。", false)
                     )
                 ),
                 Cat(
-                    CAT_MINE, "「我的」页",
-                    "按卡片数据层拦截（模板 81/82/76/84/41），关闭后组件不会创建，不留空卡片。", arrayOf(
-                        Row(K_MY_POINTS, "积分中心", null, true),
-                        Row(K_MY_FAVORITES, "收藏所在快捷入口整排", "关闭后整排与占位一起消失。", true),
-                        Row(K_MY_PERSONALIZATION, "个性化设置", null, true),
-                        Row(K_MY_MINIPROGRAM, "我的小程序", null, true),
-                        Row(K_MY_VEHICLE, "我的车辆", null, true),
-                        Row(K_MY_ACTIVITY_ZONE, "活动专区", null, true)
-                    )
-                ),
-                Cat(
-                    CAT_MAP, "地图控件与 POI",
-                    "按业务类别控制主页 POI，默认全部显示。分类只过滤原生点样式，保留路名与未知类别；" +
-                        "搜索、导航恢复原生样式。基础标注总开关关闭时，各类别也不会显示。",
+                    CAT_MAP, "地图图层",
+                    "打开 = 显示保留，关闭 = 去除隐藏（保留路名与地名）；部分标注修改需重开腾讯生效。",
                     arrayOf(
-                        Row(K_MAP_ICONS, "显示主页地图图标控件", "图层、路况、缩放、定位等原生控件。", true),
-                        Row(K_MAP_ANNOTATIONS, "显示主页底图标注（POI 与路名）", "关闭会同时隐藏普通店名、地名与路名；仅主页生效，搜索和导航保留原生显示。", true),
+                        Row(K_MAP_ICONS, "主页地图图标控件", "图层、路况、缩放、定位等原生控件。", false),
+                        Row(K_MAP_ANNOTATIONS, "主页底图标注（POI 与路名总开关）", "关闭会隐藏普通店名、地名与路名；仅主页生效。", true),
                         *TmapPoiStyles.KEYS.mapIndexed { i, key ->
-                            Row(key, "显示${TmapPoiStyles.TITLES[i]} POI", "主页业务标注；保留搜索结果与导航。无法识别的图标保持原样。", false)
+                            Row(key, "显示${TmapPoiStyles.TITLES[i]} POI", "主页业务标注；保留搜索结果与导航。", false)
                         }.toTypedArray(),
-                        Row(K_POI_RICH, "POI 富信息气泡", "实验项：兴趣点附加信息，不影响搜索结果。", false),
+                        Row(K_POI_RICH, "POI 富信息气泡", "实验项：兴趣点附加信息。", false),
                         Row(K_POI_APP_RICH, "应用 POI 富信息", "实验项：应用层兴趣点气泡。", false),
-                        Row(K_POI_BUILDING, "建筑 POI 富信息", "控制建筑附加信息，不控制普通立体楼块。", false),
-                        Row(K_POI_3D, "3D POI", "控制原生立体兴趣点效果；普通店名与楼块仍由底图显示。", false),
-                        Row(K_POI_LANDMARK, "3D 地标", "控制原生地标模型；普通立体建筑不属于地标。", false),
-                        Row(
-                            K_SEEK_CHIPS, "显示搜索框上方快捷入口",
-                            "问一问、厕所、超市、美食等横向入口。", true
-                        )
+                        Row(K_POI_BUILDING, "建筑 POI 富信息", "控制建筑附加信息。", false),
+                        Row(K_POI_3D, "3D POI", "控制原生立体兴趣点效果。", false),
+                        Row(K_POI_LANDMARK, "3D 地标", "控制原生地标模型。", false)
                     )
                 ),
                 Cat(
-                    CAT_DIAG, "诊断", "腾讯地图 11.7.0 适配；部分开关改动后重开腾讯地图生效。",
+                    CAT_MINE, "我的页",
+                    "打开 = 显示保留，关闭 = 去除隐藏（不留空卡片）。", arrayOf(
+                        Row(K_MY_POINTS, "积分中心", null, false),
+                        Row(K_MY_FAVORITES, "收藏所在快捷入口整排", "关闭后整排与占位一起消失。", false),
+                        Row(K_MY_PERSONALIZATION, "个性化设置", null, false),
+                        Row(K_MY_MINIPROGRAM, "我的小程序", null, false),
+                        Row(K_MY_VEHICLE, "我的车辆", null, false),
+                        Row(K_MY_ACTIVITY_ZONE, "活动专区", null, false)
+                    )
+                ),
+                Cat(
+                    CAT_BAR, "底栏",
+                    "打开 = 显示该标签，关闭 = 去除隐藏；剩余入口均分。", bar.toTypedArray()
+                ),
+                Cat(
+                    CAT_DIAG, "特殊功能", "腾讯地图 11.8.1 适配；扩展控制、应用瘦身与调试诊断。",
                     arrayOf(
+                        Row(K_TOOLS_ALLOWLIST, "工具栏白名单模式（仅显示已开启项）", "打开后仅保留明确开启的工具。", false),
+                        Row(
+                            K_TOOL_PRESET, "工具栏常用预设（前 " + TOOL_PRESET_COUNT + " 个）",
+                            "打开后仅留前 " + TOOL_PRESET_COUNT + " 个常用工具，其余收入「更多」。", false
+                        ),
+                        Row(org.navkit.core.AppSlimmer.K_SLIM_AUTO, "启动时自动瘦身清理", "每 24 小时自动清理开屏缓存、崩溃日志与临时安装包（保留账号与离线地图）。", false),
                         Row(Cfg.K_DEBUG, "调试日志", "把挂钩命中与工具目录输出到 logcat。", false)
                     )
                 ),

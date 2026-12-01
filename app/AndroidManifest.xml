@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.navkit.geoassist"
-    android:versionCode="23070"
-    android:versionName="2.3.7">
+    android:versionCode="23080"
+    android:versionName="2.3.8">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 

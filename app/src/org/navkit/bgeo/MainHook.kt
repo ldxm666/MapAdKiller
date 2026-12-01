@@ -81,6 +81,16 @@ class MainHook private constructor() {
             } catch (t: Throwable) {
                 H.log(Log.ERROR, TAG, "event=install_failed part=power pkg=" + pkg, t)
             }
+            try {
+                org.navkit.core.HostPrefs.onContextReady(Runnable {
+                    val ctx = org.navkit.core.HostPrefs.hostContext() ?: App.app()
+                    if (ctx != null) {
+                        org.navkit.core.AppSlimmer.scheduleAutoClean(
+                            ctx, Cfg.visible(org.navkit.core.AppSlimmer.K_SLIM_AUTO, false))
+                    }
+                })
+            } catch (_: Throwable) {
+            }
             H.done(pkg)
         }
     }

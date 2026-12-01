@@ -122,6 +122,29 @@ public final class ConfigBackupTest {
         check(rejected&&cards.read(ConfigBackup.AMAP).equals(beforeCards),"failed legacy import rolls back its generated merged key and legacy changes");
         ConfigBackup.apply(cards,ConfigBackup.decode(new JSONObject().put("feed_weather",false),cardSchema));
         check(Boolean.FALSE.equals(cards.read(ConfigBackup.AMAP).get(FeedCardConfig.KEY)),"weather-only partial backup does not replace the merged choice");
+
+        // TMAP + integer slider keys + dynamic Baidu/Tencent tools + BOM/markdown text import
+        Map<String, Set<String>> extSchema = new LinkedHashMap<>();
+        extSchema.put(ConfigBackup.AMAP, new LinkedHashSet<>(Arrays.asList("amap_fps_on", "amap_fps_target", "navi_info_percent")));
+        extSchema.put(ConfigBackup.BAIDU, new LinkedHashSet<>(Arrays.asList("ui_tool_grid")));
+        extSchema.put(ConfigBackup.TMAP, new LinkedHashSet<>(Arrays.asList("ui_bottom_bar", "ui_home_feed")));
+        Memory extOrig = new Memory();
+        extOrig.put(ConfigBackup.AMAP, "amap_fps_on", true);
+        extOrig.put(ConfigBackup.AMAP, "amap_fps_target", 90);
+        extOrig.put(ConfigBackup.AMAP, "navi_info_percent", 120);
+        extOrig.put(ConfigBackup.BAIDU, "ui_tool_grid", true);
+        extOrig.put(ConfigBackup.BAIDU, "tool_地铁图", false);
+        extOrig.put(ConfigBackup.TMAP, "ui_bottom_bar", false);
+        extOrig.put(ConfigBackup.TMAP, "tool_bus", true);
+        JSONObject extJson = ConfigBackup.encode(extOrig, extSchema, "ext");
+        String wrapped = "\uFEFF```json\n" + extJson.toString(2) + "\n```";
+        Memory extRestored = new Memory();
+        int extCount = ConfigBackup.apply(extRestored, ConfigBackup.parseImportText(wrapped, extSchema));
+        check(extCount == 8, "extended export/import round-trips TMAP, INT_KEYS, and dynamic tools");
+        check(Integer.valueOf(90).equals(extRestored.read(ConfigBackup.AMAP).get("amap_fps_target")), "int FPS target preserved");
+        check(Boolean.FALSE.equals(extRestored.read(ConfigBackup.BAIDU).get("tool_地铁图")), "dynamic Baidu tool key preserved");
+        check(Boolean.FALSE.equals(extRestored.read(ConfigBackup.TMAP).get("ui_bottom_bar")), "Tencent bottom bar preserved");
+        check(Boolean.TRUE.equals(extRestored.read(ConfigBackup.TMAP).get("tool_bus")), "dynamic Tencent tool key preserved");
         System.out.println("PASS " + assertions + " backup assertions");
     }
 }

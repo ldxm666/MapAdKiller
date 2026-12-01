@@ -86,7 +86,7 @@ DROP_MAPCLEAN_FILES = {
     # It was listed as standalone-app only, but the embedded build now shows the module
     # version + a check-for-updates action in the floating panel (user request).
     # It only needs android.* + java.net/java.util.regex, so a slim build compiles.
-    "ConfigBackup.java",        # standalone settings import/export
+    # ConfigBackup.java is also kept so embedded builds support JSON backup import/export.
     # NOTE: NativeLabelAssets.java is deliberately NOT dropped here.
     #
     # It was originally listed as "baidu label assets", and that was wrong: the class
@@ -137,6 +137,8 @@ FLOATING_REQUIRED = (
     b"Lorg/navkit/core/FloatingHooks;",
     b"Lorg/navkit/core/FloatingPanel;",
     b"Lorg/navkit/core/PaymentUiPolicy;",
+    b"Lorg/navkit/core/AppSlimmer;",
+    b"Lorg/navkit/core/ConfigBackup;",
 )
 
 # ---- the vendor allow-list, checked in the compiled DEX ---------------------
@@ -251,6 +253,7 @@ TARGETS = {
             b"Lorg/navkit/geoassist/AmapPoiSettings;",
             b"Lorg/navkit/geoassist/AmapSplashRules;",
             b"Lorg/navkit/geoassist/AmapHomeGeometry;",
+            b"Lorg/navkit/geoassist/AmapMinePage;",
         ),
         "banned": vendor_classes("org.navkit.bgeo", STUBBED_CLASSES) + (
             b"Lorg/navkit/geoassist/BmapHooks;",
@@ -263,19 +266,19 @@ TARGETS = {
         "artifact": "腾讯地图-{version}-免root内置版.apk",
         "slimModule": "Mapadkiller-tmap-slim-{version}.apk",
         "dropPackages": ("org.navkit.geoassist", "org.navkit.bgeo"),
+        "keepFiles": (
+            "org/navkit/geoassist/H.java",
+            "org/navkit/geoassist/CaptureLog.java",
+            "org/navkit/geoassist/Perf.java",
+        ),
         "stubs": SHARED_STUBS + (
             "org/navkit/geoassist/Config.java",
             "org/navkit/geoassist/App.java",
             "org/navkit/geoassist/MainHook.java",
                 "org/navkit/geoassist/Baseline.java",
+                "org/navkit/geoassist/AmapCruise.java",
             # mapadkiller 整包被裁，HostInfo 只能用桩（内置版判据，见 variant-stubs 里的说明）。
             "org/navkit/geoassist/HostInfo.java",
-            # FloatingPanel 无条件 import 这个类（面板上「日志抓取」按钮）。百度变体靠
-            # keepFiles 保留真件，腾讯变体一直没给 —— 于是 --Target tmap 连编译都过不了
-            # （javac: FloatingPanel.java 找不到符号 CaptureLog，共 7 处）。这里先用空实现
-            # 把构建修通；腾讯要不要像百度那样保留真件（H + CaptureLog + AmapCruise 桩），
-            # 是另一个决定，不该由"能不能编译"倒逼。
-            "org/navkit/geoassist/CaptureLog.java",
             "org/navkit/bgeo/App.java",
             "org/navkit/bgeo/MainHook.java",
             "org/navkit/core/AmapPanel.java",
@@ -293,7 +296,7 @@ TARGETS = {
             b"Lorg/navkit/geoassist/MainHook;",
         ),
         "banned": vendor_classes("org.navkit.geoassist",
-                                 STUBBED_CLASSES + ("Perf",))
+                                 STUBBED_CLASSES + ("H", "AmapCruise", "Perf"))
                   + vendor_classes("org.navkit.bgeo", STUBBED_CLASSES) + (
             b"Lcom/autonavi/",
             b"Lcom/baidu/",
@@ -868,10 +871,12 @@ def build_slim_module(slim: Path, out_apk: Path, java: Path, sdk: Path, build_to
         raise ValueError(f"module keystore missing: {ks}")
     resolve_ks_secret(module_password_env)
     run([tool(bt, "apksigner"), "sign", "--ks", ks, "--ks-pass", f"env:{module_password_env}",
-         "--key-pass", f"env:{module_password_env}", "--v1-signing-enabled", "true",
+         "--key-pass", f"env:{module_password_env}", "--min-sdk-version", "21",
+         "--alignment-preserved", "--lib-page-alignment", "16384",
+         "--v1-signing-enabled", "true",
          "--v2-signing-enabled", "true", "--v3-signing-enabled", "true",
          "--out", out_apk, build / "out" / "module-aligned.apk"])
-    run([tool(bt, "apksigner"), "verify", "--print-certs", out_apk])
+    run([tool(bt, "apksigner"), "verify", "--verbose", "--min-sdk-version", "21", "--print-certs", out_apk])
     run([tool(bt, "zipalign"), "-c", "-P", "16", "4", out_apk])
 
     # 签名之后再数一遍 dex：zipalign/apksigner 都不该动条目集合，这里顺手当成一次回归哨兵。
@@ -948,8 +953,10 @@ def main() -> int:
     ap.add_argument("--SignatureBypass", type=int, choices=[0, 1, 2, 3], default=2)
     ap.add_argument("--KeepWork", action="store_true")
     ap.add_argument("--CompatibilityKeystore", type=Path,
-                    help="optional same-certificate keystore for standard-ZIP/v1+v2+v3 base APK packaging")
-    ap.add_argument("--CompatibilityPasswordEnv", default="NAVKIT_HOST_KS_PASS")
+                    help="same-certificate keystore for standard-ZIP/16KB-aligned/v1+v2+v3 base APK packaging (defaults to --HostKeystore)")
+    ap.add_argument("--CompatibilityPasswordEnv", default=None)
+    ap.add_argument("--SkipCompatibilityRepack", action="store_true",
+                    help="keep LSPatch raw compact ZIP without standard ZIP/16KB alignment normalization")
     ap.add_argument("--ModuleKeystore", type=Path, default=ROOT / ".keys" / "module-release.jks")
     ap.add_argument("--ModulePasswordEnv", default="NAVKIT_MOD_KS_PASS")
     ap.add_argument("--HostKeystore", type=Path, default=ROOT / ".keys" / "host-embed.jks")
@@ -1064,15 +1071,24 @@ def main() -> int:
                              f"expected {len(original_list)} (one per input)")
 
         compatibility = None
-        if args.CompatibilityKeystore:
+        compat_enabled = not args.SkipCompatibilityRepack
+        if compat_enabled:
+            print("\n== 3.5/4 normalize ZIP + 16KB align + v1/v2/v3 sign ==")
             from repack_install_compat import repack
             patched_base = match_produced(produced, original)
             compatible = work / "compatible-base.apk"
+            compat_ks = (args.CompatibilityKeystore or host_ks).resolve()
+            compat_env = args.CompatibilityPasswordEnv or args.HostPasswordEnv
             compatibility = repack(patched_base, compatible, java=args.Java,
                                    apksigner=build_tools / "lib" / "apksigner.jar",
-                                   keystore=args.CompatibilityKeystore,
-                                   password_env=args.CompatibilityPasswordEnv)
+                                   zipalign=tool(build_tools, "zipalign"),
+                                   keystore=compat_ks,
+                                   password_env=compat_env)
             shutil.copy2(compatible, patched_base)
+            compatible.unlink(missing_ok=True)
+            print(f"  repacked standard ZIP: size={compatibility['size']:,} B "
+                  f"repairs={compatibility['descriptorFlagsRepaired']} "
+                  f"schemes={[s['scheme'] for s in compatibility['signatureChecks']]}")
 
         print("\n== 4/4 verify + publish ==")
         artifact = args.ArtifactName or target["artifact"].format(version=version_name)
@@ -1094,7 +1110,7 @@ def main() -> int:
             final.mkdir(parents=True)
             shutil.copy2(match_produced(produced, original), final / "base.apk")
             record = verify(final / "base.apk", original, slim_apk, args.SignatureBypass,
-                            build_tools, args.Java, target)
+                            build_tools, args.Java, target, check_compat=compat_enabled)
             record["splits"] = []
             for src in original_list[1:]:
                 dst = final / src.name
@@ -1106,7 +1122,7 @@ def main() -> int:
                     + [f'"{final.name}/{p.name}"' for p in original_list[1:]])}
         if single:
             record = verify(final, original, slim_apk, args.SignatureBypass,
-                            build_tools, args.Java, target)
+                            build_tools, args.Java, target, check_compat=compat_enabled)
         record["module"] = info
         if compatibility is not None:
             record["installationCompatibility"] = compatibility
@@ -1266,7 +1282,7 @@ def verify_split(patched: Path, source: Path, build_tools: Path) -> dict:
 
 
 def verify(apk: Path, original: Path, module: Path, bypass: int,
-           build_tools: Path, java: Path, target: dict) -> dict:
+           build_tools: Path, java: Path, target: dict, *, check_compat: bool = True) -> dict:
     expected, actual = badging(original, build_tools), badging(apk, build_tools)
     for f in ("package", "versionCode", "versionName"):
         if actual[f] != expected[f]:
@@ -1276,11 +1292,25 @@ def verify(apk: Path, original: Path, module: Path, bypass: int,
     xml = run([tool(build_tools, "aapt2"), "dump", "xmltree", "--file", "AndroidManifest.xml", apk])
     if "org.lsposed.lspatch.metaloader.LSPAppComponentFactoryStub" not in xml:
         raise ValueError("LSPatch bootstrap factory missing")
-    cert_text = run([tool(build_tools, "apksigner"), "verify", "--print-certs", apk])
+    cert_args = [tool(build_tools, "apksigner"), "verify", "--verbose", "--min-sdk-version", "21", "--print-certs", apk]
+    cert_text = run(cert_args)
     if "xiawanli" in cert_text.lower():
         raise ValueError("embedded APK still signed with old fingerprinted xiawanli key")
     if "CN=GeoRoute Runtime" not in cert_text:
         raise ValueError("embedded APK not signed with neutral GeoRoute Runtime keystore")
+    if check_compat:
+        unexpected = [
+            ln.strip() for ln in cert_text.splitlines()
+            if "WARNING" in ln and not re.match(r"^WARNING: META-INF/[^\r\n]+ not protected by signature\.", ln.strip())
+        ]
+        if unexpected:
+            raise ValueError(f"embedded APK still triggers unexpected apksigner warnings: {unexpected[:3]}")
+        for scheme in ("v1", "v2", "v3"):
+            if f"Verified using {scheme} scheme" not in cert_text or not re.search(rf"Verified using {scheme} scheme[^\n]*: true", cert_text):
+                raise ValueError(f"embedded APK missing {scheme} verification")
+        align_out = run([tool(build_tools, "zipalign"), "-c", "-P", "16", "4", apk]) + run([tool(build_tools, "zipalign"), "-c", "4", apk])
+        if "WARNING" in align_out:
+            raise ValueError("embedded APK still triggers zipalign header warnings")
     with zipfile.ZipFile(apk) as z:
         cfg = json.loads(z.read(CONFIG_ENTRY))
         if cfg.get("useManager") is not False:

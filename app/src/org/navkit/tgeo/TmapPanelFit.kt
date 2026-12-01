@@ -1,9 +1,11 @@
 package org.navkit.tgeo
 
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import io.github.libxposed.api.XposedInterface
+import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
 /** Per-home-page bounds. Gestures use cached integers; measurement runs on settled layout only. */
@@ -15,6 +17,10 @@ object TmapPanelFit {
         var pending = false
         var previous = Int.MIN_VALUE
         var rounds = 0
+        var dock = WeakReference<View>(null)
+        var lastDockMiss = 0L
+        val locA = IntArray(2)
+        val locB = IntArray(2)
     }
     private val states = WeakHashMap<View, State>()
     private val scrollEffects = WeakHashMap<View, Int>()
@@ -60,9 +66,10 @@ object TmapPanelFit {
             object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     val card = chain.getThisObject() as? View
-                    if (card != null && states.containsKey(card) &&
+                    val s = if (card != null) states[card] else null
+                    if (card != null && s != null && s.limit == Int.MIN_VALUE &&
                         (chain.getArg(0) as? MotionEvent)?.actionMasked == MotionEvent.ACTION_DOWN)
-                        sample(card, states[card]!!, false)
+                        sample(card, s, false)
                     return chain.proceed()
                 }
             }, MotionEvent::class.java)
@@ -86,18 +93,23 @@ object TmapPanelFit {
     private fun register(card: View) {
         val s = states[card] ?: State().also { fresh ->
             states[card] = fresh
-            card.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            card.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+                if (l == ol && t == ot && r == or && b == ob && fresh.limit != Int.MIN_VALUE) {
+                    return@addOnLayoutChangeListener
+                }
                 fresh.rounds = 0
                 schedule(card, fresh)
             }
         }
-        s.previous = Int.MIN_VALUE
-        s.rounds = 0
-        schedule(card, s)
+        if (!s.pending) {
+            s.previous = Int.MIN_VALUE
+            s.rounds = 0
+            schedule(card, s)
+        }
     }
 
     private fun schedule(card: View, s: State) {
-        if (s.pending || s.rounds >= 12) return
+        if (s.pending || s.rounds >= 6) return
         s.pending = true
         card.postOnAnimation {
             s.pending = false
@@ -109,7 +121,7 @@ object TmapPanelFit {
 
     private fun sample(card: View, s: State, move: Boolean): Boolean {
         if (!active()) { s.limit = Int.MIN_VALUE; return true }
-        if ((H.call(card, "getDragState") as? Int ?: 0) != 0) return false
+        if ((H.call(card, "getDragState") as? Int ?: 0) != 0) return true
         val content = H.call(card, "getContentContainer") as? View ?: return false
         val adapter = H.call(card, "getAdapter") ?: return false
         val levels = H.call(adapter, "getLevelHeights") as? List<*> ?: return false
@@ -121,11 +133,7 @@ object TmapPanelFit {
         // Until expanded geometry is ready, retain the native middle endpoint.
         val bottom = if (TmapTools.expandedGeometryReady())
             TmapTools.visibleContentBottom(content, card) else -1
-        val dock = findDock(card.rootView, 0)?.let {
-            val a = IntArray(2); val b = IntArray(2)
-            card.getLocationOnScreen(a); it.getLocationOnScreen(b)
-            (a[1] + card.height - b[1]).coerceIn(0, card.height)
-        } ?: 0
+        val dock = resolveDockHeight(card, s)
         val limit = TmapPanelContent.compactTop(card.height, bottom, dock,
             (8 * card.resources.displayMetrics.density).toInt(), collapsed, middle)
         if (limit == Int.MIN_VALUE) return false
@@ -142,11 +150,30 @@ object TmapPanelFit {
         return true
     }
 
-    private fun findDock(v: View, depth: Int): View? {
-        if (depth > 18 || v.visibility != View.VISIBLE) return null
+    private fun resolveDockHeight(card: View, s: State): Int {
+        var dock = s.dock.get()
+        if (dock == null || !dock.isAttachedToWindow) {
+            val now = SystemClock.uptimeMillis()
+            if (now - s.lastDockMiss < 500L) return 0
+            dock = findDock(card.rootView, 0, intArrayOf(400))
+            if (dock != null) {
+                s.dock = WeakReference(dock)
+            } else {
+                s.lastDockMiss = now
+                return 0
+            }
+        }
+        if (dock.visibility != View.VISIBLE) return 0
+        card.getLocationOnScreen(s.locA)
+        dock.getLocationOnScreen(s.locB)
+        return (s.locA[1] + card.height - s.locB[1]).coerceIn(0, card.height)
+    }
+
+    private fun findDock(v: View, depth: Int, budget: IntArray): View? {
+        if (depth > 18 || budget[0]-- <= 0 || v.visibility != View.VISIBLE) return null
         if (v.javaClass.name.endsWith("GradientTabBarContainer")) return v
         if (v is ViewGroup) for (i in 0 until v.childCount) {
-            val found = findDock(v.getChildAt(i), depth + 1)
+            val found = findDock(v.getChildAt(i), depth + 1, budget)
             if (found != null) return found
         }
         return null

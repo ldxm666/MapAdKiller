@@ -598,6 +598,7 @@ class FloatingConfig private constructor() {
                 invalidate()
                 vLastWrite = W_OK
                 FloatingController.setEnabled(value)
+                if (Vendor.tmap()) try { TmapPanel.apply(key) } catch (_: Throwable) {}
                 Log.i(TAG, "event=float_saved value=$value source=host_local")
                 return true
             }
@@ -619,6 +620,7 @@ class FloatingConfig private constructor() {
                 mirrorPut(value)
                 try {
                     FloatingController.setEnabled(value)
+                    if (Vendor.tmap()) try { TmapPanel.apply(key) } catch (_: Throwable) {}
                 } catch (t: Throwable) {
                     Log.w(TAG, "float toggle failed: " + t.javaClass.simpleName)
                 }

@@ -1152,17 +1152,65 @@ object AmapData {
         if ("/ws/shield/dsp/profile/index/nodefaasv3" != path) return raw
         val data = out.optJSONObject("data")
         val cards = data?.optJSONArray("cardList") ?: return raw
+        val (kept, _) = filterMineCardArray(cards, s)
+        data.put("cardList", kept)
+        return out.toString()
+    }
+
+    /**
+     * Filter AJX "mine_space" local storage payloads (`mineFootprintCard`, `mineSceneCard`) in memory.
+     */
+    @JvmStatic
+    fun mineStorage(key: String?, raw: String?, s: Settings): String? {
+        if (raw == null || raw.isEmpty() || key == null) return raw
+        if ("mineFootprintCard" == key) {
+            if (s.enabled(Config.K_MY_FOOTPRINT)) return raw
+            val out = JSONObject(raw)
+            if (out.has("data") && !out.isNull("data")) {
+                out.put("data", JSONObject.NULL)
+                return out.toString()
+            }
+            return raw
+        }
+        if ("mineSceneCard" == key) {
+            val out = JSONObject(raw)
+            val data = out.optJSONObject("data") ?: return raw
+            var changed = false
+            for (field in arrayOf("commonCard", "mineNotLoginCache")) {
+                val arr = data.optJSONArray(field) ?: continue
+                val (kept, fieldChanged) = filterMineCardArray(arr, s)
+                if (fieldChanged) {
+                    data.put(field, kept)
+                    changed = true
+                }
+            }
+            return if (changed) out.toString() else raw
+        }
+        return raw
+    }
+
+    private fun filterMineCardArray(cards: JSONArray, s: Settings): Pair<JSONArray, Boolean> {
         val kept = JSONArray()
+        var changed = false
         for (i in 0 until cards.length()) {
             val card = cards.optJSONObject(i)
             if (card == null) { kept.put(cards.opt(i)); continue }
             val type = card.optString("dataType")
             if (("MineRowSlideCard" == type || "UserCircleCardV3" == type)
-                    && !s.enabled(Config.K_MY_FRIENDS)) continue
-            if ("MineMemberRecommendTaskCardV2" == type && !s.enabled(Config.K_MY_TASK)) continue
-            if (("PopularActivitiesCardV4" == type || "PopularActivitiesCardV5" == type)
-                    && !s.enabled(Config.K_MY_PROMO_ROW)) continue
-            if ("ContentCenterFeedCard" == type && !s.enabled(Config.K_MY_GUESS)) continue
+                    && !s.enabled(Config.K_MY_FRIENDS)) { changed = true; continue }
+            if ("MineMemberRecommendTaskCardV2" == type && !s.enabled(Config.K_MY_TASK)) { changed = true; continue }
+            if (("PopularActivitiesCardV2" == type || "PopularActivitiesCardV3" == type
+                    || "PopularActivitiesCardV4" == type || "PopularActivitiesCardV5" == type)
+                    && !s.enabled(Config.K_MY_PROMO_ROW)) { changed = true; continue }
+            if ("ContentCenterFeedCard" == type && !s.enabled(Config.K_MY_GUESS)) { changed = true; continue }
+            if (type.startsWith("MineNewVirtualAssetCard") && !s.enabled(Config.K_MY_VOICE_CAR)) {
+                changed = true
+                continue
+            }
+            if (type.contains("Footprint", ignoreCase = true) && !s.enabled(Config.K_MY_FOOTPRINT)) {
+                changed = true
+                continue
+            }
             // ── 15.21 真值（2026-10-26 探针）：dataType 与 17.02 不同 ──
             if (IS_1521) {
                 if ("MineNewBEntranceCard" == type) {
@@ -1172,40 +1220,47 @@ object AmapData {
                             content.put("entranceList_1", JSONArray())
                             content.put("entranceList", JSONArray())
                             H.log("event=mine1521_strip dataType=" + type + " key=" + Config.K_MY_ORDER_ROW)
+                            changed = true
                         }
                         if (!s.enabled(Config.K_MY_SERVICE_ROW)) {
                             content.put("entranceList_2", JSONArray())
                             H.log("event=mine1521_strip dataType=" + type + " key=" + Config.K_MY_SERVICE_ROW)
+                            changed = true
                         }
                     }
                 }
                 if ("MineNewDoubleRowCard" == type && !s.enabled(Config.K_MY_SERVICE_ROW)) {
                     H.log("event=mine1521_strip dataType=" + type + " key=" + Config.K_MY_SERVICE_ROW)
+                    changed = true
                     continue
                 }
                 if ("MineGoodsDisplayCard" == type && !s.enabled(Config.K_MY_PROMO_ROW)) {
                     H.log("event=mine1521_strip dataType=" + type + " key=" + Config.K_MY_PROMO_ROW)
+                    changed = true
                     continue
                 }
                 if (("PopularActivitiesCard" == type || "MineScrollerWithIndicatorTemplate" == type)
                         && !s.enabled(Config.K_MY_TASK)) {
                     H.log("event=mine1521_strip dataType=" + type + " key=" + Config.K_MY_TASK)
+                    changed = true
                     continue
                 }
             }
             if ("MineNewBEntranceCardV3" == type || "MineNewBEntranceCardV4" == type) {
                 val content = card.optJSONObject("content")
                 if (content != null) {
-                    if (!s.enabled(Config.K_MY_ORDER_ROW)) content.put("entranceList_1", JSONArray())
-                    if (!s.enabled(Config.K_MY_SERVICE_ROW)) content.put("entranceList_2", JSONArray())
+                    if (!s.enabled(Config.K_MY_ORDER_ROW)) { content.put("entranceList_1", JSONArray()); changed = true }
+                    if (!s.enabled(Config.K_MY_SERVICE_ROW)) { content.put("entranceList_2", JSONArray()); changed = true }
                     val one = content.optJSONArray("entranceList_1")
                     val two = content.optJSONArray("entranceList_2")
-                    if (one != null && two != null && one.length() == 0 && two.length() == 0) continue
+                    if (one != null && two != null && one.length() == 0 && two.length() == 0) {
+                        changed = true
+                        continue
+                    }
                 }
             }
             kept.put(card)
         }
-        data.put("cardList", kept)
-        return out.toString()
+        return Pair(kept, changed)
     }
 }

@@ -71,6 +71,11 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
      * when the row is built.
      */
     private val strictKeys = java.util.LinkedHashSet<String>()
+    /**
+     * Keys whose UI display is inverted relative to stored boolean (`*_off` keys):
+     * UI ON (显示/保留) = stored false; UI OFF (去除/屏蔽) = stored true.
+     */
+    private val invertKeys = java.util.LinkedHashSet<String>()
 
     /* ------------------------------------------------------- 版本 / 更新（单一状态机） */
 
@@ -1107,6 +1112,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         metricRows.clear()
         switches.clear()
         strictKeys.clear()
+        invertKeys.clear()
 
         // index -1 means "showing search results", which span every category.
         if (index < 0) {
@@ -1121,8 +1127,8 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
                 val announce = buildAnnounceBanner()
                 if (announce != null) body.addView(announce)
             }
-            // 首次使用：抓取官方下发数据（只在「首页」分组顶部）
-            if ("首页" == g.label) {
+            // 首次使用：高德地图官方基线数据抓取（仅高德需要；百度/腾讯无服务端下发卡片基线）
+            if ("首页" == g.label && !Vendor.baidu() && !Vendor.tmap()) {
                 val capture = buildCaptureBanner()
                 if (capture != null) body.addView(capture)
             }
@@ -1131,7 +1137,13 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
                 if (banner != null) body.addView(banner)
             }
             if (g.action != null) body.addView(buildActionRow(g.action!!))
-            if (g.label == "首页工具") body.addView(AmapPanel.toolOrderEntry(ctx))
+            if ("特殊功能" == g.label) {
+                body.addView(buildSlimRow())
+                body.addView(buildBackupRow())
+            }
+            if ("首页工具" == g.label && !Vendor.baidu() && !Vendor.tmap()) {
+                body.addView(AmapPanel.toolOrderEntry(ctx))
+            }
             if (g.note != null) body.addView(groupNote(g.note!!))
             val items = g.items
             val sections = g.sections
@@ -1151,7 +1163,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
             val metrics = g.metrics
             if (metrics != null) {
                 for (m in metrics) body.addView(buildMetricRow(m))
-                if (g.items == null) {
+                if (g.items == null && g.sections == null) {
                     body.addView(buildAppearanceResetRow())
                     val offRow = buildFloatOffRow()
                     if (offRow != null) body.addView(offRow)
@@ -1304,11 +1316,13 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         // `strict` items are read literally (labels_on defaults to false); everything else goes
         // through the visibility table, which is what makes the 「关闭…」 rows default to ON.
         if (item.strict) strictKeys.add(key)
+        if (item.invert) invertKeys.add(key)
         sw.setChecked(readItem(item), false)
         switches[key] = sw
         sw.setOnCheckedChange(object : GlassSwitch.OnCheckedChange {
             override fun onCheckedChanged(view: GlassSwitch, next: Boolean) {
-                val ok = FloatingConfig.write(key, next)
+                val toWrite = if (item.invert) !next else next
+                val ok = FloatingConfig.write(key, toWrite)
                 if (ok) {
                     // Same-process readers cache for 2s; drop it so the next read agrees.
                     FloatingConfig.invalidate()
@@ -1318,8 +1332,8 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
                 } else {
                     view.setChecked(!next, true)
                     Log.w(TAG, "event=float_toggle_fail key=" + key
-                            + " value=" + next + " reason=" + FloatingConfig.lastWriteReason())
-                    onWriteFailed(key, next, view)
+                            + " value=" + toWrite + " reason=" + FloatingConfig.lastWriteReason())
+                    onWriteFailed(key, toWrite, view)
                 }
             }
         })
@@ -1637,6 +1651,17 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         wrap.addView(mirror, mlp)
 
+        val sigNote = TextView(ctx)
+        sigNote.text = "安装与签名说明：同系列免 Root 内置版（如 2.3.7 → 2.3.8）签名一致，可直接覆盖升级；" +
+                "若安装提示“签名不一致 / 无法安装”，请先彻底卸载官方原版或其它修改版地图（勿勾选保留数据）后再安装。"
+        sigNote.setTextSize(HyperDesign.T_LABEL)
+        sigNote.setLineSpacing(0f, 1.25f)
+        sigNote.setTextColor(cTxS())
+        val slp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        slp.topMargin = UiKit.dp(ctx, 8f)
+        wrap.addView(sigNote, slp)
+
         paintUpdate()       // paint from the shared state, not from a fresh request
         return wrap
     }
@@ -1706,29 +1731,33 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
             val status: String
             val tone: Int
             if (mode && (running || !done)) {
-                status = "正在抓取官方数据…"
+                status = "高德基线抓取中 · 纯官方运行"
                 tone = 0xFFB26A00.toInt()
             } else if (done) {
-                status = "官方数据已就绪"
+                status = "高德基线数据已就绪"
                 tone = 0xFF1E8E3E.toInt()
             } else {
-                status = "还没抓取官方数据"
+                status = "未抓取高德官方基线数据"
                 tone = 0xFFC62828.toInt()
             }
             val label: String
             val caption: String
             if (mode) {
-                label = if (done) "重启并启用模块" else "查看抓取进度"
+                label = if (done) "重启并启用模块" else "查看高德抓取要求与进度"
                 caption = if (done)
-                    "数据已抓完，重启一次即可按你的设置运行"
+                    "高德界面基线已抓完，重启一次即可按你的设置净化"
                 else
-                    "抓取期间模块全部暂停，请正常用一次地图（首页 / 搜索 / 我的）"
+                    "抓取对象：高德地图内置版（com.autonavi.minimap）。" +
+                            "抓取内容：工具宫格图标、金刚位、家/公司栏与卡片原始配置。" +
+                            "请依次点开「首页 → 搜索框 → 我的」停留约 15 秒"
             } else if (done) {
-                label = "重新抓取官方数据"
-                caption = "图标缺失、工具宫格不全、家/单位不生效时点这里重抓"
+                label = "重新抓取高德官方基线"
+                caption = "抓取目标：高德地图免 Root 内置版 APK（百度/腾讯免抓）。" +
+                        "用于恢复工具宫格图标、金刚位、家/公司栏及底栏原始下发配置"
             } else {
-                label = "立即抓取官方数据"
-                caption = "首次安装必须先抓一次，否则图标不显示、宫格缺格"
+                label = "立即抓取高德官方基线"
+                caption = "抓取目标：高德地图免 Root 内置版 APK（仅高德需要）。" +
+                        "备份服务端下发的宫格图标、金刚位与家/公司原始配置，防止精简后图标空白或宫格缺格"
             }
 
             val wrap = LinearLayout(ctx)
@@ -1798,17 +1827,18 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
                 return
             }
             if (mode) {
-                CaptureDialog.show(ctx, "正在抓取官方数据",
-                        "现在请像平时那样用一遍地图：打开首页、搜一次、进一次「我的」。\n\n"
-                                + "抓取在后台自动完成，成功后这里会变成「重启并启用模块」。",
+                CaptureDialog.show(ctx, "高德基线数据抓取中",
+                        "【抓取 APK】当前的高德地图免 Root 内置版（com.autonavi.minimap）\n"
+                                + "【抓取内容】高德服务端下发的首页工具宫格图标、金刚位、家/公司通勤栏及卡片原始配置\n\n"
+                                + "请现在依次操作一遍：① 浏览「首页」→ ② 点开「搜索框」→ ③ 进一次「我的」页，保持停留约 15 秒。\n\n"
+                                + "抓取完成后会自动提示并重启高德启用净化，按钮也会变成「重启并启用模块」。",
                         "知道了", null, null, null)
                 return
             }
-            CaptureDialog.show(ctx, "先抓一次官方数据",
-                    "高德的首页卡片、金刚位、工具宫格都是服务端下发的。"
-                            + "第一次必须让高德跑一遍纯官方，把这份数据抓下来，"
-                            + "之后才按你的设置改；否则会出现图标不显示、宫格缺格。\n\n"
-                            + "点「开始抓取」后高德会重启一次，期间模块功能全部关闭（悬浮窗保留）。",
+            CaptureDialog.show(ctx, "抓取高德地图官方基线数据",
+                    "【抓取目标】仅针对 高德地图免 Root 内置版 APK（com.autonavi.minimap；百度/腾讯地图无需此步骤）\n"
+                            + "【抓取功能】以纯官方状态运行一次，只读备份本地服务端下发的首页工具宫格图标、金刚位、家/公司通勤栏与底栏配置，避免净化后出现图标不显示、宫格缺格或家/公司入口消失。\n\n"
+                            + "点「开始抓取」后高德会重启一次，期间暂停净化；请依次点开「首页 → 搜索框 → 我的」停留约 15 秒即可完成。",
                     "开始抓取", Runnable {
                 if (!CaptureGate.setCaptureMode(ctx, true)) {
                     toast("写入采集标记失败，请检查存储权限")
@@ -1826,10 +1856,11 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
     /** 已抓过之后的重抓入口：先关模块（采集模式），抓完再重启恢复。 */
     private fun confirmRecapture() {
         try {
-            CaptureDialog.show(ctx, "重新抓取官方数据？",
-                    "会先关闭模块功能并重启高德，正常用一次（首页 / 搜索 / 我的）后自动抓取，"
-                            + "抓完再重启一次就恢复你的设置。\n\n期间悬浮窗保留，面板顶部状态会从黄色变绿色。"
-                            + "\n\n什么时候需要重抓：高德大版本更新、首页图标/宫格明显不对、或者你换了常驻城市。",
+            CaptureDialog.show(ctx, "重新抓取高德官方基线？",
+                    "【抓取目标】高德地图免 Root 内置版 APK（com.autonavi.minimap）\n"
+                            + "【抓取内容】重新备份官方服务端下发的工具宫格图标、金刚位、家/公司通勤栏与卡片原始配置。\n\n"
+                            + "点击后将暂关净化并重启高德，请依次点开「首页 → 搜索框 → 我的」停留约 15 秒，抓完自动重启恢复你的开关设置。\n\n"
+                            + "适用场景：高德版本更新、换常驻城市、首页工具无图标或家/公司栏不显示。",
                     "开始抓取", Runnable {
                 if (!CaptureGate.setCaptureMode(ctx, true)) {
                     toast("写入采集标记失败，请检查存储权限")
@@ -1952,7 +1983,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
                     Log.w(TAG, "event=action_fail err=" + t.javaClass.name)
                 }
                 sync()                      // rows below must show the new state at once
-                toast(if (written > 0) "已开启全部净化拦截" else writeFailedHint())
+                toast(if (written > 0) "已一键关闭后台冗余项（重开地图生效）" else writeFailedHint())
                 refreshStatus()
                 Log.i(TAG, "event=power_all written=" + written)
             }
@@ -1960,6 +1991,263 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         wrap.addView(button, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         return wrap
+    }
+
+    /** 「立即清理冗余缓存」瘦身操作按钮（安全跳过账号、数据库与离线地图）。 */
+    private fun buildSlimRow(): View {
+        val wrap = LinearLayout(ctx)
+        wrap.orientation = LinearLayout.VERTICAL
+        wrap.setPadding(UiKit.dp(ctx, 20f), UiKit.dp(ctx, 8f),
+                UiKit.dp(ctx, 20f), UiKit.dp(ctx, 4f))
+
+        val button = TextView(ctx)
+        button.text = "立即清理冗余缓存（应用瘦身）"
+        button.setTextSize(HyperDesign.T_BODY3)
+        button.setLineSpacing(0f, 1.2f)
+        button.setTextColor(cAccent())
+        button.setTypeface(android.graphics.Typeface.DEFAULT_BOLD)
+        button.gravity = Gravity.CENTER
+        button.setPadding(0, UiKit.dp(ctx, 12f), 0, UiKit.dp(ctx, 12f))
+        button.minimumHeight = UiKit.dp(ctx, 40f)
+        button.background = UiKit.ripple(
+                cRipple(),
+                SquircleDrawable(HyperDesign.alpha(cAccent(), if (dark) 0.18f else 0.10f), UiKit.dpf(ctx, 14f)),
+                UiKit.dpf(ctx, 14f))
+        UiKit.pressable(button, 0.97f)
+        button.setOnClickListener {
+            button.isEnabled = false
+            button.text = "正在扫描与清理冗余缓存…"
+            Thread({
+                val res = AppSlimmer.cleanInProcess(ctx)
+                button.post {
+                    button.isEnabled = true
+                    button.text = "立即清理冗余缓存（应用瘦身）"
+                    val msg = if (res.error != null) res.error
+                    else if (res.files == 0 && res.bytes <= 0L) "当前已是精简状态，未发现可清理缓存"
+                    else "瘦身完成：释放 ${AppSlimmer.formatBytes(res.bytes)}（清理 ${res.files} 项）"
+                    toast(msg)
+                }
+            }, "nk-slim-now").start()
+        }
+        wrap.addView(button, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        return wrap
+    }
+
+    private fun buildBackupRow(): View {
+        val row = LinearLayout(ctx)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.setPadding(UiKit.dp(ctx, 20f), UiKit.dp(ctx, 4f),
+                UiKit.dp(ctx, 20f), UiKit.dp(ctx, 8f))
+
+        fun makeBtn(title: String, onClick: () -> Unit): TextView {
+            val btn = TextView(ctx)
+            btn.text = title
+            btn.setTextSize(HyperDesign.T_BODY3)
+            btn.setTextColor(cAccent())
+            btn.setTypeface(android.graphics.Typeface.DEFAULT_BOLD)
+            btn.gravity = Gravity.CENTER
+            btn.setPadding(0, UiKit.dp(ctx, 10f), 0, UiKit.dp(ctx, 10f))
+            btn.minimumHeight = UiKit.dp(ctx, 38f)
+            btn.background = UiKit.ripple(
+                    cRipple(),
+                    SquircleDrawable(HyperDesign.alpha(cAccent(), if (dark) 0.16f else 0.09f), UiKit.dpf(ctx, 12f)),
+                    UiKit.dpf(ctx, 12f))
+            UiKit.pressable(btn, 0.97f)
+            btn.setOnClickListener { onClick() }
+            return btn
+        }
+
+        val exportBtn = makeBtn("导出配置") { showEmbeddedExportDialog() }
+        val importBtn = makeBtn("导入配置") { showEmbeddedImportDialog() }
+        val lpLeft = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        lpLeft.rightMargin = UiKit.dp(ctx, 6f)
+        val lpRight = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        lpRight.leftMargin = UiKit.dp(ctx, 6f)
+        row.addView(exportBtn, lpLeft)
+        row.addView(importBtn, lpRight)
+        return row
+    }
+
+    private fun embeddedVendorTag(): String = when {
+        Vendor.baidu() -> "baidu"
+        Vendor.tmap() -> "tmap"
+        else -> "amap"
+    }
+
+    private fun embeddedBackupGroup(): String = when {
+        Vendor.baidu() -> ConfigBackup.BAIDU
+        Vendor.tmap() -> ConfigBackup.TMAP
+        else -> ConfigBackup.AMAP
+    }
+
+    private fun embeddedBackupSchema(): Map<String, Set<String>> {
+        val groupKey = embeddedBackupGroup()
+        val keys = java.util.LinkedHashSet<String>()
+        for (g in groups) {
+            g.items?.forEach { item ->
+                val k = item.key
+                if (!k.isNullOrEmpty() && k != FloatingConfig.K_FLOAT_ENABLED) keys.add(k)
+            }
+            g.sections?.forEach { section ->
+                @Suppress("UNCHECKED_CAST")
+                val sectionItems = section[1] as Array<PanelTypes.Item>
+                for (item in sectionItems) {
+                    val k = item.key
+                    if (!k.isNullOrEmpty() && k != FloatingConfig.K_FLOAT_ENABLED) keys.add(k)
+                }
+            }
+            g.metrics?.forEach { m ->
+                if (m.key.isNotEmpty()) keys.add(m.key)
+            }
+        }
+        if (groupKey == ConfigBackup.AMAP) {
+            keys.add(ConfigBackup.LEARNED)
+            keys.add(ToolOrderCodec.KEY)
+            keys.addAll(FeedCardConfig.LEGACY_KEYS)
+            keys.addAll(ConfigBackup.INT_KEYS)
+        }
+        return java.util.Collections.singletonMap(groupKey, keys)
+    }
+
+    private fun embeddedBackupStore(): ConfigBackup.Store {
+        return object : ConfigBackup.Store {
+            private fun prefName(group: String): String = when (group) {
+                ConfigBackup.BAIDU -> "nk_bgeo_prefs"
+                ConfigBackup.TMAP -> "nk_tgeo_prefs"
+                else -> "nk_local_prefs"
+            }
+
+            override fun read(group: String): Map<String, *> {
+                val p = ctx.getSharedPreferences(prefName(group), Context.MODE_PRIVATE)
+                return p.all
+            }
+
+            override fun write(group: String, values: Map<String, Any?>): Boolean {
+                val p = ctx.getSharedPreferences(prefName(group), Context.MODE_PRIVATE)
+                val editor = p.edit()
+                for (entry in values.entries) {
+                    val value = entry.value
+                    when {
+                        value == null -> editor.remove(entry.key)
+                        value is Boolean -> editor.putBoolean(entry.key, value)
+                        value is Int -> editor.putInt(entry.key, value)
+                        value is String && entry.key == ToolOrderCodec.KEY -> editor.putString(entry.key, value)
+                        value is Set<*> -> {
+                            @Suppress("UNCHECKED_CAST")
+                            editor.putStringSet(entry.key, java.util.LinkedHashSet(value as Set<String>))
+                        }
+                        else -> throw IllegalArgumentException("配置类型错误：" + entry.key)
+                    }
+                }
+                val ok = editor.commit()
+                if (ok) invalidateVendorCaches()
+                return ok
+            }
+        }
+    }
+
+    private fun invalidateVendorCaches() {
+        val targetCls = when {
+            Vendor.baidu() -> "org.navkit.bgeo.Cfg"
+            Vendor.tmap() -> "org.navkit.tgeo.Cfg"
+            else -> "org.navkit.geoassist.Config"
+        }
+        try {
+            val cls = Class.forName(targetCls)
+            try {
+                cls.getMethod("invalidate").invoke(null)
+            } catch (_: Throwable) {
+                cls.getMethod("invalidate", String::class.java).invoke(null, null as Any?)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun showEmbeddedExportDialog() {
+        val options = arrayOf("保存到 Download/Mapadkiller 目录（推荐）", "复制配置文本到剪贴板")
+        android.app.AlertDialog.Builder(ctx)
+            .setTitle("导出当前配置")
+            .setItems(options) { _, which ->
+                try {
+                    val schema = embeddedBackupSchema()
+                    val store = embeddedBackupStore()
+                    if (which == 0) {
+                        val path = ConfigBackup.exportToDownloads(ctx, store, schema, "Mapadkiller", embeddedVendorTag())
+                        toast("已导出：$path")
+                    } else {
+                        val count = ConfigBackup.copyToClipboard(ctx, store, schema, "Mapadkiller")
+                        toast("已复制 $count 项配置到剪贴板")
+                    }
+                } catch (t: Throwable) {
+                    toast("导出失败：" + (t.message ?: t.javaClass.simpleName))
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showEmbeddedImportDialog() {
+        val box = LinearLayout(ctx)
+        box.orientation = LinearLayout.VERTICAL
+        val p = UiKit.dp(ctx, 18f)
+        box.setPadding(p, UiKit.dp(ctx, 12f), p, UiKit.dp(ctx, 8f))
+
+        val input = android.widget.EditText(ctx)
+        input.hint = "粘贴导出的 JSON 配置文本"
+        input.setTextSize(13f)
+        input.minLines = 4
+        input.maxLines = 8
+        try {
+            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            val clipText = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+            if (!clipText.isNullOrEmpty() && (clipText.contains("\"groups\"") || clipText.trim().startsWith("{"))) {
+                input.setText(clipText)
+            }
+        } catch (_: Throwable) {
+        }
+        box.addView(input, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val builder = android.app.AlertDialog.Builder(ctx)
+            .setTitle("导入配置")
+            .setView(box)
+            .setPositiveButton("导入文本") { _, _ ->
+                try {
+                    val schema = embeddedBackupSchema()
+                    val groups = ConfigBackup.parseImportText(input.text.toString(), schema)
+                    val count = ConfigBackup.apply(embeddedBackupStore(), groups)
+                    sync()
+                    toast("已导入 $count 项配置，建议彻底重开地图生效")
+                } catch (t: Throwable) {
+                    toast("导入失败：" + (t.message ?: t.javaClass.simpleName))
+                }
+            }
+            .setNegativeButton("取消", null)
+
+        val backups = ConfigBackup.listDownloadBackups(ctx)
+        if (backups.isNotEmpty()) {
+            builder.setNeutralButton("从 Download 备份选") { _, _ ->
+                val names = backups.map { it.second }.toTypedArray()
+                android.app.AlertDialog.Builder(ctx)
+                    .setTitle("选择备份文件")
+                    .setItems(names) { _, which ->
+                        try {
+                            val schema = embeddedBackupSchema()
+                            val text = ConfigBackup.readTextFromUri(ctx, backups[which].first)
+                            val groups = ConfigBackup.parseImportText(text, schema)
+                            val count = ConfigBackup.apply(embeddedBackupStore(), groups)
+                            sync()
+                            toast("已恢复 ${names[which]}（$count 项），重开地图生效")
+                        } catch (t: Throwable) {
+                            toast("恢复失败：" + (t.message ?: t.javaClass.simpleName))
+                        }
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            }
+        }
+        builder.show()
     }
 
     /* ------------------------------------------------------------ 主动抓包（诊断） */
@@ -1975,7 +2263,21 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         wrap.setPadding(UiKit.dp(ctx, 20f), UiKit.dp(ctx, 10f),
                 UiKit.dp(ctx, 20f), UiKit.dp(ctx, 6f))
 
-        val before = captureButton("抓取前 10 分钟（立即生成 txt）")
+        val hostName = when {
+            Vendor.baidu() -> "百度地图"
+            Vendor.tmap() -> "腾讯地图"
+            else -> "高德地图"
+        }
+
+        val capTitle = TextView(ctx)
+        capTitle.text = "运行诊断日志抓取（排障用 txt，非高德云端基线）"
+        capTitle.setTextSize(HyperDesign.T_CAPTION)
+        capTitle.setTypeface(android.graphics.Typeface.DEFAULT_BOLD)
+        capTitle.setTextColor(cTxP())
+        capTitle.setPadding(UiKit.dp(ctx, 2f), 0, UiKit.dp(ctx, 2f), UiKit.dp(ctx, 8f))
+        wrap.addView(capTitle, matchWrap())
+
+        val before = captureButton("抓取前 10 分钟日志（立即生成 txt）")
         before.setOnClickListener(object : View.OnClickListener {
             override fun onClick(v: View) {
                 toast("正在导出最近十分钟的数据…")
@@ -2000,7 +2302,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
                     Log.w(TAG, "event=capture_toggle_fail err=" + t.javaClass.name)
                 }
                 after.text = captureLogLabel()
-                toast(if (started) "正在抓取最近十分钟的数据…" else "已结束抓包，txt 已生成")
+                toast(if (started) "正在录制${hostName}运行诊断日志…" else "已结束录制，txt 已生成")
                 if (started) tickCaptureLog(after)
                 Log.i(TAG, "event=capture_toggle running=" + started)
             }
@@ -2011,12 +2313,11 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         wrap.addView(after, lp)
 
         val hint = TextView(ctx)
-        hint.text = "「前 10 分钟」立刻导出已经发生的事（只含这次打开高德以后的），" +
-                "「后 10 分钟」从这一刻开始录。" +
-                "两份 txt 都存到「内部存储/下载/Mapadkiller/」，打开文件管理器点「下载」就能看到；" +
-                "万一系统不给写，会自动落到 Android/data/包名/files/NavKit/。"
+        hint.text = "作用：记录当前【${hostName} (${ctx.packageName})】的 Hook 拦截状态、界面结构与开关读写日志，用于问题反馈排障。\n" +
+                "「前 10 分钟」立刻导出已记录内容；「后 10 分钟」从点击起录制并同步落盘。" +
+                "文件存到「Download/Mapadkiller/」（若无权限则写入 Android/data/${ctx.packageName}/files/NavKit/）。"
         hint.setTextSize(HyperDesign.T_LABEL)
-        hint.setLineSpacing(0f, 1.2f)
+        hint.setLineSpacing(0f, 1.25f)
         hint.setTextColor(cTxS())
         hint.setPadding(UiKit.dp(ctx, 2f), UiKit.dp(ctx, 8f), UiKit.dp(ctx, 2f), 0)
         wrap.addView(hint, matchWrap())
@@ -2046,10 +2347,10 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
     }
 
     private fun captureLogLabel(): String {
-        if (!CaptureLog.running()) return "抓取后 10 分钟（从现在开始录）"
+        if (!CaptureLog.running()) return "抓取后 10 分钟日志（从现在开始录）"
         val left = CaptureLog.remainSeconds()
         return String.format(java.util.Locale.US,
-                "正在抓取最近十分钟的数据… 剩余 %d:%02d（点此提前结束）", left / 60, left % 60)
+                "正在录制运行诊断日志… 剩余 %d:%02d（点此提前结束）", left / 60, left % 60)
     }
 
     /** 面板开着时每秒刷一次倒计时；面板关了（没有 windowToken）就自动停。 */
@@ -2265,15 +2566,12 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
      * 就有 `悬浮窗入口（悬浮球）` 开关，翻回去即恢复。所以这里必须把找回方式写在提示里。
      */
     private fun buildFloatOffRow(): View? {
-        // 百度/腾讯内置版**没有长按找回**（MainActivity 被裁掉、也没有 tab 入口），
-        // 一旦关掉就彻底回不来 —— 实测用户已经踩过一次。所以这两个厂商不提供这一行。
-        if (Vendor.baidu() || Vendor.tmap()) return null
-
         val wrap = LinearLayout(ctx)
         wrap.orientation = LinearLayout.VERTICAL
         wrap.setPadding(UiKit.dp(ctx, 20f), UiKit.dp(ctx, 10f),
                 UiKit.dp(ctx, 20f), UiKit.dp(ctx, 14f))
 
+        val amap = !Vendor.baidu() && !Vendor.tmap()
         val action = TextView(ctx)
         action.text = "关闭悬浮窗"
         action.setTextSize(HyperDesign.T_CAPTION)
@@ -2284,7 +2582,11 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         action.setPadding(0, UiKit.dp(ctx, 10f), 0, UiKit.dp(ctx, 10f))
         action.background = SquircleDrawable(cWarnFill(), UiKit.dpf(ctx, HyperDesign.R_CARD),
                 cWarn(), Math.max(1f, UiKit.dpf(ctx, 1f)))
-        action.contentDescription = "关闭悬浮球和这个面板；之后可以长按底部「我的」重新打开"
+        action.contentDescription = if (amap) {
+            "关闭后彻底移除悬浮层，点击右上角「+」菜单中的「Mapadkiller」可随时打开"
+        } else {
+            "关闭后彻底移除悬浮层，点击右上角工具栏中的「Mapadkiller」可随时打开"
+        }
         UiKit.pressable(action, 0.97f)
         action.setOnClickListener(object : View.OnClickListener {
             override fun onClick(v: View) {
@@ -2295,8 +2597,11 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         val hint = TextView(ctx)
-        hint.text = "关掉后悬浮球和本面板都会消失（右上角 ✕ 只是收起面板，不会关掉悬浮球）。" +
-                "要重新打开：长按底部「我的」标签，在「其他」里打开「悬浮窗入口」。"
+        hint.text = if (amap) {
+            "关闭后悬浮球和面板将彻底移除，不留浮层；点击地图右上角「+」菜单中的「Mapadkiller」即可随时打开。"
+        } else {
+            "关闭后悬浮球和面板将彻底移除，不留浮层；点击地图右上角工具栏中的「Mapadkiller」即可随时打开。"
+        }
         hint.setTextSize(HyperDesign.T_LABEL)
         hint.setLineSpacing(0f, 1.2f)
         hint.setTextColor(cTxS())
@@ -2308,16 +2613,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
     }
 
     /**
-     * Persist `float_enabled=false` and tear the overlay down immediately.
-     *
-     * [FloatingConfig.write] already applies this key through
-     * `FloatingController.setEnabled` (that is why the switch row works without extra
-     * plumbing); the explicit call here is a second, cheap guarantee that the host is really
-     * detached before the toast appears -- the user must not be left looking at a ball that
-     * "closed" but is still on screen.
-     *
-     * A failed write is not silently ignored: without storage the orb would come back on
-     * the next launch, so it is better to keep it and say so than to hide it now.
+     * Persist `float_enabled=false` and tear down the floating overlay completely.
      */
     private fun closeFloatWindow() {
         val ok: Boolean
@@ -2340,7 +2636,11 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         } catch (t: Throwable) {
             android.util.Log.w("NKFloat", "close float failed: " + t.javaClass.name)
         }
-        toast("悬浮窗已关闭；长按底部「我的」可重新打开")
+        if (isOpen()) close()
+        toast(
+            if (!Vendor.baidu() && !Vendor.tmap()) "悬浮窗已关闭；点击右上角「+」→「Mapadkiller」可随时打开"
+            else "悬浮窗已关闭；点击右上角「Mapadkiller」可随时打开"
+        )
     }
 
     /** Push one appearance value into the live views; no storage access. */
@@ -2424,9 +2724,9 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
     fun sync() {
         for (e in switches.entries) {
             val key = e.key
-            e.value.setChecked(
-                    if (strictKeys.contains(key)) FloatingConfig.readStrict(key)
-                    else FloatingConfig.read(key), false)
+            val stored = if (strictKeys.contains(key)) FloatingConfig.readStrict(key)
+            else FloatingConfig.read(key)
+            e.value.setChecked(if (invertKeys.contains(key)) !stored else stored, false)
         }
         for (row in metricRows.values) {
             val position = row.metric.positionOf(
@@ -2931,8 +3231,9 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
          */
         private fun readItem(item: PanelTypes.Item): Boolean {
             val key = item.key ?: return false
-            return if (item.strict) FloatingConfig.readStrict(key)
+            val stored = if (item.strict) FloatingConfig.readStrict(key)
             else FloatingConfig.read(key)
+            return if (item.invert) !stored else stored
         }
 
         /** Human wording for one write-failure reason. */

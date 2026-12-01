@@ -14,9 +14,9 @@ import java.util.*;
 public final class BaiduMineCardsTest {
     private static int checks;
     private static final String[] KEYS={Spec.K_MINE_GRID,Spec.K_MINE_CAR,Spec.K_MINE_VOICE,
-        Spec.K_MINE_CARNAV,Spec.K_MINE_SPORT,Spec.K_MINE_BUILD,Spec.K_MINE_OPS,Spec.K_MINE_AD};
+        Spec.K_MINE_CARNAV,Spec.K_MINE_SPORT,Spec.K_MINE_BUILD,Spec.K_MINE_OPS,Spec.K_MINE_AD,Spec.K_MINE_SIGN};
     private static final String[][] CARDS={{"common"},{"car"},{"voice","oldVoice"},{"carLogo"},
-        {"sport"},{"contribution","ugc"},{"goldCoin","dxmFinance","userOperation","shop"},{"gold","banner"}};
+        {"sport"},{"contribution","ugc"},{"goldCoin","dxmFinance","userOperation","shop"},{"gold","banner"},{"sign"}};
     private static void check(boolean ok,String label){checks++;if(!ok)throw new AssertionError(label);}
     private static void set(String name,Object value)throws Exception{
         Field f=Cfg.class.getDeclaredField(name);f.setAccessible(true);f.set(null,value);
@@ -47,10 +47,10 @@ public final class BaiduMineCardsTest {
                 return null;
             });
         set("localCache",prefs);set("resolved",prefs);set("embState",1);set("backendState",Cfg.BACKEND_LOCAL);
-        for(int mask=0;mask<256;mask++){
+        for(int mask=0;mask<512;mask++){
             values.put(Spec.K_MINE_APPLY,true);
             List<String> expected=new ArrayList<>();
-            for(int bit=0;bit<8;bit++){
+            for(int bit=0;bit<9;bit++){
                 boolean visible=(mask&(1<<bit))!=0;values.put(KEYS[bit],visible);
                 if(!visible)expected.addAll(Arrays.asList(CARDS[bit]));
             }
@@ -79,6 +79,12 @@ public final class BaiduMineCardsTest {
             check(BaiduMineCards.script(source+source,hidden).equals(source+source),"ambiguous shape unchanged");
         }
         check(BaiduMineCards.script("unrelated",hidden).equals("unrelated"),"unknown script unchanged");
+        String userCoreSign = plain + "<tag isShowNewSignBtn=\"{{phoneInfo.gk !== '0' && isCarPlay !== 1}}\"/>";
+        String userCoreAdapted = BaiduMineCards.script(userCoreSign, Arrays.asList("sign"));
+        check(userCoreAdapted.contains("isShowNewSignBtn=\"{{__nkMineSign238 && phoneInfo.gk !== '0' && isCarPlay !== 1}}\""), "userCore sign template rewritten");
+        String userCenterSign = compiled + "{name:\"isShowNewSignBtn\",expr:{type:8,operator:76,segs:[{type:8,operator:155,segs:[{type:4,paths:[{type:1,value:\"phoneInfo\"},{type:1,value:\"gk\"}]},{type:1,value:\"0\"}]},{type:8,operator:155,segs:[{type:4,paths:[{type:1,value:\"isCarPlay\"}]},{type:2,value:1}]}]}}";
+        String userCenterAdapted = BaiduMineCards.script(userCenterSign, Arrays.asList("sign"));
+        check(userCenterAdapted.contains("paths:[{type:1,value:\"__nkMineSign238\"}]"), "userCenter sign AST rewritten");
         for(String key:KEYS){
             values.put(Spec.K_MINE_APPLY,false);
             check(App.write(key,true),"child commits through actual embedded settings path");

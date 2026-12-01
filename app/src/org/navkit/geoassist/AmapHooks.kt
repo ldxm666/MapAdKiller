@@ -58,6 +58,7 @@ object AmapHooks {
         defer("feed1521") { AmapFeed1521.install(cl) }
         feature("tools1521") { AmapToolbox1521.install(cl) }
         feature("mine1521") { AmapMine1521.install(cl) }
+        feature("mine_page") { AmapMinePage.install(cl) }
         // 长按「我的」入口是**免 root 内置版专属**（root/LSPosed 用户用模块 App 的设置页）。
         // 在安装层就跳过，避免"装了 hook 再让面板打不开"的隐性开销。
         feature("mine_entry") {

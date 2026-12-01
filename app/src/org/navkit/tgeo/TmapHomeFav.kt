@@ -144,33 +144,35 @@ object TmapHomeFav {
                 applyHomeFav(chain.getThisObject())
                 scheduleFavHide(chain.getThisObject())
                 // 取证：这棵树上到底有几条"设置家"、各自的 id 链是什么。
-                val root = viewOf(chain.getThisObject())
-                if (root != null) {
-                    root.postDelayed(object : Runnable {
-                        override fun run() {
-                            val sb = StringBuilder(1500)
-                            val n = IntArray(1)
-                            countFav(root, 0, sb, n)
-                            H.log(Log.INFO, MainHook.TAG, "FAVCOUNT n=" + n[0] + " | " + sb)
-                            // 追加：卡片根的直接子节点全列出来，看那一行到底是哪个
-                            val cardRoot = findCardRoot(root, 0)
-                            if (cardRoot is ViewGroup) {
-                                val cs = StringBuilder(600)
-                                val cg = cardRoot
-                                cs.append("cardRoot=").append(idOf(cardRoot))
-                                    .append(" children=").append(cg.childCount).append(':')
-                                for (i in 0 until cg.childCount) {
-                                    val c = cg.getChildAt(i)
-                                    if (c == null) continue
-                                    cs.append('[').append(i).append(']')
-                                        .append(c.javaClass.simpleName)
-                                        .append('(').append(c.visibility).append(')')
-                                        .append("id=").append(idOf(c)).append(' ')
+                if (Cfg.debug()) {
+                    val root = viewOf(chain.getThisObject())
+                    if (root != null) {
+                        root.postDelayed(object : Runnable {
+                            override fun run() {
+                                val sb = StringBuilder(1500)
+                                val n = IntArray(1)
+                                countFav(root, 0, sb, n)
+                                H.log(Log.INFO, MainHook.TAG, "FAVCOUNT n=" + n[0] + " | " + sb)
+                                // 追加：卡片根的直接子节点全列出来，看那一行到底是哪个
+                                val cardRoot = findCardRoot(root, 0)
+                                if (cardRoot is ViewGroup) {
+                                    val cs = StringBuilder(600)
+                                    val cg = cardRoot
+                                    cs.append("cardRoot=").append(idOf(cardRoot))
+                                        .append(" children=").append(cg.childCount).append(':')
+                                    for (i in 0 until cg.childCount) {
+                                        val c = cg.getChildAt(i)
+                                        if (c == null) continue
+                                        cs.append('[').append(i).append(']')
+                                            .append(c.javaClass.simpleName)
+                                            .append('(').append(c.visibility).append(')')
+                                            .append("id=").append(idOf(c)).append(' ')
+                                    }
+                                    H.log(Log.INFO, MainHook.TAG, "CARDROOT " + cs)
                                 }
-                                H.log(Log.INFO, MainHook.TAG, "CARDROOT " + cs)
                             }
-                        }
-                    }, 900L)
+                        }, 900L)
+                    }
                 }
                 return result
             }
@@ -278,6 +280,14 @@ object TmapHomeFav {
     /** 最近一次建出来的 VL 卡片载体（开关变化时用它就地收口 / 恢复）。 */
     @Volatile
     private var lastHeader = java.lang.ref.WeakReference<View>(null)
+
+    private val favHideGen = WeakHashMap<View, Int>()
+    private var lastNoRootView = java.lang.ref.WeakReference<View>(null)
+    @Volatile
+    private var lastNoRootKids = -1
+    @Volatile
+    private var lastNoRootAt = 0L
+    private val ID_NAMES = java.util.concurrent.ConcurrentHashMap<Int, String>()
 
     /**
      * 首页卡片的两个开关分别落在 VL 卡片的两个区块上。
@@ -464,6 +474,18 @@ object TmapHomeFav {
         }
         val lithoRoot = root
         if (lithoRoot == null) {
+            val now = android.os.SystemClock.uptimeMillis()
+            val kids = (anyInside as? ViewGroup)?.childCount ?: -1
+            if (anyInside === lastNoRootView.get() && kids == lastNoRootKids && now - lastNoRootAt < 400L) {
+                if (!favOn && !feedOn && anyInside.visibility != View.GONE) {
+                    hideOnce(anyInside, "fallback_whole")
+                    captureDragLimit(anyInside)
+                }
+                return
+            }
+            lastNoRootView = java.lang.ref.WeakReference(anyInside)
+            lastNoRootKids = kids
+            lastNoRootAt = now
             // Litho 结构还没建起来（卡片刚建出来时必然如此）。两个开关都关 → 整块先收掉，
             // 并同样量一次拖动上界 —— 否则这一档没有收口点，
             // 卡片又能滑到隐藏区的空白里（LO 实测："把设置家关闭后又可以滑动了"）。
@@ -471,7 +493,7 @@ object TmapHomeFav {
                 hideOnce(anyInside, "fallback_whole")
                 captureDragLimit(anyInside)
             }
-            probeNoRoot(anyInside, vl, header, litho, root)
+            if (Cfg.debug()) probeNoRoot(anyInside, vl, header, litho, root)
             noteState("no_litho_root favOn=" + favOn + " feedOn=" + feedOn)
             return
         }
@@ -792,13 +814,13 @@ object TmapHomeFav {
         return false
     }
 
-    /** 深度优先按类名找节点（含自身）。 */
-    private fun findByClass(v: View?, cls: String, depth: Int): View? {
-        if (v == null || depth > 14) return null
+    /** 深度优先按类名找节点（含自身，带节点预算避免深树遍历卡顿）。 */
+    private fun findByClass(v: View?, cls: String, depth: Int, budget: IntArray = intArrayOf(400)): View? {
+        if (v == null || depth > 14 || budget[0]-- <= 0) return null
         if (cls == v.javaClass.name) return v
         if (v is ViewGroup) {
             for (i in 0 until v.childCount) {
-                val r = findByClass(v.getChildAt(i), cls, depth + 1)
+                val r = findByClass(v.getChildAt(i), cls, depth + 1, budget)
                 if (r != null) return r
             }
         }
@@ -879,15 +901,20 @@ object TmapHomeFav {
      */
     private fun scheduleFavHide(self: Any?) {
         if (self == null) return
+        if (Cfg.visible(Spec.K_HOME_FAV, true) && Cfg.visible(Spec.K_HOME_FEED)) return
         val root = viewOf(self) ?: return
-        for (delay in longArrayOf(80L, 600L, 2000L)) {
+        val gen = synchronized(favHideGen) {
+            ((favHideGen[root] ?: 0) + 1).also { favHideGen[root] = it }
+        }
+        for (delay in longArrayOf(120L, 800L)) {
             root.postDelayed(object : Runnable {
                 override fun run() {
+                    if (synchronized(favHideGen) { favHideGen[root] != gen } || !root.isAttachedToWindow) return
                     applySections(headerOf(self))
                     if (Cfg.visible(Spec.K_HOME_FAV, true)) return
                     val hits = IntArray(1)
                     hideByLca(root, hits)
-                    if (hits[0] > 0) {
+                    if (hits[0] > 0 && Cfg.debug()) {
                         H.log(
                             Log.INFO, MainHook.TAG,
                             "homefav_lca@" + delay + " hid=" + hits[0]
@@ -1052,17 +1079,21 @@ object TmapHomeFav {
     }
 
     private fun idOf(v: View?): String? {
-        try {
-            if (v == null) return null
-            val id = v.id
-            if (id == View.NO_ID || id == 0) return null
+        if (v == null) return null
+        val id = v.id
+        if (id == View.NO_ID || id == 0) return null
+        ID_NAMES[id]?.let { return if (it.isEmpty()) null else it }
+        val resolved = try {
             val nm = v.resources.getResourceName(id)
-            if (nm == null) return null
-            val s = nm.indexOf('/')
-            return if (s > 0) nm.substring(s + 1) else nm
-        } catch (t: Throwable) {
-            return null
+            if (nm == null) "" else {
+                val s = nm.indexOf('/')
+                if (s > 0) nm.substring(s + 1) else nm
+            }
+        } catch (_: Throwable) {
+            ""
         }
+        ID_NAMES.putIfAbsent(id, resolved)
+        return if (resolved.isEmpty()) null else resolved
     }
 
     /** 取证：统计树上"设置家"锚点数量，并打出每条的 id 链。 */

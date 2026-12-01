@@ -552,7 +552,7 @@ object CaptureLog {
                 v.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                 v.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
                 v.put(MediaStore.MediaColumns.RELATIVE_PATH,
-                        Environment.DIRECTORY_DOWNLOADS + "/NavKit")
+                        Environment.DIRECTORY_DOWNLOADS + "/Mapadkiller")
                 val uri: Uri? = ctx.contentResolver
                         .insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v)
                 if (uri != null) {
@@ -580,7 +580,7 @@ object CaptureLog {
         try {
             val ext = ctx?.getExternalFilesDir(null)
             if (ext != null) {
-                val f = File(File(ext, "NKCore"), name)
+                val f = File(File(ext, "NavKit"), name)
                 if (write(f, data)) return f.absolutePath
             }
         } catch (ignored: Throwable) {}
@@ -597,7 +597,7 @@ object CaptureLog {
         try {
             val ext = ctx?.getExternalFilesDir(null)
             if (ext != null) {
-                val d = File(ext, "NKCore")
+                val d = File(ext, "NavKit")
                 if (d.isDirectory || d.mkdirs()) return File(d, name)
             }
         } catch (ignored: Throwable) {}

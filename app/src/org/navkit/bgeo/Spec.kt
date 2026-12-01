@@ -15,24 +15,15 @@ package org.navkit.bgeo
 class Spec private constructor() {
 
     /** 配置键；null 表示纯说明行（不可点） */
-    class Row {
-        @JvmField
-        val key: String?
-        @JvmField
-        val title: String?
-        @JvmField
-        val note: String?
+    class Row @JvmOverloads constructor(
+        @JvmField val key: String?,
+        @JvmField val title: String?,
+        @JvmField val note: String?,
         /** true = 整块总开关 */
-        @JvmField
-        val master: Boolean
-
-        constructor(key: String?, title: String?, note: String?, master: Boolean) {
-            this.key = key
-            this.title = title
-            this.note = note
-            this.master = master
-        }
-    }
+        @JvmField val master: Boolean,
+        /** true = UI 显示反转（打开 = 保留/false，关闭 = 拦截/true） */
+        @JvmField val invert: Boolean = false
+    )
 
     class Cat {
         @JvmField
@@ -116,6 +107,8 @@ class Spec private constructor() {
         /** Separate render-loop cards; never alter shared phoneInfo.gk or server data. */
         const val K_MINE_OPS = "mine_ops"
         const val K_MINE_AD = "mine_ad"
+        /** 右上角红色「签到 / 领现金」悬浮按钮 */
+        const val K_MINE_SIGN = "mine_sign"
 
         /** Master gate (default on). Off renders the complete original card model. */
         const val K_MINE_APPLY = "mine_apply"
@@ -146,12 +139,26 @@ class Spec private constructor() {
          *   - 广告/运营卡（{@link #K_MINE_OPS}）与热门活动（{@link #K_MINE_AD}）默认**关（隐藏）**
          *     —— 用户要的就是它们消失，其余区块默认保持原样。
          */
+        /** 非核心 / 金融 / 运营类首页工具默认隐藏，导航出行工具默认显示。 */
+        private val TOOLS_DEFAULT_OFF: Set<String> = java.util.HashSet(listOf(
+                "实时公交", "订酒店", "问一问", "优惠加油", "加油充电", "更多",
+                "顺风车", "爱去榜", "租车", "叫代驾", "录语音包",
+                "智行", "新能源", "停车助手", "新手导航", "现金签到", "测距",
+                "特价拼车", "特惠打车", "火车机票", "找充电桩", "记录车位", "车位预约",
+                "连接车机", "手车互联", "ETC", "道路救援", "旅游", "美食团购",
+                "休闲娱乐", "全民共建", "低碳星球", "足迹", "收藏", "语音包", "运动",
+                "度小满借钱", "极速借款", "借钱", "出行保", "红包卡券", "订单"
+        ))
+
         @JvmStatic
         fun defaultVisible(key: String?): Boolean {
             // 首页工具面板紧凑排列：默认**关**。上一版把父容器高度压塌过（图标被裁、压到下一行），
             // 真机确认干净之前不上线。
-            if (K_HOME_TOOLS_COMPACT == key) return false
-            if (K_MINE_OPS == key || K_MINE_AD == key || K_AI_NOW == key) return false
+            if (K_HOME_TOOLS_COMPACT == key || org.navkit.core.AppSlimmer.K_SLIM_AUTO == key || Cfg.K_DEBUG == key) return false
+            if (K_MINE_OPS == key || K_MINE_AD == key || K_MINE_SIGN == key || K_AI_NOW == key) return false
+            if (key != null && key.startsWith(K_TOOL)) {
+                return !TOOLS_DEFAULT_OFF.contains(key.substring(K_TOOL.length))
+            }
             // 路线页的浮层/推荐位：用户要的就是它们消失，默认关（隐藏）。
             if (K_ROUTE_WIDGET == key || K_ROUTE_AD == key
                     || K_ROUTE_EXPLORE == key || K_ROUTE_TAXI == key
@@ -180,7 +187,7 @@ class Spec private constructor() {
         fun isMineChild(key: String): Boolean {
             return key == K_MINE_GRID || key == K_MINE_CAR || key == K_MINE_VOICE ||
                     key == K_MINE_CARNAV || key == K_MINE_SPORT || key == K_MINE_BUILD ||
-                    key == K_MINE_OPS || key == K_MINE_AD
+                    key == K_MINE_OPS || key == K_MINE_AD || key == K_MINE_SIGN
         }
 
         /** Legacy implementation only; no production hook uses this shared gate. */
@@ -277,10 +284,18 @@ class Spec private constructor() {
         @JvmField
         val TOOLS: Array<String> = arrayOf(
                 "驾车", "公共交通", "打车", "步行", "骑行",
+                "地铁图", "离线地图", "加油充电", "3D地球", "行程助手",
                 "实时公交", "订酒店", "问一问", "优惠加油", "更多",
                 "顺风车", "爱去榜", "租车", "叫代驾", "录语音包",
-                // 22.0.50 新增
-                "智行", "新能源", "停车助手", "新手导航", "现金签到", "测距"
+                "智行", "新能源", "停车助手", "新手导航", "现金签到", "测距",
+                "乘车码", "3D实景", "火车机票", "特价拼车", "特惠打车",
+                "自动驾驶", "货车", "摩托车", "车道巡航", "位置共享",
+                "常用地址", "历史行程", "组队出行", "车主服务", "找充电桩",
+                "记录车位", "车位预约", "连接车机", "手车互联", "ETC",
+                "道路救援", "充电桩地图", "停车场地图", "旅游", "美食团购",
+                "休闲娱乐", "全民共建", "低碳星球", "足迹", "收藏",
+                "语音包", "运动", "度小满借钱", "极速借款", "借钱",
+                "出行保", "红包卡券", "订单"
         )
 
         /** hook 侧发现、经广播回报上来的额外格子文案（设置页合并展示） */
@@ -351,13 +366,12 @@ class Spec private constructor() {
             }
         }
 
-        /** 进程启动时读回已发现文案；只做一次。 */
+        /** 进程启动时读回已发现文案；只在拿到有效 Context 后锁存 sLoaded。 */
         @JvmStatic
         fun loadDiscovered() {
             if (sLoaded) return
+            val c = sCtx ?: return
             sLoaded = true
-            val c = sCtx
-            if (c == null) return
             try {
                 val raw = c.getSharedPreferences(P_DISCOVERED, android.content.Context.MODE_PRIVATE)
                         .getString(KEY_DISCOVERED, "")
@@ -396,46 +410,57 @@ class Spec private constructor() {
                 val cached = CATS
                 if (cached != null) return cached
                 val bar = arrayOfNulls<Row>(1 + TABS.size)
-                bar[0] = Row(K_BAR, "显示底部入口栏", "开关勾选表示显示；关闭表示隐藏。", true)
+                bar[0] = Row(K_BAR, "显示底部入口栏", "所有开关统一：打开 = 显示保留，关闭 = 去除隐藏。", true)
                 for (i in TABS.indices) bar[i + 1] = Row(K_TAB + TABS[i], TABS[i], if (i == 0) "整栏显示时保留首页，确保可以返回地图。" else null, false)
                 val toolList = allToolLabels()
                 val tools = arrayOfNulls<Row>(1 + toolList.size)
-                tools[0] = Row(K_TOOLS, "显示首页工具宫格", "关闭整块时，所有工具入口一起隐藏。", true)
+                tools[0] = Row(K_TOOLS, "显示首页工具宫格", "关闭后所有首页工具入口一起去除。", true)
                 for (i in toolList.indices) tools[i + 1] = Row(K_TOOL + toolList[i], toolList[i], null, false)
                 val built = arrayOf<Cat>(
-                        Cat(CAT_BAR, "底部入口栏", "勾选为显示；隐藏后剩余入口均分。", bar.requireNoNulls()),
-                        Cat(CAT_TOOLS, "首页工具宫格", "单独控制工具；保留原有点击功能。", tools.requireNoNulls()),
-                        Cat(CAT_HC, "回家 / 去公司", "开启任一入口时，自动开启通勤地址栏。", arrayOf<Row>(
+                        Cat(CAT_HC, "首页 · 回家 / 去公司", "打开 = 显示，关闭 = 去除；打开任一入口时自动保留通勤地址栏。", arrayOf<Row>(
                                 Row(K_HC, "显示通勤地址栏", null, true), Row(K_HC_HOME, "回家 / 设置家", null, false), Row(K_HC_COMPANY, "去公司 / 设置公司", null, false), Row(K_HC_SETTING, "地址管理入口", "百度原生的通勤地址管理按钮。", false))),
-                        Cat(CAT_WX, "天气 / 行程栏", "地图天气和首页卡片分别控制。", arrayOf<Row>(
+                        Cat(CAT_WX, "首页 · 天气 / 行程栏", "打开 = 显示，关闭 = 去除；地图天气条与首页卡片分别控制。", arrayOf<Row>(
                                 Row(K_WEATHER, "显示天气 / 行程栏", null, true), Row(K_WX_MAP, "地图天气条", null, false), Row(K_WX_CARD, "底部行程 / 天气卡", null, false),
-                                Row(K_AI_NOW, "AI此刻 / 首页主提示卡", "包含 AI 天气和行程主提示；默认关闭，重开百度生效。", false))),
-                        Cat(CAT_FEED, "推荐信息流", "独立控制频道入口和推荐内容。", arrayOf<Row>(
+                                Row(K_AI_NOW, "AI此刻 / 首页主提示卡", "包含 AI 天气和行程主提示；重开百度生效。", false))),
+                        Cat(CAT_FEED, "首页 · 推荐信息流", "打开 = 显示，关闭 = 去除；独立控制频道栏与推荐内容。", arrayOf<Row>(
                                 Row(K_FEED, "显示推荐信息流", null, true), Row(K_FEED_CHIPS, "频道栏", null, false), Row(K_FEED_QUALITY, "推荐内容", null, false))),
-                        Cat(CAT_MINE, "「我的」页", "逐卡显示、即时恢复；顶部宫格可独立开启。更新安装后需重启一次百度以替换旧页面脚本。", arrayOf<Row>(
-                                Row(K_MINE_APPLY, "启用「我的」页精简", "关闭后还原该页原始内容。", true),
-                                Row(K_MINE_OPS, "广告 / 运营卡", "天天领钱、出行保、借钱、我的店铺。", false),
-                                Row(K_MINE_AD, "热门活动 / 资源位", null, false), Row(K_MINE_VOICE, "热门语音", null, false),
-                                Row(K_MINE_CAR, "我的车", null, false), Row(K_MINE_CARNAV, "导航车标（区块）", null, false),
-                                Row(K_MINE_BUILD, "全民共建 / 反馈中心", null, false), Row(K_MINE_SPORT, "百度运动", null, false), Row(K_MINE_GRID, "顶部图标宫格", null, false))),
-                        Cat(CAT_MAP, "地图标注", "按类型分别控制地图上的兴趣点图标与店名；地名、街道、城市名和路网始终保留。改动后需彻底关闭再打开百度。", BaiduLabelSettings.rows()),
-                        Cat(CAT_SEARCH, "搜索区", "搜索框下方那排快捷入口。", arrayOf<Row>(
-                                Row(K_SEARCH_CHIPS, "显示搜索框快捷入口", "关掉后搜索框下面那排（美食 / 加油站 / 景点 / 厕所 / 酒店…）整体隐藏。", true))),
-                        Cat(CAT_ROUTE, "路线页", "地铁 / 公交方案详情页上的浮层与推荐位。改动后需彻底关闭再打开百度。", arrayOf<Row>(
+                        Cat(CAT_TOOLS, "首页工具", "打开 = 显示，关闭 = 从首页工具宫格去除；保留原有点击功能。", tools.requireNoNulls()),
+                        Cat(CAT_SEARCH, "搜索区", "搜索框下方那排快捷入口（打开 = 显示，关闭 = 去除）。", arrayOf<Row>(
+                                Row(K_SEARCH_CHIPS, "显示搜索框快捷入口", "关闭后搜索框下面那排（美食 / 加油站 / 景点 / 厕所 / 酒店…）整体去除。", true))),
+                        Cat(CAT_POI, "地点详情页", "长按地图 / 点开地点后的详情页推广位（打开 = 显示，关闭 = 去除）。改动后需彻底关闭再打开百度。", arrayOf<Row>(
+                                Row(K_POI_GUESS, "猜你想搜", "搜索框下面那一整块：圆角词条 + 「问一问」。", false),
+                                Row(K_POI_REC, "周边推荐", "带分类 tab（推荐 / 美食 / 休闲娱乐…）的双列大图卡片，含「查看更多」。", false),
+                                Row(K_POI_CARDS, "底部推荐附近", "页面最下方那条推荐信息流连它的分类 tab 一起去除。", false),
+                                Row(K_POI_HOUSE, "在线房源", "带「咨询 / 电话」的房源卡片流和底部「查看全部 ›」。", false),
+                                Row(K_POI_ESTATE, "周边小区 / 周边新楼盘", "两个 tab 连切换条整块去除（不留空 tab）。", false),
+                                Row(K_POI_LIFE, "社区生活", "保洁清洗 / 家电维修 这一排两列入口卡。", false),
+                                Row(K_POI_MISC, "其它运营 / 推广位", "带「广告」角标的热门服务推荐、商户招募、流量包、好车推荐、同类好店。", false))),
+                        Cat(CAT_ROUTE, "路线页", "地铁 / 公交方案详情页上的浮层与推荐位（打开 = 显示，关闭 = 去除）。改动后需彻底关闭再打开百度。", arrayOf<Row>(
                                 Row(K_ROUTE_WIDGET, "地图浮层挂件", "地图左下角的「低碳能量」气泡和「一键穿越」浮标。", false),
                                 Row(K_ROUTE_AD, "横幅广告", "路线详情中间插入的广告横幅（右下角带「广告」角标那条）。", false),
                                 Row(K_ROUTE_EXPLORE, "探索周边", "路线页底部「探索××周边」的三图推荐卡片。", false),
                                 Row(K_ROUTE_TAXI, "特惠打车", "路线页底部的「特惠打车」领券横幅。", false),
                                 Row(K_ROUTE_GUJIN, "古今地图入口", "首页出行方式快捷格里的「古今地图」那一格（与步行/骑行同一排）。", false))),
-                        Cat(CAT_POI, "地点详情页", "长按地图 / 点开地点后的详情页里的推广位。摘除发生在页面数据层（卡片清单），不留空白。改动后需彻底关闭再打开百度。", arrayOf<Row>(
-                                Row(K_POI_GUESS, "猜你想搜", "搜索框下面那一整块：圆角词条 + 「问一问」。", false),
-                                Row(K_POI_REC, "周边推荐", "带分类 tab（推荐 / 美食 / 休闲娱乐…）的双列大图卡片，含「查看更多」。", false),
-                                Row(K_POI_CARDS, "底部推荐附近", "页面最下方那条推荐信息流连它的分类 tab 一起摘掉。", false),
-                                Row(K_POI_HOUSE, "在线房源", "带「咨询 / 电话」的房源卡片流和底部「查看全部 ›」。", false),
-                                Row(K_POI_ESTATE, "周边小区 / 周边新楼盘", "两个 tab 连切换条整块摘掉（不留一条空 tab）。", false),
-                                Row(K_POI_LIFE, "社区生活", "保洁清洗 / 家电维修 这一排两列入口卡。", false),
-                                Row(K_POI_MISC, "其它运营 / 推广位", "带「广告」角标的热门服务推荐、商户招募、流量包、好车推荐、同类好店。", false))),
-                        Cat(CAT_DIAG, "诊断", "百度 22.1.0 (1660) 适配；改动后重启百度生效。", arrayOf<Row>(Row(Cfg.K_DEBUG, "调试日志", null, false)))
+                        Cat(CAT_MAP, "地图图层", "打开 = 显示对应兴趣点与店名，关闭 = 去除隐藏；地名、街道与路网始终保留。改动后需彻底关闭再打开百度。", BaiduLabelSettings.rows()),
+                        Cat(CAT_MINE, "我的页", "打开 = 显示，关闭 = 去除；逐卡控制、即时恢复。", arrayOf<Row>(
+                                Row(K_MINE_OPS, "广告 / 运营卡", "天天领钱、出行保、借钱、我的店铺。", false),
+                                Row(K_MINE_AD, "热门活动 / 资源位", null, false), Row(K_MINE_VOICE, "热门语音", null, false),
+                                Row(K_MINE_CAR, "我的车", null, false), Row(K_MINE_CARNAV, "导航车标（区块）", null, false),
+                                Row(K_MINE_BUILD, "全民共建 / 反馈中心", null, false), Row(K_MINE_SPORT, "百度运动", null, false),
+                                Row(K_MINE_GRID, "顶部图标宫格", null, false),
+                                Row(K_MINE_SIGN, "右上角签到按钮", "「签到 / 领现金」红色胶囊按钮。", false))),
+                        Cat(CAT_BAR, "底栏", "打开 = 显示该标签，关闭 = 去除隐藏（剩余入口均分）。", bar.requireNoNulls()),
+                        Cat(CAT_DIAG, "特殊功能", "百度 22.2.20 适配；所有扩展控制、后台省电、应用瘦身与诊断统一在此。后台项：打开 = 允许运行，关闭 = 拦截省电，改动后需强停重开百度。", arrayOf<Row>(
+                                Row(Cfg.K_PUSH_HARD_OFF, "推送长连接（硬档）", "打开 = 允许推送长连接；关闭 = 彻底拦截以省电。", false, true),
+                                Row(Cfg.K_PUSH_OFF, "推送消息处理", "打开 = 正常收发推送；关闭 = 拦截推送消息。", false, true),
+                                Row(Cfg.K_PUSH_KILL_OFF, "推送通道服务（激进档）", "打开 = 保留服务；关闭 = 通道服务起来即退出。", false, true),
+                                Row(Cfg.K_BG_SERVICE_OFF, "后台常驻服务", "打开 = 保留后台服务；关闭 = 拦截更新等非必要常驻服务。", false, true),
+                                Row(Cfg.K_TIMER_OFF, "后台周期定时任务", "打开 = 保留定时唤醒；关闭 = 拦截 Alarm / Job / Work。", false, true),
+                                Row(Cfg.K_WIDGET_OFF, "桌面小组件周期刷新", "打开 = 允许标准刷新；关闭 = 拦截周期更新广播。", false, true),
+                                Row(Cfg.K_TRACK_OFF, "第三方统计埋点", "打开 = 允许统计上报；关闭 = 阻止统计 SDK 初始化。", false, true),
+                                Row(K_MINE_APPLY, "启用「我的」页精简规则（总控）", "关闭后还原「我的」页全部原生卡片。", true),
+                                Row(org.navkit.core.AppSlimmer.K_SLIM_AUTO, "启动时自动瘦身清理", "每 24 小时自动清理开屏缓存、崩溃日志与临时安装包（保留账号与离线地图）。", false),
+                                Row(Cfg.K_DEBUG, "调试日志", "记录适配与钩子诊断日志；重开百度生效。", false)))
                 )
                 CATS = built
                 return built

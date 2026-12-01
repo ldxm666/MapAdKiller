@@ -1,7 +1,7 @@
 {
   "_app": "org.navkit.geoassist",
   "_ver": 2,
-  "_rev": 3,
+  "_rev": 4,
   "groups": {
     "nk_amap_prefs": {
       "alimama_splash_off": true,
@@ -157,6 +157,9 @@
       "my_promo_row": false,
       "my_guess": false,
       "my_friends": null,
+      "my_footprint": false,
+      "my_voice_car": false,
+      "my_header_msg": false,
       "debug_log": null,
       "sdk_learned": null
     },
@@ -209,6 +212,17 @@
       "mine_build": false,
       "mine_sport": false,
       "mine_grid": false,
+      "mine_sign": false,
+      "tool_地铁图": true,
+      "tool_离线地图": true,
+      "tool_加油充电": false,
+      "tool_3D地球": true,
+      "tool_行程助手": true,
+      "tool_度小满借钱": false,
+      "tool_极速借款": false,
+      "tool_借钱": false,
+      "tool_出行保": false,
+      "tool_红包卡券": false,
       "map_poi": false,
       "search_chips": false,
       "debug_log": null

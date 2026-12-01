@@ -26,6 +26,48 @@ class MainHook private constructor() {
 
         @Volatile
         private var sProcess: String? = null
+        @Volatile
+        private var sAmapLoader: ClassLoader? = null
+        @Volatile
+        private var sSkippedFpsLogged = false
+        @Volatile
+        private var sSkippedBldLogged = false
+
+        @JvmStatic
+        fun ensureAmapExperimentalHooks() {
+            val cl = sAmapLoader ?: return
+            var fpsCap = false
+            var stripBuildings = false
+            try {
+                fpsCap = AmapTuneGate.on(Config.K_AMAP_FPS_ON)
+            } catch (ignored: Throwable) {
+            }
+            try {
+                stripBuildings = AmapTuneGate.on(Config.K_AMAP_BUILDING_ON)
+            } catch (ignored: Throwable) {
+            }
+            if (fpsCap) {
+                try {
+                    AmapFpsCap.install(cl)
+                    AmapFpsCap.invalidate()
+                } catch (t: Throwable) {
+                    H.log(Log.WARN, TAG, "event=fps_cap_failed", t)
+                }
+            } else if (!sSkippedFpsLogged) {
+                sSkippedFpsLogged = true
+                H.log(Log.INFO, TAG, "event=hook_skipped key=amap_fps_on reason=switch_off")
+            }
+            if (stripBuildings) {
+                try {
+                    AmapBuildingPatch.install(cl)
+                } catch (t: Throwable) {
+                    H.log(Log.WARN, TAG, "event=building_patch_failed", t)
+                }
+            } else if (!sSkippedBldLogged) {
+                sSkippedBldLogged = true
+                H.log(Log.INFO, TAG, "event=hook_skipped key=amap_building_on reason=switch_off")
+            }
+        }
 
         @JvmStatic
         fun onModuleLoaded(mod: XposedModule, param: XposedModuleInterface.ModuleLoadedParam) {
@@ -210,38 +252,18 @@ class MainHook private constructor() {
                         } catch (t: Throwable) {
                             H.log(Log.WARN, TAG, "event=update_block_failed", t)
                         }
-                        // ── 实验特性：帧率上限 / 去除建筑物（**默认关**，安装期门控）────────
-                        // 两个都是"改高德自己的渲染"，判错就是地图错乱，所以缺省什么都不做；
-                        // 关着的时候一条 hook 不装、.so 也不加载，代价为零。
-                        // 打开后**必须强停重开高德**才生效 —— 面板文案里写明了这一点。
-                        var fpsCap = false
-                        var stripBuildings = false
+                        // ── 实验特性：帧率上限 / 去除建筑物（**默认关**，支持内置版延迟挂载）────
+                        sAmapLoader = cl
+                        ensureAmapExperimentalHooks()
                         try {
-                            fpsCap = AmapTuneGate.on(Config.K_AMAP_FPS_ON)
-                        } catch (ignored: Throwable) {
-                        }
-                        try {
-                            stripBuildings = AmapTuneGate.on(Config.K_AMAP_BUILDING_ON)
-                        } catch (ignored: Throwable) {
-                        }
-                        if (fpsCap) {
-                            try {
-                                AmapFpsCap.install(cl)
-                            } catch (t: Throwable) {
-                                H.log(Log.WARN, TAG, "event=fps_cap_failed", t)
-                            }
-                        } else {
-                            H.log(Log.INFO, TAG, "event=hook_skipped key=amap_fps_on reason=switch_off")
-                        }
-                        if (stripBuildings) {
-                            try {
-                                AmapBuildingPatch.install(cl)
-                            } catch (t: Throwable) {
-                                H.log(Log.WARN, TAG, "event=building_patch_failed", t)
-                            }
-                        } else {
-                            H.log(Log.INFO, TAG,
-                                    "event=hook_skipped key=amap_building_on reason=switch_off")
+                            org.navkit.core.HostPrefs.onContextReady(Runnable {
+                                val ctx = org.navkit.core.HostPrefs.hostContext() ?: Config.hostCtx()
+                                if (ctx != null) {
+                                    org.navkit.core.AppSlimmer.scheduleAutoClean(
+                                        ctx, java.lang.Boolean.TRUE == Config.explicit(org.navkit.core.AppSlimmer.K_SLIM_AUTO))
+                                }
+                            })
+                        } catch (_: Throwable) {
                         }
                     }
                     PKG_BMAP -> {
@@ -265,8 +287,7 @@ class MainHook private constructor() {
                     else -> {
                     }
                 }
-                // 三家通用层：广告 SDK 自动检索 + 拦截（已知入口立刻挂，dex 扫描后台跑）
-                if (PKG_TMAP == pkg) SdkAutoBlock.install(cl, pkg)
+                // TmapSplash + TmapHooks handle Tencent ads without cold-start DEX scanning.
             } catch (t: Throwable) {
                 H.log(Log.ERROR, TAG, "event=install_failed pkg=" + pkg, t)
                 // 同上：占位必须先退回。这里 catch 的是"整个包的安装"，任何一处抛出都会让

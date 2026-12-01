@@ -1,10 +1,20 @@
 package org.navkit.core
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.util.LinkedHashMap
 import java.util.LinkedHashSet
 
@@ -22,8 +32,17 @@ class ConfigBackup private constructor() {
 
         const val AMAP = "nk_amap_prefs"
         const val BAIDU = "nk_bgeo_prefs"
+        const val TMAP = "nk_tgeo_prefs"
         const val UI = "nk_ui_prefs"
         const val LEARNED = "sdk_learned"
+
+        @JvmField
+        val INT_KEYS: Set<String> = LinkedHashSet(listOf(
+            "amap_fps_target",
+            "navi_info_percent",
+            "cruise_min_kmh",
+            "cruise_drive_sec"
+        ))
 
         @JvmStatic
         fun encode(store: Store, schema: Map<String, Set<String>>, app: String?): JSONObject {
@@ -37,8 +56,18 @@ class ConfigBackup private constructor() {
                         FeedCardConfig.enabled(stored) else raw
                     if (value is Set<*> && LEARNED == key) values.put(key, JSONArray(value))
                     else if (value is String && key == ToolOrderCodec.KEY) values.put(key, ToolOrderCodec.encode(ToolOrderCodec.decode(value)))
+                    else if (value is Int && INT_KEYS.contains(key)) values.put(key, value)
                     else if (value == null || value is Boolean) values.put(key, if (value == null) JSONObject.NULL else value)
                     else throw IllegalArgumentException("配置类型错误：" + key)
+                }
+                if (group.key == BAIDU || group.key == TMAP) {
+                    for (entry in stored.entries) {
+                        val k = entry.key
+                        val v = entry.value
+                        if (k.startsWith("tool_") && v is Boolean && !values.has(k)) {
+                            values.put(k, v)
+                        }
+                    }
                 }
                 groups.put(group.key, values)
             }
@@ -53,13 +82,13 @@ class ConfigBackup private constructor() {
                 val groups = backup.getJSONObject("groups")
                 for (group in schema.entries) {
                     if (!groups.has(group.key)) continue
-                    val values = decodeGroup(groups.getJSONObject(group.key), group.value)
+                    val values = decodeGroup(groups.getJSONObject(group.key), group.value, group.key)
                     if (group.key == AMAP && group.value.contains(FeedCardConfig.KEY)) FeedCardConfig.migrateImport(values)
                     if (values.isNotEmpty()) result[group.key] = values
                 }
             } else {
                 // Legacy flat exports contain AMap settings only; never change Baidu on import.
-                val values = decodeGroup(backup, schema[AMAP])
+                val values = decodeGroup(backup, schema[AMAP], AMAP)
                 if (schema[AMAP]?.contains(FeedCardConfig.KEY) == true) FeedCardConfig.migrateImport(values)
                 if (values.isNotEmpty()) result[AMAP] = values
             }
@@ -67,7 +96,7 @@ class ConfigBackup private constructor() {
             return result
         }
 
-        private fun decodeGroup(obj: JSONObject, allowed: Set<String>?): MutableMap<String, Any?> {
+        private fun decodeGroup(obj: JSONObject, allowed: Set<String>?, groupKey: String? = null): MutableMap<String, Any?> {
             val result: MutableMap<String, Any?> = LinkedHashMap()
             if (allowed == null) return result
             for (key in allowed) {
@@ -85,8 +114,24 @@ class ConfigBackup private constructor() {
                     value = roots
                 } else if (value is String && key == ToolOrderCodec.KEY) {
                     value = ToolOrderCodec.encode(ToolOrderCodec.decode(value))
+                } else if (INT_KEYS.contains(key)) {
+                    if (value !is Int) throw IllegalArgumentException("数值类型错误：" + key)
                 } else if (value !is Boolean) throw IllegalArgumentException("开关类型错误：" + key)
                 result[key] = value
+            }
+            if (groupKey == BAIDU || groupKey == TMAP) {
+                val it = obj.keys()
+                while (it.hasNext()) {
+                    val key = it.next()
+                    if (result.containsKey(key) || !key.startsWith("tool_") || key.length < 6 || key.length > 48) continue
+                    val raw = obj.get(key)
+                    val parsed: Any? = when {
+                        raw === JSONObject.NULL -> null
+                        raw is Boolean -> raw
+                        else -> throw IllegalArgumentException("开关类型错误：" + key)
+                    }
+                    result[key] = parsed
+                }
             }
             return result
         }
@@ -222,7 +267,8 @@ class ConfigBackup private constructor() {
                 val schema = boundSchema
                 if (store == null || schema == null) return "导出失败：设置页未初始化"
                 val out = encode(store, schema, boundApp).toString(2).toByteArray(Charsets.UTF_8)
-                val os = a.contentResolver.openOutputStream(uri)
+                val os = (try { a.contentResolver.openOutputStream(uri, "wt") } catch (_: Throwable) { null })
+                    ?: a.contentResolver.openOutputStream(uri)
                     ?: return "导出失败：无法写入所选位置"
                 try {
                     os.write(out)
@@ -262,22 +308,9 @@ class ConfigBackup private constructor() {
                 }
                 val raw = readAll(a, uri)
                     ?: return "导入失败：无法读取文件（或超过 " + (MAX_BYTES / 1024) + " KB）"
-                val text = String(raw, Charsets.UTF_8).trim()
-                if (text.isEmpty()) return "导入失败：文件是空的"
-                if (text[0] != '{') return "导入失败：不是 JSON（文件开头不是 { ）"
-
-                val root: JSONObject
-                try {
-                    root = JSONObject(text)
-                } catch (t: Throwable) {
-                    return "导入失败：不是合法 JSON（" + reason(t) + "）"
-                }
                 val schema = boundSchema ?: return "导入失败：设置页未初始化"
-
-                val groups = decodeAny(root, schema)
-                if (groups == null || groups.isEmpty()) {
-                    return "导入失败：缺少 values/groups 字段（这个文件不是本模块导出的）"
-                }
+                val text = String(raw, Charsets.UTF_8)
+                val groups = parseImportText(text, schema)
                 pending = groups
 
                 var known = 0
@@ -321,8 +354,150 @@ class ConfigBackup private constructor() {
         private fun label(group: String): String {
             if (AMAP == group) return "高德"
             if (BAIDU == group) return "百度"
+            if (TMAP == group) return "腾讯"
             if (UI == group) return "界面"
             return group
+        }
+
+        @JvmStatic
+        fun parseImportText(rawText: String, schema: Map<String, Set<String>>): MutableMap<String, MutableMap<String, Any?>> {
+            var clean = rawText.trim().removePrefix("\uFEFF").trim()
+            if (clean.isEmpty()) throw IllegalArgumentException("配置内容为空")
+            if (!clean.startsWith("{")) {
+                val start = clean.indexOf('{')
+                val end = clean.lastIndexOf('}')
+                if (start >= 0 && end > start) {
+                    clean = clean.substring(start, end + 1)
+                }
+            }
+            if (!clean.startsWith("{")) throw IllegalArgumentException("未找到 JSON 对象（需以 { 开头）")
+            val root = try {
+                JSONObject(clean)
+            } catch (t: Throwable) {
+                throw IllegalArgumentException("JSON 格式错误：" + reason(t))
+            }
+            val parsed = decodeAny(root, schema)
+            if (parsed == null || parsed.isEmpty()) {
+                throw IllegalArgumentException("没有可识别的配置项")
+            }
+            return parsed
+        }
+
+        @JvmStatic
+        fun copyToClipboard(ctx: Context, store: Store, schema: Map<String, Set<String>>, app: String?): Int {
+            val encoded = encode(store, schema, app)
+            val json = encoded.toString(2)
+            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                ?: throw IllegalStateException("系统剪贴板不可用")
+            cm.setPrimaryClip(ClipData.newPlainText("Mapadkiller配置", json))
+            var count = 0
+            val groups = encoded.optJSONObject("groups")
+            if (groups != null) {
+                val it = groups.keys()
+                while (it.hasNext()) {
+                    val obj = groups.optJSONObject(it.next())
+                    if (obj != null) count += obj.length()
+                }
+            }
+            return count
+        }
+
+        @JvmStatic
+        @JvmOverloads
+        fun exportToDownloads(ctx: Context, store: Store, schema: Map<String, Set<String>>, app: String?, suffix: String = ""): String {
+            val bytes = encode(store, schema, app).toString(2).toByteArray(Charsets.UTF_8)
+            val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+            val tag = if (suffix.isEmpty()) "" else suffix + "-"
+            val fileName = "Mapadkiller-" + tag + stamp + ".json"
+
+            if (Build.VERSION.SDK_INT >= 29) {
+                try {
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Mapadkiller")
+                    }
+                    val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    if (uri != null) {
+                        val os = ctx.contentResolver.openOutputStream(uri, "wt") ?: ctx.contentResolver.openOutputStream(uri)
+                        if (os != null) {
+                            os.use { it.write(bytes); it.flush() }
+                            return "Download/Mapadkiller/" + fileName
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+
+            try {
+                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Mapadkiller")
+                if (dir.exists() || dir.mkdirs()) {
+                    val target = File(dir, fileName)
+                    FileOutputStream(target).use { it.write(bytes); it.flush() }
+                    return target.absolutePath
+                }
+            } catch (_: Throwable) {
+            }
+
+            val fallbackDir = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "backups")
+            if (!fallbackDir.exists()) fallbackDir.mkdirs()
+            val fallbackFile = File(fallbackDir, fileName)
+            FileOutputStream(fallbackFile).use { it.write(bytes); it.flush() }
+            return fallbackFile.absolutePath
+        }
+
+        @JvmStatic
+        fun listDownloadBackups(ctx: Context): List<Pair<Uri, String>> {
+            val out = ArrayList<Pair<Uri, String>>()
+            val seenNames = LinkedHashSet<String>()
+            if (Build.VERSION.SDK_INT >= 29) {
+                try {
+                    val proj = arrayOf(
+                        MediaStore.MediaColumns._ID,
+                        MediaStore.MediaColumns.DISPLAY_NAME
+                    )
+                    ctx.contentResolver.query(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        proj,
+                        "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
+                        arrayOf("Mapadkiller%.json"),
+                        "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+                    )?.use { cur ->
+                        val idIdx = cur.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                        val nameIdx = cur.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                        while (cur.moveToNext() && out.size < 15) {
+                            val id = cur.getLong(idIdx)
+                            val name = cur.getString(nameIdx) ?: continue
+                            if (seenNames.add(name)) {
+                                out.add(Pair(ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id), name))
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            val dirs = listOf(
+                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Mapadkiller"),
+                File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "backups")
+            )
+            for (dir in dirs) {
+                val files = dir.listFiles() ?: continue
+                files.filter { it.isFile && it.name.endsWith(".json", ignoreCase = true) }
+                    .sortedByDescending { it.lastModified() }
+                    .forEach { f ->
+                        if (out.size < 15 && seenNames.add(f.name)) {
+                            out.add(Pair(Uri.fromFile(f), f.name))
+                        }
+                    }
+            }
+            return out
+        }
+
+        @JvmStatic
+        fun readTextFromUri(ctx: Context, uri: Uri): String {
+            val bytes = readAll(ctx, uri)
+                ?: throw IllegalArgumentException("无法读取备份文件（或文件超过 " + (MAX_BYTES / 1024) + " KB）")
+            return String(bytes, Charsets.UTF_8)
         }
 
         /** 用户确认后真正写入；返回文案。 */
@@ -345,9 +520,13 @@ class ConfigBackup private constructor() {
 
         // ── 内部工具 ────────────────────────────────────────────────────────────
 
-        private fun readAll(a: Activity, uri: Uri): ByteArray? {
+        private fun readAll(a: Context, uri: Uri): ByteArray? {
             try {
-                val input = a.contentResolver.openInputStream(uri) ?: return null
+                val input = (if ("file" == uri.scheme && uri.path != null) {
+                    java.io.FileInputStream(File(uri.path!!))
+                } else {
+                    a.contentResolver.openInputStream(uri)
+                }) ?: return null
                 try {
                     val bos = java.io.ByteArrayOutputStream()
                     val buf = ByteArray(8192)
@@ -375,7 +554,7 @@ class ConfigBackup private constructor() {
          * 接受两种形态：
          * <ol>
          *   <li>本模块的 {"_app":..,"_ver":2,"groups":{..}}（encode 产出，也是旧版复制粘贴的文本）；</li>
-         *   <li>扁平形态 {"app":..,"version":..,"values":{..}} —— 归到 [AMAP] 组。</li>
+         *   <li>扁平形态 {"app":..,"version":..,"values":{..}} 或旧版 v1 扁平 JSON —— 归到 [AMAP] 组。</li>
          * </ol>
          */
         private fun decodeAny(
@@ -388,7 +567,7 @@ class ConfigBackup private constructor() {
                 groups.put(AMAP, root.getJSONObject("values"))
                 return decode(JSONObject().put("_app", boundApp).put("_ver", 2).put("groups", groups), schema)
             }
-            return null
+            return decode(root, schema)
         }
 
         private fun reason(t: Throwable?): String {

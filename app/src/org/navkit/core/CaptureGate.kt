@@ -179,7 +179,7 @@ class CaptureGate private constructor() {
                         toastShown = true
                         android.widget.Toast.makeText(
                             a.applicationContext,
-                            "正在抓取官方数据，请正常用一次地图（首页 / 搜索 / 我的）",
+                            "正在抓取【高德地图】官方基线数据：请依次点开「首页 → 搜索框 → 我的」停留约 15 秒",
                             android.widget.Toast.LENGTH_LONG
                         ).show()
                     }
@@ -242,7 +242,7 @@ class CaptureGate private constructor() {
                 // 两次」的应用会拉黑一段时间，闹钟拉起会被静默丢掉 —— 真机上表现就是抓完数据
                 // 高德再也没回来。改成让用户自己关掉再打开：一次流程只在高德进程内自杀一次
                 // （抓取完成后的 Baseline.maybeAutoRestart），实测闹钟能把高德拉回来。
-                toast(activity, "已请求抓取 · 请关掉高德再打开一次，即开始抓取")
+                toast(activity, "已收到高德基线抓取请求 · 请从后台划掉高德地图再重新打开一次即可开始抓取")
                 Log.i(TAG, "event=recapture_user_restart_hint at=" + at)
             } catch (ignored: Throwable) {
             }

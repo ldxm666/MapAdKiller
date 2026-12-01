@@ -32,32 +32,25 @@ class TmapPanel private constructor() {
             TmapApp.ensureBound()
             syncLearnedTools()
             val cats = Spec.cats()
-            // Leading group for the 悬浮窗 master switch; see BaiduPanel#groups for why it is not
-            // part of Spec's catalogue (that table is 腾讯's own switches).
-            val out = arrayOfNulls<PanelTypes.Group>(cats.size + 1)
-            // ★ 2.3.0 修白页：这里原来是 `new PanelTypes.Item[]{}` —— **长度为 0 的 Item 数组**。
-            // 面板渲染到空组时整页直接变白（导航 chip 有、内容区全空），百度侧同一个坑在
-            // BaiduPanel#floatGroup 的注释里已经记过一次「实测踩过」。腾讯这一份漏了。
-            // 这一组还必须至少留一行：腾讯内置版既没有独立设置页、也没有长按找回入口，
-            // 悬浮球一关就再也打不开面板 —— 把开关和说明放在同一行，用户至少知道自己关了什么。
-            out[0] = PanelTypes.Group(
-                "悬浮窗", arrayOf(
-                    PanelTypes.Item(
-                        FloatingConfig.K_FLOAT_ENABLED, "显示悬浮球",
-                        "关闭后可长按腾讯底部「首页」或「我的」重新打开设置。"
+            val out = ArrayList<PanelTypes.Group>(cats.size)
+            for (cat in cats) {
+                val isSpecial = cat.id == Spec.CAT_DIAG
+                val items = ArrayList<PanelTypes.Item>(cat.rows.size + (if (isSpecial) 1 else 0))
+                if (isSpecial) {
+                    items.add(
+                        PanelTypes.Item(
+                            FloatingConfig.K_FLOAT_ENABLED, "悬浮窗入口（悬浮球）",
+                            "打开显示可拖动悬浮球；关闭后彻底移除悬浮层，可随时点击地图右上角工具栏中的「Mapadkiller」重新打开本面板。"
+                        )
                     )
-                ), "只影响悬浮球本身，不动其它任何开关。"
-            )
-            for (i in cats.indices) {
-                val cat = cats[i]
-                val items = arrayOfNulls<PanelTypes.Item>(cat.rows.size)
-                for (j in cat.rows.indices) {
-                    val row = cat.rows[j]
-                    items[j] = PanelTypes.Item(row.key, row.title, row.note)
                 }
-                out[i + 1] = PanelTypes.Group(cat.title, items.requireNoNulls(), cat.subtitle)
+                for (row in cat.rows) {
+                    items.add(PanelTypes.Item(row.key, row.title, row.note,
+                            row.key == AppSlimmer.K_SLIM_AUTO, false))
+                }
+                out.add(PanelTypes.Group(cat.title, items.toTypedArray(), cat.subtitle, isSpecial))
             }
-            return out.requireNoNulls()
+            return out.toTypedArray()
         }
 
         /**

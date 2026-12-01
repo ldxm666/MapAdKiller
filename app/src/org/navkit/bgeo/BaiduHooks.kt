@@ -302,6 +302,7 @@ class BaiduHooks private constructor() {
             if (label == null || label.length == 0 || label.length > 12) return
             if (!discoveredTools.add(label)) return
             H.log("toolGrid discovered new label: " + label)
+            if (Spec.mergeDiscovered(listOf(label))) Spec.persistDiscovered()
             try {
                 Report.send(null, "tools", label, true)
             } catch (t: Throwable) {

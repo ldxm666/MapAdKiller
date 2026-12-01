@@ -2,6 +2,7 @@ package org.navkit.geoassist
 
 import android.util.Log
 
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.LockSupport
 
 import io.github.libxposed.api.XposedInterface
@@ -49,6 +50,13 @@ object AmapFpsCap {
     private var cachedTarget = 0
     @Volatile
     private var cachedAt = -1L
+    private val installed = AtomicBoolean(false)
+
+    /** Drop the cached target so the next rendered frame reads fresh preferences immediately. */
+    @JvmStatic
+    fun invalidate() {
+        cachedAt = -1L
+    }
 
     /** Current cap, or 0 when the feature is off. Read on every render frame. */
     @JvmStatic
@@ -72,12 +80,14 @@ object AmapFpsCap {
 
     @JvmStatic
     fun install(cl: ClassLoader) {
+        if (installed.get()) return
         val engine = H.cls(cl, "com.autonavi.jni.ae.gmap.GLMapEngine")
         if (engine == null) {
             H.log(Log.WARN, MainHook.TAG, "event=anchor_miss feature=fps"
                     + " name=com.autonavi.jni.ae.gmap.GLMapEngine")
             return
         }
+        if (!installed.compareAndSet(false, true)) return
 
         val fps = AmapHookArgs.Value {
             val value = target()

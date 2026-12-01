@@ -237,9 +237,9 @@ $ksHex = ($ksMatch.Groups[1].Value -replace ':', '').ToLower()
 if ($ksHex -ne $ksExpected) {
     throw "module keystore SHA-256 mismatch: actual=$ksHex expected=$ksExpected"
 }
-cmd /c "`"$Bt\apksigner.bat`" sign --ks `"$ks`" --ks-pass env:NAVKIT_MOD_KS_PASS --key-pass env:NAVKIT_MOD_KS_PASS --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out `"$src\build\out\Mapadkiller.apk`" `"$src\build\out\module-aligned.apk`" > `"$src\build\sign.log`" 2>&1"
+cmd /c "`"$Bt\apksigner.bat`" sign --ks `"$ks`" --ks-pass env:NAVKIT_MOD_KS_PASS --key-pass env:NAVKIT_MOD_KS_PASS --min-sdk-version 21 --alignment-preserved --lib-page-alignment 16384 --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out `"$src\build\out\Mapadkiller.apk`" `"$src\build\out\module-aligned.apk`" > `"$src\build\sign.log`" 2>&1"
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$src\build\out\Mapadkiller.apk")) { Get-Content "$src\build\sign.log"; throw "apksigner sign failed" }
-cmd /c "`"$Bt\apksigner.bat`" verify --print-certs `"$src\build\out\Mapadkiller.apk`" >> `"$src\build\sign.log`" 2>&1"
+cmd /c "`"$Bt\apksigner.bat`" verify --verbose --min-sdk-version 21 --print-certs `"$src\build\out\Mapadkiller.apk`" >> `"$src\build\sign.log`" 2>&1"
 if ($LASTEXITCODE -ne 0) { Get-Content "$src\build\sign.log"; throw "apksigner verification failed" }
 Get-Content "$src\build\sign.log" -ErrorAction SilentlyContinue | Select-Object -First 10
 & "$Bt\zipalign.exe" -c -P 16 4 "$src\build\out\Mapadkiller.apk"

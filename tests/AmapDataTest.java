@@ -122,6 +122,20 @@ public final class AmapDataTest {
         check(mineCards.getJSONObject(1).getJSONObject("content").getJSONArray("entranceList_1").length() == 0, "order row switch isolated");
         check(mineCards.getJSONObject(1).getJSONObject("content").getJSONArray("entranceList_2").length() == 1, "service row retained");
         check(mine.getJSONObject(2).getJSONObject("content").getJSONArray("entranceList_1").length() == 1, "mine input unmodified");
+
+        String fpRaw = new JSONObject().put("version", "1").put("data", new JSONObject().put("curSwitch", 0)).toString();
+        String fpHidden = AmapData.mineStorage("mineFootprintCard", fpRaw, new Options().off(Config.K_MY_FOOTPRINT));
+        check(new JSONObject(fpHidden).isNull("data"), "mineFootprintCard data cleared when footprint switch is off");
+        check(fpRaw.equals(AmapData.mineStorage("mineFootprintCard", fpRaw, all)), "mineFootprintCard preserved when footprint switch is on");
+
+        JSONArray commonCard = new JSONArray()
+            .put(new JSONObject().put("dataType", "MineNewVirtualAssetCardV3").put("content", new JSONObject().put("cardTitle", "我的导航")))
+            .put(new JSONObject().put("dataType", "PopularActivitiesCardV2").put("content", new JSONObject()));
+        String sceneRaw = new JSONObject().put("version", "1").put("data", new JSONObject().put("commonCard", commonCard)).toString();
+        JSONObject sceneOut = new JSONObject(AmapData.mineStorage("mineSceneCard", sceneRaw, new Options().off(Config.K_MY_VOICE_CAR).off(Config.K_MY_PROMO_ROW)));
+        check(sceneOut.getJSONObject("data").getJSONArray("commonCard").length() == 0, "mineSceneCard filters virtual asset card and V2 popular activities");
+        check(sceneRaw.equals(AmapData.mineStorage("mineSceneCard", sceneRaw, all)), "mineSceneCard preserved when switches are on");
+
         System.out.println("PASS " + assertions + " assertions on Android org.json");
     }
 }

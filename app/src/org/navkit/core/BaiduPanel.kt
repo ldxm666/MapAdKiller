@@ -29,44 +29,46 @@ class BaiduPanel private constructor() {
         /** 百度's catalogue, mapped onto the panel's view model. */
         @JvmStatic
         fun groups(): Array<PanelTypes.Group> {
-            // ★ 2.3.0 重排：原来「每个 Spec 分类一个 chip」= 底栏 / 首页宫格 / 通勤 / 天气行程 /
-            // 推荐信息流 / 我的页 / 地图标注 / 搜索区 / 路线页 / 诊断 + 悬浮窗 + 省电 = **12 个 chip**，
-            // 横着滑三屏才能找到想调的东西，用户反馈「太臃肿、分类很差」。
-            // 现在按「用户在哪一屏看到它」归并成 6 页，页内用分段标题区分：
-            //   界面（底栏/首页宫格/通勤/我的页）· 内容（天气行程/推荐流/搜索区）
-            //   · 地图（标注，动态列表单列）· 路线 · 净化（含悬浮窗）· 其他（诊断+版本）
             return arrayOf(
                 PanelTypes.Group(
-                    "界面", sections(
-                        BmapSpec.CAT_BAR, BmapSpec.CAT_TOOLS, BmapSpec.CAT_HC, BmapSpec.CAT_MINE
+                    "首页", sections(
+                        BmapSpec.CAT_HC, BmapSpec.CAT_WX, BmapSpec.CAT_FEED
                     ),
-                    "底部入口栏、首页工具宫格、通勤地址、我的页卡片。"
+                    "所有开关统一：打开 = 显示保留，关闭 = 去除隐藏。"
                 ),
 
                 PanelTypes.Group(
-                    "内容", sections(
-                        BmapSpec.CAT_WX, BmapSpec.CAT_FEED, BmapSpec.CAT_SEARCH, BmapSpec.CAT_POI
+                    "首页工具", sections(BmapSpec.CAT_TOOLS),
+                    "所有开关统一：打开 = 显示，关闭 = 从宫格去除。"
+                ),
+
+                PanelTypes.Group(
+                    "搜索与路线", sections(
+                        BmapSpec.CAT_SEARCH, BmapSpec.CAT_POI, BmapSpec.CAT_ROUTE
                     ),
-                    "天气与行程栏、推荐信息流、搜索区与地点详情页推广位。"
-                ),
-
-                // 地图标注的行是 BaiduLabelSettings 动态生成的（按 POI 类型），几十条，
-                // 混进别的页会把其它开关淹掉，所以单列。
-                PanelTypes.Group(
-                    "地图", sections(BmapSpec.CAT_MAP),
-                    "按类型分别控制地图上的兴趣点图标与店名；地名、街道、城市名和路网始终保留。" +
-                        "改动后需彻底关闭再打开百度。"
+                    "搜索快捷入口、地点详情推广位与路线页卡片（打开 = 显示，关闭 = 去除）。"
                 ),
 
                 PanelTypes.Group(
-                    "路线", sections(BmapSpec.CAT_ROUTE),
-                    "地铁 / 公交方案详情页上的浮层与推荐位。改动后需彻底关闭再打开百度。"
+                    "地图图层", sections(BmapSpec.CAT_MAP),
+                    "打开 = 显示对应兴趣点与店名，关闭 = 去除隐藏；地名、街道与路网始终保留。重开百度生效。"
                 ),
 
                 PanelTypes.Group(
-                    "净化", powerSections(), POWER_NOTE,
+                    "我的页", sections(BmapSpec.CAT_MINE),
+                    "打开 = 显示保留，关闭 = 去除隐藏。"
+                ),
+
+                PanelTypes.Group(
+                    "底栏", sections(BmapSpec.CAT_BAR),
+                    "打开 = 显示该标签，关闭 = 去除隐藏（剩余标签均分）。"
+                ),
+
+                PanelTypes.Group(
+                    "特殊功能", powerSections(), null,
+                    "所有扩展控制、后台省电、应用瘦身与诊断统一在此；打开 = 允许运行，关闭 = 拦截去除。⚠ 后台项改动后需强停重开百度 22.2.20 生效。",
                     object : PanelTypes.Action {
-                        override fun label(): String = "一键省电（全部开启拦截）"
+                        override fun label(): String = "一键净化省电（关闭后台冗余项）"
 
                         override fun run(): Int {
                             return try {
@@ -75,28 +77,12 @@ class BaiduPanel private constructor() {
                                 0
                             }
                         }
-                    }),
-
-                // 诊断只剩「调试日志」这一行，并进「其他」，顺带把版本/更新两行挂上
-                // （免 root 内置版没有 MainActivity，这里是它唯一的版本入口）。
-                PanelTypes.Group(
-                    "其他", arrayOf(
-                        PanelTypes.Item(
-                            org.navkit.bgeo.Cfg.K_DEBUG, "调试日志",
-                            "记录适配错误及收银台→微信/支付宝的调用阶段；不记录订单和支付参数。开启后重启百度再复现。"
-                        )
-                    ), "百度 22.1.0 (1660) 适配；改动后重启百度生效。", true
-                )
+                    },
+                    true
+                ),
             )
         }
 
-        /**
-         * 把若干个 [BmapSpec.Cat] 按 id 取出来，摊成面板的分段（{title, Item[]} 对）。
-         *
-         * <p>为什么要按 id 取而不是直接遍历 {@code Spec.cats()}：分类顺序由本文件决定 ——
-         * 面板的 chip 顺序是产品决策，{@code Spec} 只负责「有哪些分类、每类有哪些行」。
-         * 把顺序写在这里，改动分组时不用动 {@code Spec}。
-         */
         private fun sections(vararg ids: Int): Array<Array<Any?>> {
             val all = BmapSpec.cats()
             val out = java.util.ArrayList<Array<Any?>>()
@@ -106,7 +92,7 @@ class BaiduPanel private constructor() {
                     val items = arrayOfNulls<PanelTypes.Item>(c.rows.size)
                     for (j in c.rows.indices) {
                         val row = c.rows[j]
-                        items[j] = PanelTypes.Item(row.key.orEmpty(), row.title.orEmpty(), row.note)
+                        items[j] = PanelTypes.Item(row.key.orEmpty(), row.title.orEmpty(), row.note, false, row.invert)
                     }
                     out.add(arrayOf<Any?>(c.title, items.requireNoNulls()))
                 }
@@ -114,74 +100,80 @@ class BaiduPanel private constructor() {
             return out.toTypedArray()
         }
 
-        /**
-         * 「净化」页的分段。
-         *
-         * <p>⚠ 这些开关都是**安装期门控**（{@code Cfg.installGate}）：关闭时对应实现根本不装进
-         * 方法链 —— 这正是用户要的「关闭 = 不加载、零性能开销」，代价是需要重启宿主。
-         * 每行不再重复这句，统一写在 [POWER_NOTE] 里。
-         */
         private fun powerSections(): Array<Array<Any?>> {
             return arrayOf(
                 arrayOf<Any?>(
-                    "悬浮窗", arrayOf(
-                        PanelTypes.Item(
-                            FloatingConfig.K_FLOAT_ENABLED, "显示悬浮球",
-                            "关掉后悬浮球和这个面板都会消失。要再打开：**长按底部「我的」标签约 1 秒**，" +
-                                "面板会再次弹出，把这一项拨回开即可。"
-                        )
-                    )
-                ),
-                arrayOf<Any?>(
-                    "推送", arrayOf(
+                    "后台运行与推送", arrayOf(
                         PanelTypes.Item(
                             org.navkit.bgeo.Cfg.K_PUSH_HARD_OFF,
-                            "关闭推送长连接（硬档）",
-                            "省电最明显。代价：百度推送消息（活动/提醒）收不到。"
+                            "推送长连接（硬档）",
+                            "打开 = 允许推送长连接；关闭 = 彻底拦截以省电。",
+                            false, true
                         ),
                         PanelTypes.Item(
                             org.navkit.bgeo.Cfg.K_PUSH_OFF,
-                            "关闭推送消息处理",
-                            "不建连接、不处理推送消息，但不杀服务。"
+                            "推送消息处理",
+                            "打开 = 正常收发推送；关闭 = 拦截推送消息。",
+                            false, true
                         ),
                         PanelTypes.Item(
                             org.navkit.bgeo.Cfg.K_PUSH_KILL_OFF,
-                            "关闭推送服务（激进档）",
-                            "通道服务起来即退出。若发现耗电反而上升，先关这一项。"
+                            "推送通道服务（激进档）",
+                            "打开 = 保留服务；关闭 = 通道服务起来即退出。",
+                            false, true
+                        ),
+                        PanelTypes.Item(
+                            org.navkit.bgeo.Cfg.K_BG_SERVICE_OFF,
+                            "后台常驻服务",
+                            "打开 = 保留后台服务；关闭 = 拦截更新等非必要常驻服务。",
+                            false, true
+                        ),
+                        PanelTypes.Item(
+                            org.navkit.bgeo.Cfg.K_TIMER_OFF,
+                            "后台周期定时任务",
+                            "打开 = 保留定时唤醒；关闭 = 拦截 Alarm / Job / Work。",
+                            false, true
+                        ),
+                        PanelTypes.Item(
+                            org.navkit.bgeo.Cfg.K_WIDGET_OFF,
+                            "桌面小组件周期刷新",
+                            "打开 = 允许标准刷新；关闭 = 拦截周期更新广播。",
+                            false, true
+                        ),
+                        PanelTypes.Item(
+                            org.navkit.bgeo.Cfg.K_TRACK_OFF,
+                            "第三方统计埋点",
+                            "打开 = 允许统计上报；关闭 = 阻止统计 SDK 初始化。",
+                            false, true
                         )
                     )
                 ),
                 arrayOf<Any?>(
-                    "后台与埋点", arrayOf(
+                    "总控与瘦身", arrayOf(
                         PanelTypes.Item(
-                            org.navkit.bgeo.Cfg.K_BG_SERVICE_OFF,
-                            "关闭后台常驻服务",
-                            "拦截后台更新等服务；保留导航、行程所需的通知服务。"
+                            BmapSpec.K_MINE_APPLY,
+                            "启用「我的」页精简规则（总控）",
+                            "关闭后「我的」页恢复全部原生卡片。"
                         ),
                         PanelTypes.Item(
-                            org.navkit.bgeo.Cfg.K_TIMER_OFF,
-                            "关闭后台周期任务",
-                            "AlarmManager / JobScheduler / WorkManager 的定时唤醒不再重排。"
+                            AppSlimmer.K_SLIM_AUTO,
+                            "启动时自动瘦身清理",
+                            "每 24 小时启动后自动清理开屏缓存、崩溃日志与临时安装包（保留账号与离线地图）。",
+                            true
                         ),
                         PanelTypes.Item(
-                            org.navkit.bgeo.Cfg.K_WIDGET_OFF,
-                            "关闭桌面小组件刷新",
-                            "只拦标准 APPWIDGET_UPDATE；保留厂商卡片广播和组件生命周期。"
+                            FloatingConfig.K_FLOAT_ENABLED, "悬浮窗入口（悬浮球）",
+                            "打开显示可拖动悬浮球；关闭后彻底移除悬浮层，可随时点击地图右上角工具栏中的「Mapadkiller」重新打开本面板。",
+                            false, false
                         ),
                         PanelTypes.Item(
-                            org.navkit.bgeo.Cfg.K_TRACK_OFF,
-                            "关闭第三方埋点",
-                            "统计 SDK 不初始化，不上报。"
+                            org.navkit.bgeo.Cfg.K_DEBUG, "调试日志",
+                            "记录适配错误及收银台调用阶段日志；重开百度生效。"
                         )
                     )
                 )
             )
         }
-
-        /** 省电页的说明：这批开关「开 = 已拦截」，和别的页正好相反，不写清一定被误读。 */
-        private const val POWER_NOTE =
-            "这一页的开关：开 = 该行为已被拦截（默认全开）；关 = 恢复百度原生行为。" +
-                "⚠ 改动后需**强制停止并重开百度地图**才生效（关闭时会彻底不加载对应实现，零性能开销）。"
 
         /**
          * True when a writable path is available inside the host process.

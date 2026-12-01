@@ -189,6 +189,11 @@ class Cfg private constructor() {
 
         init {
             org.navkit.core.HostPrefs.onContextReady(Runnable {
+                val ctx = org.navkit.core.HostPrefs.hostContext()
+                if (ctx != null) {
+                    Spec.attach(ctx)
+                    Spec.loadDiscovered()
+                }
                 resetBackend()
                 invalidate()
             })
@@ -221,16 +226,17 @@ class Cfg private constructor() {
          */
         @JvmStatic
         fun enableAllPower(): Int {
-            val p = prefs() ?: return 0
-            try {
+            val svc = if (!embedded()) App.svc() else null
+            val p = (if (svc != null) try { svc.getRemotePreferences(GROUP) } catch (_: Throwable) { null } else null)
+                ?: prefs() ?: return 0
+            return try {
                 val e = p.edit()
                 for (k in POWER_KEYS) e.putBoolean(k, true)
                 if (!e.commit()) return 0
-                expires = 0
-                refreshFlags()
-                return POWER_KEYS.size
+                invalidate()
+                POWER_KEYS.size
             } catch (t: Throwable) {
-                return 0
+                0
             }
         }
 

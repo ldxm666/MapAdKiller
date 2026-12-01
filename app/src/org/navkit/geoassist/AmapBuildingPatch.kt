@@ -7,6 +7,7 @@ import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipFile
 
 /**
@@ -40,10 +41,13 @@ object AmapBuildingPatch {
 
     @Volatile
     private var loadStarted = false
+    private val javaInstalled = AtomicBoolean(false)
 
     @JvmStatic
     fun install(cl: ClassLoader) {
-        javaHooks(cl)
+        if (javaInstalled.compareAndSet(false, true)) {
+            javaHooks(cl)
+        }
         startNative()
     }
 

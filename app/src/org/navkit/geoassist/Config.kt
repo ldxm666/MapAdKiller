@@ -149,6 +149,9 @@ object Config {
     const val K_MY_GUESS = "my_guess"
     const val K_MY_QUALITY = "my_quality"
     const val K_MY_FRIENDS = "my_friends"
+    const val K_MY_FOOTPRINT = "my_footprint"
+    const val K_MY_VOICE_CAR = "my_voice_car"
+    const val K_MY_HEADER_MSG = "my_header_msg"
     const val K_MAP_PROMO = "map_promo"
     const val K_MAP_POI = "map_poi"
     /**
@@ -315,11 +318,14 @@ object Config {
                 override fun onSharedPreferenceChanged(prefs: SharedPreferences?, key: String?) {
                     expiresAt = 0
                     refreshFlags()
+                    if (key == K_AMAP_FPS_ON || key == K_AMAP_FPS_TARGET || key == null) AmapFpsCap.invalidate()
+                    if (key == null || key == K_AMAP_FPS_ON || key == K_AMAP_BUILDING_ON) MainHook.ensureAmapExperimentalHooks()
                     if (key == K_NAVI_INFO_PERCENT || key == null) AmapNaviScale.refresh()
                     AmapTabLayout.refresh(key)
                     AmapNativeHome.onConfigChanged(key)
                     AmapCruise.onConfigChanged(key)
                     AmapCruiseOfficial.onConfigChanged(key)
+                    AmapMinePage.onConfigChanged(key)
                 }
             }
 
@@ -405,6 +411,15 @@ object Config {
         // 地图挂件 / 我的页卡片
         hot(K_MAP_PROMO)
         hot(K_HOME_CHIPS)
+        hot(K_MY_ORDER_ROW)
+        hot(K_MY_SERVICE_ROW)
+        hot(K_MY_TASK)
+        hot(K_MY_PROMO_ROW)
+        hot(K_MY_GUESS)
+        hot(K_MY_FRIENDS)
+        hot(K_MY_FOOTPRINT)
+        hot(K_MY_VOICE_CAR)
+        hot(K_MY_HEADER_MSG)
         // 热词（搜索框每次刷新都判）
         hot(K_HOTWORD_OFF)
     }
@@ -452,11 +467,14 @@ object Config {
         lastResolveAt = 0L
         // 写入后立刻刷新热键 Flag，避免"改了开关但拦截器还读旧值"。
         refreshFlags()
+        if (key == null || key == K_AMAP_FPS_ON || key == K_AMAP_FPS_TARGET) AmapFpsCap.invalidate()
+        if (key == null || key == K_AMAP_FPS_ON || key == K_AMAP_BUILDING_ON) MainHook.ensureAmapExperimentalHooks()
         AmapTabLayout.refresh(key)
         if (key == null || key == K_NAVI_INFO_PERCENT) AmapNaviScale.refresh()
         AmapNativeHome.onConfigChanged(key)
         AmapCruise.onConfigChanged(key)
         AmapCruiseOfficial.onConfigChanged(key)
+        AmapMinePage.onConfigChanged(key)
     }
     private fun toolLabels(): Array<String> {
         val out = arrayOfNulls<String>(AmapData.TOOLS.size)
@@ -468,7 +486,7 @@ object Config {
     fun defaultVisible(key: String?): Boolean {
         // These consumers use explicit/selected true: absence must paint OFF in
         // both settings surfaces, exactly like the hook-side gate.
-        if (K_SPLASH_SKIP == key || K_LABELS_ON == key) return false
+        if (K_SPLASH_SKIP == key || K_LABELS_ON == key || org.navkit.core.AppSlimmer.K_SLIM_AUTO == key) return false
         // Only the advertising request/cache gate defaults on; the separate whole-page
         // skip remains opt-in. Explicit user false is still honored by value().
         if (K_ALIMAMA_SPLASH_OFF == key) return true

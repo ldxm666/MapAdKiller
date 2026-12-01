@@ -263,34 +263,29 @@ class AmapNativeHome private constructor() {
             //   · 17.02 的 `yz2` 现在是 `a(String,ve2)Loe2`（无关类）；`g13` 变成可穿戴设备类
             //     （connect/disconnect/send/...）。两个旧候选都只会 miss。
             var homeCompany: Class<*>? = null
+            var resolvedChips: Method? = null
             for (holder in arrayOf(
                     "com.autonavi.bundle.amaphome.lite.quickservice.toolbox.v3.HomeCompanyBuilderV3",
                     "s03", "yz2", "g13")) {
                 val candidate = H.cls(cl, holder) ?: continue
-                if (H.method(candidate, "a", Context::class.java, String::class.java, Integer.TYPE, JSONObject::class.java) == null) continue
+                val m = H.method(candidate, "a", Context::class.java, String::class.java, Integer.TYPE, JSONObject::class.java)
+                        ?: H.method(candidate, "a", Integer.TYPE, Context::class.java, String::class.java, JSONObject::class.java)
+                        ?: continue
                 homeCompany = candidate
+                resolvedChips = m
                 break
             }
-            chipsMethod = H.method(homeCompany, "a", Context::class.java, String::class.java, Integer.TYPE, JSONObject::class.java)
-            // 17.01.0.2012：`g13` 这个编号被**另一个无关类**占了 —— 它现在是 okhttp3 的
-            // 一个内部类（super=Lqd2，只有 <init>(okhttp3/internal/http2/b,[Object,int,List,Z)
-            // 和 a()V 两个方法），不再是 HomeCompanyBuilderV3。
-            // 按规矩不猜替代品：保留原锚点（hookSig 找不到方法时是空转，无副作用），
-            // 只把这件事显式打成一条 anchor_miss，让它在真机日志里显形。
-            // 「设置家/单位/常去地点」这一行在 17.01 由 ToolboxPanelV2.buildHomeAndCompanyView
-            // 产出（已 MATCH），所以功能不依赖 g13；但 refresh() 里的原地重建走的是
-            // chipsMethod（静态），它为 null ⇒ 切换开关后重建的面板会缺这一行，直到首页重建。
-            // 待真机确认项，见 never-load-impl.md「未确认」。
-            if (chipsMethod == null) {
-                H.log("event=anchor_miss anchor=g13.a(Context,String,int,JSONObject)" +
-                        " class=" + (if (homeCompany == null) "null" else homeCompany.name) +
-                        " note=17.01 该类已被无关类占用，HomeCompanyBuilderV3 迁移；V2 路径仍生效")
+            chipsMethod = resolvedChips
+            if (resolvedChips == null) {
+                H.log("event=anchor_miss anchor=HomeCompanyBuilderV3.a(Context/int,String,JSONObject)" +
+                        " class=" + (if (homeCompany == null) "null" else homeCompany.name))
+            } else {
+                H.hookSig(homeCompany, "a", "amap_native_home_chips", object : XposedInterface.Hooker {
+                    override fun intercept(chain: XposedInterface.Chain): Any? {
+                        return chipsHook(chain, cl, "v3_chips_build")
+                    }
+                }, *resolvedChips.parameterTypes)
             }
-            H.hookSig(homeCompany, "a", "amap_native_home_chips", object : XposedInterface.Hooker {
-                override fun intercept(chain: XposedInterface.Chain): Any? {
-                    return chipsHook(chain, cl, "s03_build")
-                }
-            }, Context::class.java, String::class.java, Integer.TYPE, JSONObject::class.java)
             // 17.00.0.2005 的首页实际走 ToolboxPanelV2 自己构建「设置家 / 设置单位 / 常去地点」，
             // 不经过 g13。视图树里能看到 ToolboxPanelV2 -> DtLinearLayout -> 工具行，
             // 而 buildHomeAndCompanyView 正是那个位置的下一个 addView。
@@ -1034,7 +1029,9 @@ class AmapNativeHome private constructor() {
             // 备好（uid 真值 + 完整字段），这里再改一遍只会重复日志 / 重复 relabel。
             if (java.lang.Boolean.TRUE == IN_NATIVE_BUILD.get()) return chain.proceed()
             val show = Config.visible(Config.K_HOME_CHIPS)
-            val data = chain.getArg(3)
+            val args = chain.getArgs().toTypedArray()
+            val ctxArg = args.firstOrNull { it is Context } as? Context
+            val data = if (args.size > 3) args[3] else null
             var items = -1
             var enable = -1
             var uid = "?"
@@ -1094,9 +1091,13 @@ class AmapNativeHome private constructor() {
             // exactly one call is made.
             var built: Any? = null
             try {
-                built = if (alignedUid == null) chain.proceed()
-                        else chain.proceed(arrayOf(chain.getArg(0), chain.getArg(1),
-                                chain.getArg(2), pl))
+                built = if (alignedUid == null) {
+                    chain.proceed()
+                } else {
+                    val patchedArgs = args.clone()
+                    patchedArgs[3] = pl
+                    chain.proceed(patchedArgs)
+                }
             } catch (error: Throwable) {
                 chipsFuseBlown = true
                 H.log("event=home_chips_fuse_blown reason=builder_throw err=" + error.javaClass.simpleName)
@@ -1120,7 +1121,7 @@ class AmapNativeHome private constructor() {
             // Last resort: draw the row from the same payload. Unit conversion follows the
             // app's own helper exactly, dx1.l(v) = round(v / 2 * density).
             if (items > 0) {
-                val fallback = chips(cl, chain.getArg(0) as? Context, pl)
+                val fallback = chips(cl, ctxArg, pl)
                 if (fallback != null) {
                     chipsRows.add(fallback)
                     H.log("event=home_chips_show via=fallback_view hook=" + via + " items=" + items)
@@ -2439,7 +2440,11 @@ class AmapNativeHome private constructor() {
             val chips = chipsMethod
             if (chips != null && Config.visible(Config.K_HOME_CHIPS) && chipsPayload != null) {
                 try {
-                    val row = chips.invoke(null, source.context, source.theme, source.mode, chipsPayload)
+                    val row = if (chips.parameterTypes.firstOrNull() === Integer.TYPE) {
+                        chips.invoke(null, source.mode, source.context, source.theme, chipsPayload)
+                    } else {
+                        chips.invoke(null, source.context, source.theme, source.mode, chipsPayload)
+                    }
                     if (row is View) container.addView(row)
                 } catch (error: Throwable) {
                     H.log("amap_native_home chips_rebuild_failed=" + error.javaClass.simpleName)

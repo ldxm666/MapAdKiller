@@ -270,6 +270,11 @@ object MainHook {
             install(cl)
             installContextHook()
             installResumeHook()
+            val slimCtx = suppliedHost ?: org.navkit.core.HostPrefs.hostContext() ?: App.app()
+            if (slimCtx != null) {
+                org.navkit.core.AppSlimmer.scheduleAutoClean(
+                    slimCtx, Cfg.visible(org.navkit.core.AppSlimmer.K_SLIM_AUTO, false))
+            }
         } catch (t: Throwable) {
             H.log(Log.ERROR, TAG, "event=install_failed pkg=" + pkg, t)
         } finally {
@@ -313,8 +318,7 @@ object MainHook {
             object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     val result = chain.proceed()
-                    Cfg.invalidate()
-                    onConfigChanged(null)
+                    if (Cfg.refreshIfChanged()) onConfigChanged(null)
                     return result
                 }
             })

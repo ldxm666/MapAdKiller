@@ -125,8 +125,11 @@ object AmapProtocolHooks {
                 val result = chain.proceed()
                 if (result !is String) return result
                 try {
-                    if ("toolbox" != chain.getArg(0)) return AmapCardRules.cached(result, AmapData.CURRENT)
-                    val key = chain.getArg(1) as String
+                    val ns = chain.getArg(0) as? String
+                    val key = chain.getArg(1) as? String
+                    if ("mine_space" == ns) return AmapData.mineStorage(key, result, AmapData.CURRENT)
+                    if ("toolbox" != ns) return AmapCardRules.cached(result, AmapData.CURRENT)
+                    if (key == null) return result
                     if (key != "local_tool_list_for_xml_v2" && key != "recommendTools" && key != "choiceTools")
                         return AmapData.storage(key, result, AmapData.CURRENT)
                     val owner = getContext?.invoke(chain.getThisObject())
@@ -182,7 +185,23 @@ object AmapProtocolHooks {
                             diagnose("tool_async_read", e)
                             return chain.proceed()
                         }
-                        if ("toolbox" != chain.getArg(0) && (value !is String || !value.contains("\"mapBizList\"") || !value.contains("\"cardList\""))) return chain.proceed()
+                        val ns = chain.getArg(0) as? String
+                        val key = chain.getArg(1) as? String
+                        if ("mine_space" == ns && value is String) {
+                            val filtered = try {
+                                AmapData.mineStorage(key, value, AmapData.CURRENT)
+                            } catch (e: Exception) {
+                                diagnose("mine_async", e)
+                                value
+                            }
+                            try {
+                                callbackMethod.invoke(chain.getArg(2), arrayOf<Any?>(arrayOf<Any?>(filtered)))
+                            } catch (e: InvocationTargetException) {
+                                throw e.cause!!
+                            }
+                            return null
+                        }
+                        if ("toolbox" != ns && (value !is String || !value.contains("\"mapBizList\"") || !value.contains("\"cardList\""))) return chain.proceed()
                         try {
                             callbackMethod.invoke(chain.getArg(2), arrayOf<Any?>(arrayOf<Any?>(value)))
                         } catch (e: InvocationTargetException) {

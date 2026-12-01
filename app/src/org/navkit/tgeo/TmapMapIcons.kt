@@ -12,7 +12,7 @@ object TmapMapIcons {
     private val getters = arrayOf("getToolBar", "getSceneSwitch", "getCompass", "getZoomView",
         "getLocateBtn", "getScreenshotView", "getShare", "getShareView", "getDayNightView",
         "getCopyrightView", "getScale", "getScaleView", "getRouteView")
-    private val bases = WeakHashMap<Any, List<WeakReference<View>>>()
+    private val bases = WeakHashMap<Any, Array<WeakReference<View>?>>()
     private val hidden = WeakHashMap<View, Int>()
 
     @JvmStatic fun install(cl: ClassLoader) {
@@ -29,10 +29,13 @@ object TmapMapIcons {
         H.hookSig(H.cls(cl, TOOLBAR), "setVisible", "tmap_mapicons_bar",
             object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
+                    if (Cfg.visible(Spec.K_MAP_ICONS)) return chain.proceed()
                     val target = chain.getArg(0) as? View ?: return chain.proceed()
                     val requested = chain.getArg(1) as? Int ?: return chain.proceed()
                     val baseView = baseOf(chain.getThisObject() as? View) ?: return chain.proceed()
-                    if (H.call(baseView, "isHomePage") != true || Cfg.visible(Spec.K_MAP_ICONS))
+                    if (keepToolBarForEntry(baseView, target))
+                        return chain.proceed()
+                    if (H.call(baseView, "isHomePage") != true)
                         return chain.proceed()
                     hidden[target] = requested
                     return chain.proceed(arrayOf<Any?>(target, View.GONE))
@@ -54,19 +57,28 @@ object TmapMapIcons {
         return null
     }
 
+    private fun keepToolBarForEntry(base: Any, target: View?): Boolean =
+        Cfg.embedded() &&
+            (!Cfg.visible("float_enabled", true) ||
+                (org.navkit.core.FloatingConfig.isEmbedded() && !org.navkit.core.FloatingConfig.floatEnabled())) &&
+            target != null && target === (H.call(base, "getToolBar") as? View)
+
     private fun applyBase(base: Any) {
-        // Native controls arrive in stages. A nonempty early cache is not proof that
-        // zoom/compass/location have finished creating. Merge on each native update
-        // and config refresh so late controls obey the same switch without a restart.
-        val unique = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<View, Boolean>())
-        bases[base]?.forEach { it.get()?.let { view -> unique.add(view) } }
-        for (getter in getters) (H.call(base, getter) as? View)?.let { unique.add(it) }
-        val views = unique.map { WeakReference(it) }
-        bases[base] = views
-        val hide = H.call(base, "isHomePage") == true && !Cfg.visible(Spec.K_MAP_ICONS)
-        for (ref in views) {
-            val view = ref.get() ?: continue
-            if (hide) {
+        // Native controls arrive in stages. Populate missing getter slots lazily on each native
+        // update so late controls obey the same switch without per-call reflection overhead.
+        val slots = bases.getOrPut(base) { arrayOfNulls(getters.size) }
+        for (i in getters.indices) {
+            if (slots[i]?.get() == null) {
+                val resolved = H.call(base, getters[i]) as? View
+                if (resolved != null) slots[i] = WeakReference(resolved)
+            }
+        }
+        slots[0]?.get()?.let { TmapEntry.bindToolBar(it) }
+        val hide = !Cfg.visible(Spec.K_MAP_ICONS) && H.call(base, "isHomePage") == true
+        if (!hide && hidden.isEmpty()) return
+        for (ref in slots) {
+            val view = ref?.get() ?: continue
+            if (hide && !keepToolBarForEntry(base, view)) {
                 if (view.visibility != View.GONE) {
                     if (!hidden.containsKey(view)) hidden[view] = view.visibility
                     view.visibility = View.GONE

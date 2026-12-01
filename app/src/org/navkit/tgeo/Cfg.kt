@@ -159,11 +159,19 @@ class Cfg private constructor() {
         fun invalidate() {
             expires = 0
             dbgAt = 0
-            // ★★ 2.3.0：也要丢掉「已定案的读后端」。
-            // 否则会出现：写进了宿主本地（{@code cfg_write_recover via=local}），
-            // 但面板重渲染时 [prefs] 还返回当初定案的那个 remote，
-            // 于是读出来还是旧值 ⇒ 用户看到「关掉又自己开了」。
-            resetBackend()
+            val cur = resolved
+            val onPreferred = cur != null && if (embedded()) cur === localCache else cur === remoteCache
+            if (!onPreferred) resetBackend()
+        }
+
+        /** Reload snapshot and return true only when the effective key/value map changed. */
+        @JvmStatic
+        fun refreshIfChanged(): Boolean {
+            val prev = snapshot
+            expires = 0
+            dbgAt = 0
+            val next = values()
+            return prev != next
         }
 
         /** 当前配置后端：本地 / 远程 / 无。 */

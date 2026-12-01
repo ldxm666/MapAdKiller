@@ -41,6 +41,10 @@ class H private constructor() {
 
         @JvmStatic
         fun log(priority: Int, tag: String, msg: String) {
+            try {
+                org.navkit.geoassist.CaptureLog.note(priority, tag, msg)
+            } catch (_: Throwable) {
+            }
             val m = module
             if (m != null) {
                 m.log(priority, tag, msg)
@@ -51,6 +55,10 @@ class H private constructor() {
 
         @JvmStatic
         fun log(priority: Int, tag: String, msg: String, t: Throwable?) {
+            try {
+                org.navkit.geoassist.CaptureLog.note(priority, tag, msg + if (t != null) " : " + t else "")
+            } catch (_: Throwable) {
+            }
             val m = module
             if (m != null) {
                 m.log(priority, tag, msg, t)

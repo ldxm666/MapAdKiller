@@ -63,6 +63,7 @@ KEEP_GUARD = [
     "core/MainActivity.java",   # root 用户从桌面图标进的设置页
     "core/PanelTypes.java",     # 面板数据类型（模块版必须保留）
     "core/FloatingConfig.java",  # 悬浮窗配置键（被 AmapPanel/FloatingPanel 用，保留）
+    "core/AppSlimmer.java",      # 安全瘦身清理（模块设置页与宿主共⽤）
     "core/UpdateChecker.java",  # 更新检查
     "core/AmapPanel.java",      # 面板（MainActivity 也用）
     "core/FeedCardConfig.java", # weather/non-weather switch migration and read rule
@@ -92,7 +93,7 @@ LINE_DROP = [
      r"FloatingController\.setEnabled\("),
     ("core/FloatingPanel.java",
      r"FloatingController\.setEnabled\("),
-    ("tgeo/TmapTabBar.java", r"TmapEntry\.bind\("),
+    ("tgeo/TmapMapIcons.java", r"TmapEntry\.bindToolBar\("),
 ]
 
 def source_path(root, rel):
@@ -105,7 +106,7 @@ def source_path(root, rel):
 
 def pkg_root(src):
     """定位包根：src 下应当有 org/navkit。"""
-    cand = os.path.join(src, "io", "github", "ldxm666")
+    cand = os.path.join(src, "org", "navkit")
     if os.path.isdir(cand):
         return cand
     return src

@@ -78,6 +78,11 @@ typedef struct {
 } patch_variant;
 
 static const patch_variant VARIANTS[] = {
+    /* 国内版 17.05.0.2005 (versionCode 170500), libamapr.so 33,557,160 bytes
+     *   factory 0x1921740  ctor 0x192b884  vtable 0x1fcc0d0  slot[4] 0x192b9e0
+     *   gadget 0xed2568 */
+    { "17.05.0", 0x1fcc0f0UL, 0x192b9e0UL, 0xed2568UL },
+
     /* 国内版 17.03.0.2008 (versionCode 170300), libamapr.so e28e45ae26595565…
      *   factory 0x18aeaa8  ctor 0x18b851c  vtable 0x1f476c0  slot[4] 0x18b8678
      *   gadget 0xe83f2c */

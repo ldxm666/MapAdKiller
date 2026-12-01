@@ -98,9 +98,10 @@ object TmapHooks {
                 "com\\.tencent\\.map\\.extraordinarymap\\.overlay\\.widget\\.view\\.mutable\\.ExMutableBannerView)$",
                 ":id/(view_stub_home_banner_view|banner_layout|home_ad_banner|poi_list_ad_card)$"))
 
+        val sweepDeadline = android.os.SystemClock.uptimeMillis() + 12_000L
         SplashProbe.installActivitySweep(object : SplashProbe.SplashPhase {
             override fun active(): Boolean {
-                return true
+                return android.os.SystemClock.uptimeMillis() < sweepDeadline
             }
         }, "tmap")
 

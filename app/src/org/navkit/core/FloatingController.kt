@@ -1,13 +1,20 @@
 package org.navkit.core
 
 import android.app.Activity
+import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.drawable.Drawable
 import android.os.Looper
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 
+import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.WeakHashMap
 
@@ -109,6 +116,12 @@ class FloatingController private constructor() {
          */
         @Volatile
         private var currentHost: Activity? = null
+
+        @Volatile
+        private var selfHostRef: WeakReference<ViewGroup?> = WeakReference(null)
+
+        @Volatile
+        private var selfPanelRef: WeakReference<FloatingPanel?> = WeakReference(null)
 
         /** A ball + panel pair living inside one Activity. */
         private class Layer(
@@ -491,13 +504,180 @@ class FloatingController private constructor() {
                 layer.host.x = 0f
                 layer.host.y = 0f
             }
-            // Re-seat the orb so it stays exactly where it was on screen in both modes.
             layer.ball.moveTo(layer.ball.centerX(), layer.ball.centerY(), layer.root.width)
             // Log the requested layout params, not the current width: the layout pass for this
             // change has not run yet, so getWidth() would still report the previous mode.
             Log.i(TAG, "host expanded=" + expanded
                     + " lp=" + lp.width + "x" + lp.height
                     + " space=" + layer.root.width + "x" + layer.root.height)
+        }
+
+        /** Drawable rendering the three-slider tune icon natively inside host toolbars/menus. */
+        @JvmStatic
+        @JvmOverloads
+        fun createEntryIcon(
+            context: Context,
+            sizeDp: Float,
+            color: Int,
+            accentColor: Int = color
+        ): Drawable {
+            val px = Math.max(1, UiKit.dp(context, sizeDp))
+            val lineStroke = UiKit.dpf(context, 1.8f)
+            val knobRadius = Math.max(UiKit.dpf(context, 1.9f), px * 0.085f)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            return object : Drawable() {
+                override fun getIntrinsicWidth(): Int = px
+                override fun getIntrinsicHeight(): Int = px
+
+                override fun draw(canvas: Canvas) {
+                    val b = bounds
+                    val w = b.width().toFloat()
+                    val h = b.height().toFloat()
+                    if (w <= 0f || h <= 0f) return
+
+                    val cx = b.left + w * 0.5f
+                    val cy = b.top + h * 0.5f
+                    val halfW = w * 0.34f
+                    val ys = floatArrayOf(cy - h * 0.24f, cy, cy + h * 0.24f)
+                    val kx = floatArrayOf(
+                        cx - halfW * 0.42f,
+                        cx + halfW * 0.46f,
+                        cx - halfW * 0.08f
+                    )
+
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeCap = Paint.Cap.ROUND
+                    paint.strokeWidth = lineStroke
+                    paint.color = color
+                    for (y in ys) {
+                        canvas.drawLine(cx - halfW, y, cx + halfW, y, paint)
+                    }
+
+                    paint.style = Paint.Style.FILL
+                    paint.color = accentColor
+                    for (i in kx.indices) {
+                        canvas.drawCircle(kx[i], ys[i], knobRadius, paint)
+                    }
+                }
+
+                override fun setAlpha(alpha: Int) {
+                    paint.alpha = alpha
+                    invalidateSelf()
+                }
+
+                override fun setColorFilter(colorFilter: ColorFilter?) {
+                    paint.colorFilter = colorFilter
+                    invalidateSelf()
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+            }
+        }
+
+        /** Open the settings sheet from a native entry item, falling back to a self-hosted panel when the orb layer is off. */
+        @JvmStatic
+        fun openEmbeddedPanel(anchor: View?): Boolean {
+            try {
+                if (openPanelNear(anchor)) return true
+            } catch (_: Throwable) {
+            }
+            return try {
+                val existing = selfPanelRef.get()
+                if (existing != null && existing.isOpen()) {
+                    existing.close()
+                    removeSelfPanel()
+                    Log.i(TAG, "event=native_entry_panel closed=true")
+                    return true
+                }
+                val activity = resolveHostActivity(anchor) ?: return false
+                val root = contentRoot(activity) ?: return false
+
+                val panel = FloatingPanel(activity, isDark(activity))
+                val host = FrameLayout(activity)
+                host.clipChildren = false
+                host.addView(
+                    panel,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                )
+                root.addView(
+                    host,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+                selfHostRef = WeakReference(host)
+                selfPanelRef = WeakReference(panel)
+                panel.setOnClose(Runnable {
+                    host.postDelayed(Runnable {
+                        if (!panel.isOpen()) removeSelfPanel()
+                    }, 260L)
+                })
+                host.post(Runnable {
+                    try {
+                        panel.open()
+                        Log.i(
+                            TAG,
+                            "event=native_entry_panel shown=true via=self activity=" +
+                                activity.javaClass.simpleName
+                        )
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "native_entry_panel error: " + t.javaClass.simpleName)
+                    }
+                })
+                true
+            } catch (t: Throwable) {
+                Log.w(TAG, "openEmbeddedPanel failed: " + t.javaClass.simpleName)
+                false
+            }
+        }
+
+        private fun removeSelfPanel() {
+            try {
+                val host = selfHostRef.get()
+                selfHostRef = WeakReference(null)
+                selfPanelRef = WeakReference(null)
+                if (host == null) return
+                val parent = host.parent
+                if (parent is ViewGroup) parent.removeView(host)
+                host.removeAllViews()
+            } catch (_: Throwable) {
+            }
+        }
+
+        private fun resolveHostActivity(anchor: View?): Activity? {
+            if (anchor != null) {
+                val fromView = activityOf(anchor)
+                if (fromView != null && !fromView.isFinishing && !fromView.isDestroyed) {
+                    return fromView
+                }
+            }
+            val cur = currentHost
+            if (cur != null && !cur.isFinishing && !cur.isDestroyed && contentRoot(cur) != null) {
+                return cur
+            }
+            val snapshot: Array<Activity>
+            synchronized(hosts) {
+                snapshot = hosts.toTypedArray()
+            }
+            for (i in snapshot.indices.reversed()) {
+                val candidate = snapshot[i]
+                if (!candidate.isFinishing && !candidate.isDestroyed) {
+                    val root = contentRoot(candidate)
+                    if (root != null && root.isAttachedToWindow) return candidate
+                }
+            }
+            for (i in snapshot.indices.reversed()) {
+                val candidate = snapshot[i]
+                if (!candidate.isFinishing && !candidate.isDestroyed && contentRoot(candidate) != null) {
+                    return candidate
+                }
+            }
+            return null
         }
 
         /**
@@ -618,7 +798,7 @@ class FloatingController private constructor() {
             //   会 mContentParent.removeAllViews()，把我们的 host 连同旧页面一起清掉；
             //   这不触发任何 Activity 生命周期回调，所以只靠 onResume 永远补不回来。
             watchContentRoot(activity)
-            if (!isEnabled() || activity.isFinishing) return
+            if (!isEnabled() || activity.isFinishing || activity.isDestroyed) return
             val root = contentRoot(activity)
             if (root == null) {
                 Log.w(TAG, "no content root for " + activity.javaClass.name)
@@ -723,7 +903,7 @@ class FloatingController private constructor() {
 
                 panel.setOnClose(Runnable {
                     // Returning from the sheet re-parks the orb instead of leaving it out. The
-                    // delay lets the close animation finish before the host shrinks -- shrinking
+                    // delay lets the close animation finish before shrinking host -- shrinking
                     // first would resize the sheet mid-animation.
                     ball.postDelayed(Runnable {
                         // Re-opened during the close animation: shrinking now would resize
@@ -780,18 +960,12 @@ class FloatingController private constructor() {
                     }
                 })
 
-                // Park it once the real size is known, then auto-hide -- unless this attach is the
-                // direct result of the user switching the overlay back on. In that case the orb
-                // stays fully visible: an orb that hides 1.4 s after "已开启" reads as "still off".
                 val keepVisible = revealOnAttach
                 revealOnAttach = false
                 host.post(Runnable {
-                    // The coordinate space is the content root, not the (orb-sized) host.
                     val spaceW = root.width
                     val spaceH = root.height
                     if (spaceW <= 0 || spaceH <= 0) return@Runnable
-                    // Position via moveTo(): setX/setY would leave the orb's internal centre at
-                    // (0,0) and settle() would then snap it into the top-left corner.
                     ball.moveTo(spaceW - ball.width / 2f - UiKit.dp(activity, 4f),
                             spaceH * 0.42f, spaceW)
                     ball.settle(false, spaceW, spaceH)

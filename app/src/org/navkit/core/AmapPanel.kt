@@ -40,239 +40,265 @@ class AmapPanel private constructor() {
         fun groups(): Array<PanelTypes.Group> {
             return arrayOf(
                 // ── 1 首页 ────────────────────────────────────────────────────
-                // 只放「首页这一屏上能看见的东西」。自动巡航不在这里了 —— 它有自己的一页
-                // （见下面第 5 项），开关和阈值放在一起用户才找得到。
                 PanelTypes.Group(
                     "首页", arrayOf(
-                        PanelTypes.Item(
-                            Config.K_TOOLS_VISIBLE, "首页工具宫格",
-                            "关闭后首页不再显示驾车 / 公交等工具入口。"
-                        ),
-                        PanelTypes.Item(
-                            Config.K_TOOLS_ALLOWLIST, "仅显示已开启的工具",
-                            "开启后未设置和新增的推广工具一律不进入首页。逐项开关在「首页工具」页。"
-                        ),
-                        PanelTypes.Item(
-                            Config.K_TOOL_COLOR_ICON, "工具图标统一彩绘（实验）",
-                            "开启后首页工具栏全部使用高德「更多工具」目录里的彩色圆底图标；" +
-                                    "默认关闭，保持原生「第一行彩绘 + 第二行线条」设计。"
-                        ),
-                        PanelTypes.Item(
-                            moreToolsKey(), "更多工具入口",
-                            "首页那格「更多工具」。关掉后工具栏只剩你开启的工具。"
-                        ),
-                        PanelTypes.Item(
-                            Config.K_HOME_CHIPS, "设置家 / 设置单位 / 常去地点",
-                            "控制首页那排回家与公司的快捷入口；改动立即生效。"
-                        ),
-                        PanelTypes.Item(
-                            Config.K_SPLASH_SKIP, "跳过高德开屏页（不推荐）",
-                            "高德自带的开屏页**不是广告**，属于它自己的界面，" +
-                                    "所以默认不拦。真机实测：拦掉之后并不会变快（拖慢首帧的是" +
-                                    "高德自己的初始化，不是这张页），反而会少掉一屏。", true
-                        ),
-                        PanelTypes.Item(
-                            Config.K_HOTWORD_OFF, "关闭搜索框热词轮播",
-                            "把搜索框文字钉死为默认提示词，去掉运营广告词。"
-                        ),
-                        PanelTypes.Item(
-                            Config.K_SEARCH_GRID, "搜索页快捷金刚位（实验）",
-                            "搜索框下方那一排彩色入口（美食 / 酒店 / 景点门票 / 加油充电 / 超划算 / 扫街榜 等，" +
-                                    "随版本变化）。关掉后整排会消失；但进入搜索页时会先闪现约 0.3 秒再消失，" +
-                                    "且每次进入都会重演一次，原位还会留一条空白 —— 该排由高德页面运行时绘制、" +
-                                    "容器高度写死在页面里，模块只能隐藏无法回收空间。如实告知。"
-                        ),
-                    ), null, POWER_CHIP
-                ),
-
-                // ── 2 净化 ────────────────────────────────────────────────────
-                // 必须停在第 2 位：chip 行是横滚的，用户已经两次因为「看不到入口」报障。
-                PanelTypes.Group(
-                    POWER_CHIP, powerSections(), POWER_NOTE,
-                    object : PanelTypes.Action {
-                        override fun label(): String {
-                            return "一键省电（全部开启拦截）"
-                        }
-
-                        override fun run(): Int {
-                            return powerAllOn()
-                        }
-                    }),
-
-                // ── 3 界面 ────────────────────────────────────────────────────
-                // 原来「底栏」「我的」「内容」是三个 chip，各自 4~6 行 —— 横滚三屏就为了
-                // 调几个同类的东西。合并成一页用分段标题区分，chip 数直接少两个。
-                PanelTypes.Group(
-                    "界面", arrayOf(
                         arrayOf<Any?>(
-                            "底栏", arrayOf(
-                                PanelTypes.Item(Config.K_TAB_PREFIX + "探索", "显示标签「探索」"),
-                                PanelTypes.Item(Config.K_TAB_PREFIX + "长按说话", "显示标签「长按说话」"),
-                                PanelTypes.Item(Config.K_TAB_PREFIX + "打车", "显示标签「打车」"),
-                                PanelTypes.Item(Config.K_TAB_PREFIX + "我的", "显示标签「我的」"),
+                            "启动与搜索", arrayOf(
+                                PanelTypes.Item(
+                                    Config.K_ALIMAMA_SPLASH_OFF,
+                                    "开屏广告",
+                                    "默认去除：关闭后拦截阿里妈妈开屏广告请求与缓存，保留无广告结束流程（不跳过品牌启动页）。改动后重开高德生效。",
+                                    false, true
+                                ),
+                                PanelTypes.Item(
+                                    Config.K_SPLASH_SKIP,
+                                    "品牌启动页",
+                                    "默认显示：高德品牌开屏界面并非广告，不推荐去除（强行跳过不提速）。改动后重开高德生效。",
+                                    true, true
+                                ),
+                                PanelTypes.Item(
+                                    Config.K_HOTWORD_OFF,
+                                    "搜索框热词轮播",
+                                    "默认去除：关闭后搜索框固定为默认提示文字，不再滚动运营推广词。",
+                                    false, true
+                                ),
+                                PanelTypes.Item(
+                                    Config.K_SEARCH_GRID,
+                                    "搜索页快捷金刚位（实验）",
+                                    "搜索框下方彩色入口（美食 / 酒店 / 门票 / 加油 / 超划算 / 扫街榜）。关闭后去除该排（首次进入会有约 0.3 秒闪隐）。"
+                                ),
                             )
                         ),
                         arrayOf<Any?>(
-                            "打车页", arrayOf(
-                                PanelTypes.Item(Config.K_TAXI_ACTIVITY, "活动专区",
-                                    "打车页的活动推广区；关闭后整块收起。"),
-                                PanelTypes.Item(Config.K_TAXI_COUPON, "出行优惠套餐"),
-                                PanelTypes.Item(Config.K_TAXI_AD, "轮播广告"),
-                                PanelTypes.Item(Config.K_TAXI_OPERATION, "横滑推广"),
-                                PanelTypes.Item(Config.K_TAXI_TASK, "任务 / 新人推广"),
-                                PanelTypes.Item(Config.K_TAXI_VIP, "优享会员卡片"),
-                                PanelTypes.Item(Config.K_TAXI_MILEAGE, "会员里程活动",
-                                    "这些开关只影响打车首页的推广区，不影响地址、叫车、订单和支付。" +
-                                        "更改后重启高德生效；开启只恢复高德当前实际下发的内容。"),
+                            "工具栏与通勤", arrayOf(
+                                PanelTypes.Item(
+                                    Config.K_TOOLS_VISIBLE,
+                                    "首页工具宫格",
+                                    "关闭后首页不再显示驾车 / 公交等工具入口。"
+                                ),
+                                PanelTypes.Item(
+                                    moreToolsKey(),
+                                    "更多工具入口",
+                                    "首页工具栏中的「更多工具」格；关闭后去除。"
+                                ),
+                                PanelTypes.Item(
+                                    Config.K_HOME_CHIPS,
+                                    "设置家 / 设置单位 / 常去地点",
+                                    "首页工具栏下方的快捷通勤入口；改动立即生效。"
+                                ),
                             )
                         ),
                         arrayOf<Any?>(
-                            "语音", arrayOf(
-                                PanelTypes.Item(Config.K_VOICE_CLASSIC, "原生语音兼容模式",
-                                    "适配 17.02 / 17.03；开启后强制走经典语音页，排查新版 AI 语音无法唤醒或空胶囊问题。" +
-                                        "变更后退出并重开高德。关闭可恢复新版 AI 语音。"),
-                            )
-                        ),
-                        arrayOf<Any?>(
-                            "我的页", arrayOf(
-                                PanelTypes.Item(Config.K_MY_ORDER_ROW, "订单 / 收藏 / 待评价"),
-                                PanelTypes.Item(Config.K_MY_SERVICE_ROW, "车辆服务 / 高德运动"),
-                                PanelTypes.Item(Config.K_MY_TASK, "达人任务卡片"),
-                                PanelTypes.Item(Config.K_MY_PROMO_ROW, "热门活动卡"),
-                                PanelTypes.Item(Config.K_MY_GUESS, "猜你喜欢"),
-                                PanelTypes.Item(Config.K_MY_FRIENDS, "好友动态"),
-                            )
-                        ),
-                        arrayOf<Any?>(
-                            "内容卡片", arrayOf(
+                            "首页卡片", arrayOf(
                                 PanelTypes.Item(Config.K_FEED_WEATHER, "天气卡片"),
-                                PanelTypes.Item(Config.K_FEED_OTHER, "推荐与活动卡片",
-                                        "统一控制榜单、攻略内容和促销活动；天气单独控制。"),
+                                PanelTypes.Item(Config.K_TAXI_CARD, "去哪里打车卡片"),
+                                PanelTypes.Item(
+                                    Config.K_FEED_OTHER,
+                                    "推荐与活动卡片",
+                                    "扫街榜、内容攻略与出行节等首页推荐流；关闭后去除。"
+                                ),
                             )
                         ),
-                    ), "底栏是常驻的；「我的页」「内容卡片」要滚动进去才看得到。" +
-                            "开关实时隐藏或恢复宿主已有标签，无需重启；只剩「首页」时整条底栏隐藏。" +
-                            "宿主当前没有提供的标签不会凭空新增；关闭当前标签时会返回首页。"
+                    ), "所有界面元素开关逻辑统一：打开 = 显示保留，关闭 = 去除隐藏。"
                 ),
 
-                // ── 4 地图 ────────────────────────────────────────────────────
-                // ── 4 地图（含巡航）──────────────────────────────────────────
-                // 巡航并入本页：它管的是"地图在什么条件下自己进入巡航态"，属于地图行为，
-                // 不是独立功能。此前单列一页，chip 行横滚时要多划一格才看得到。
+                // ── 2 首页工具（逐项） ────────────────────────────────────────
+                PanelTypes.Group("首页工具", toolSections(), TOOL_NOTE),
+
+                // ── 3 地图图层 ────────────────────────────────────────────────
                 PanelTypes.Group(
-                    "地图", arrayOf(
-                        // 真正的实现在原生层：libnavkit_style.so 改写 map_assets/style_*X_Main
-                        // 样式 protobuf，只把兴趣点要素置不可见，道路 / 水域 / 地名全部保留。
+                    "地图图层", arrayOf(
                         PanelTypes.Item(
-                            Config.K_MAP_POI, "显示地图兴趣点图标和名称",
-                            "兴趣点总开关。开启后可在下方按业务类别选择；关闭时全部兴趣点隐藏。道路、街道与地名保留。修改标注设置后需完全退出并重开高德。"
+                            Config.K_MAP_POI,
+                            "地图兴趣点图标与名称（总开关）",
+                            "打开后可在下方按分类选择；关闭后去除地图上所有兴趣点图标与名称（道路与地名保留）。修改标注后需重开高德。"
                         ),
                         *org.navkit.geoassist.AmapPoiSettings.KEYS.mapIndexed { i, key ->
-                            PanelTypes.Item(key, "显示${org.navkit.geoassist.AmapPoiSettings.TITLES[i]} POI",
-                                "需先开启兴趣点总开关。使用高德原生业务规则；未知类别保留，搜索结果和路线标记不受影响。修改后重开高德生效。")
+                            PanelTypes.Item(
+                                key, "显示${org.navkit.geoassist.AmapPoiSettings.TITLES[i]} POI",
+                                "需先开启兴趣点总开关；修改后重开高德生效。"
+                            )
                         }.toTypedArray(),
                         PanelTypes.Item(
-                            Config.K_MAP_PROMO, "地图右侧运营挂件",
-                            "扫街榜和活动入口。"
+                            Config.K_AMAP_BUILDING_ON,
+                            "3D 建筑物模型（实验）",
+                            "打开 = 保留原生 3D 与扁平楼块；关闭 = 去除建筑物模型（仅留路网与绿地地名）。⚠ 改动需强停并重开高德生效。",
+                            false, true
                         ),
                         PanelTypes.Item(
-                            Config.K_PLACE_RECOMMEND, "地点详情「发现好去处」",
-                            "长按选点详情里的照片推荐流。"
+                            Config.K_MAP_PROMO,
+                            "地图右侧运营挂件",
+                            "地图右侧扫街榜、活动等悬浮入口；关闭后去除。"
                         ),
                         PanelTypes.Item(
-                            Config.K_LABELS_ON,
-                            "启用第三方标注过滤",
-                            "默认关闭；开启会恢复第三方标注过滤，但可能影响地图帧率。",
-                            true
+                            Config.K_PLACE_RECOMMEND,
+                            "地点详情「发现好去处」",
+                            "长按选点详情里的照片推荐流；关闭后去除。"
+                        ),
+                    ), "所有开关统一：打开 = 显示保留，关闭 = 去除隐藏。"
+                ),
+
+                // ── 4 打车页 ──────────────────────────────────────────────────
+                PanelTypes.Group(
+                    "打车页", arrayOf(
+                        PanelTypes.Item(Config.K_TAXI_ACTIVITY, "活动专区", "打开 = 显示，关闭 = 去除；重启高德生效。"),
+                        PanelTypes.Item(Config.K_TAXI_COUPON, "出行优惠套餐"),
+                        PanelTypes.Item(Config.K_TAXI_AD, "轮播广告"),
+                        PanelTypes.Item(Config.K_TAXI_OPERATION, "横滑推广"),
+                        PanelTypes.Item(Config.K_TAXI_TASK, "任务 / 新人推广"),
+                        PanelTypes.Item(Config.K_TAXI_VIP, "优享会员卡片"),
+                        PanelTypes.Item(
+                            Config.K_TAXI_MILEAGE,
+                            "会员里程活动",
+                            "只影响打车首页推广区，不影响定位、叫车与订单。"
+                        ),
+                    ), "所有开关统一：打开 = 显示保留，关闭 = 去除隐藏（重启高德生效）。"
+                ),
+
+                // ── 5 我的页 ──────────────────────────────────────────────────
+                PanelTypes.Group(
+                    "我的页", arrayOf(
+                        PanelTypes.Item(
+                            Config.K_MY_HEADER_MSG,
+                            "右上角消息与加好友图标",
+                            "保留设置齿轮图标；关闭后去除消息气泡与添加好友图标。"
                         ),
                         PanelTypes.Item(
-                            Config.K_CRUISE_FORCE_OFF, "强制关闭自动巡航",
-                            "默认关闭，按需开启。开启后高德原生和模块接管都不会自动进入巡航，" +
-                                    "已累计的触发条件和自动重试也会清除。手动进入巡航和正常导航不受影响，不退出正在使用的巡航。"
+                            Config.K_MY_FOOTPRINT,
+                            "足迹卡片",
+                            "里程、城市与地点足迹大卡；关闭后去除。"
                         ),
                         PanelTypes.Item(
-                            Config.K_CRUISE_OFFICIAL, "使用高德原生自动进入巡航（推荐）",
-                            "恢复高德自己的那条链路：官方状态机本来就在，只是没人布防。" +
-                                    "开启后由高德自己判（车速 20km/h 持续 10 秒），进入动作走官方 JS 桥，" +
-                                    "巡航播报、红绿灯、退出都由官方处理。默认开。"
+                            Config.K_MY_VOICE_CAR,
+                            "语音包与车标卡片",
+                            "「我的导航」里的语音包、车标双列卡片；关闭后去除。"
                         ),
-                        PanelTypes.Item(
-                            Config.K_CRUISE_AUTO, "自动进入巡航（模块接管 · 兜底）",
-                            "高德自带开关在 17.02 上点击不落盘、官方状态机不启动，所以由模块接管：" +
-                                    "高德在前台且不在导航/巡航中时，车速持续达到下面的「触发速度下限」" +
-                                    "满「触发持续时间」，并且真的跑出去一段距离（净位移判据，原地抖动不算），" +
-                                    "就自动进入巡航。走路、拿手机晃、室内跳点都不会触发。"
+                        PanelTypes.Item(Config.K_MY_ORDER_ROW, "订单 / 收藏 / 待评价"),
+                        PanelTypes.Item(Config.K_MY_SERVICE_ROW, "车辆服务 / 高德运动"),
+                        PanelTypes.Item(Config.K_MY_TASK, "达人任务卡片"),
+                        PanelTypes.Item(Config.K_MY_PROMO_ROW, "热门活动卡"),
+                        PanelTypes.Item(Config.K_MY_GUESS, "猜你喜欢"),
+                        PanelTypes.Item(Config.K_MY_FRIENDS, "好友动态"),
+                    ), "所有开关统一：打开 = 显示保留，关闭 = 去除隐藏。"
+                ),
+
+                // ── 6 底栏 ────────────────────────────────────────────────────
+                PanelTypes.Group(
+                    "底栏", arrayOf(
+                        PanelTypes.Item(Config.K_TAB_PREFIX + "探索", "标签「探索」"),
+                        PanelTypes.Item(Config.K_TAB_PREFIX + "长按说话", "标签「长按说话」"),
+                        PanelTypes.Item(Config.K_TAB_PREFIX + "打车", "标签「打车」"),
+                        PanelTypes.Item(Config.K_TAB_PREFIX + "我的", "标签「我的」"),
+                    ), "打开 = 显示该标签，关闭 = 去除隐藏（即时生效；仅剩首页时整栏隐藏）。"
+                ),
+
+                // ── 7 特殊功能（增强、后台/推送、瘦身、参数滑块、版本）────────
+                PanelTypes.Group(
+                    "特殊功能",
+                    specialSections(),
+                    arrayOf(
+                        PanelTypes.Metric(
+                            Config.K_AMAP_FPS_TARGET, "目标帧率上限",
+                            "在上方打开「锁定地图帧率上限」后生效（60 / 90 / 120 帧即时切换）。", " 帧",
+                            intArrayOf(60, 90, 120), null, 60
                         ),
-                    ), arrayOf(
                         PanelTypes.Metric(
                             Config.K_NAVI_INFO_PERCENT, "导航信息栏大小（横屏）",
-                            "车机横屏时，等比例放大顶部转向图标、距离和路名。100% 为原生大小；" +
-                                "受屏幕可用范围限制时自动收敛，避免超出屏幕。竖屏与路口放大图显示期间保持原生布局。松手即生效。",
+                            "车机横屏时等比例放大顶部转向卡。100% 为原生大小，松手生效。",
                             "%", steps(100, 200, 10), null, 100
                         ),
                         PanelTypes.Metric(
-                            Config.K_CRUISE_KMH, "触发速度下限",
-                            "速度持续超过这个值才认为在开车。调低更容易进巡航，代价是骑车、坐车也可能被算进来。",
+                            Config.K_CRUISE_KMH, "自动巡航触发速度下限",
+                            "仅作用于「模块接管自动巡航」。",
                             "km/h", steps(Config.CRUISE_KMH_MIN, Config.CRUISE_KMH_MAX, 1), null,
                             Config.CRUISE_KMH_DEFAULT
                         ),
                         PanelTypes.Metric(
-                            Config.K_CRUISE_SEC, "触发持续时间",
-                            "速度持续达标多少秒后进入巡航。高德官方云控是 5 秒，这个值调小会更灵敏。",
+                            Config.K_CRUISE_SEC, "自动巡航触发持续时间",
+                            "速度持续达标多少秒后自动进入巡航。",
                             "秒", steps(Config.CRUISE_SEC_MIN, Config.CRUISE_SEC_MAX, 1), null,
                             Config.CRUISE_SEC_DEFAULT
                         ),
-                    ), "只影响高德。导航栏大小与模块巡航触发值松手即保存，无需重启。" +
-                            "速度和时间两项仅作用于「模块接管」，不改变高德原生巡航的 20 km/h、10 秒判据。"
-                ),
-
-                // ── 6 首页工具（逐项） ────────────────────────────────────────
-                // 目录是「学」出来的（首启扫描首页宫格），行数几十条，所以单列一页放最后。
-                PanelTypes.Group("首页工具", toolSections(), TOOL_NOTE),
-
-                // ── 6 其他（实验特性 + 公告 + 版本）────────────────────────────
-                // 实验并进本页：两项实验开关加一个目标帧率滑块，此前单列一页纯粹是因为
-                // about 标志只认纯 Item 页 —— 现在 Group 支持 (items, metrics, note, about)，
-                // 一页就能同时承载。chip 行横滚，少一页就少一次"看不到入口"。
-                //
-                // 这两行动的是**高德自己的地图渲染**，不是广告也不是界面：判错就是地图错乱，
-                // 所以缺省必须是"什么都不做"（见 Config.defaultVisible 里那两个键）。
-                //
-                // 两行都是**安装期门控** —— 开关只在 hook 安装时读一次，所以文案里必须写清
-                // "改完要强停重开高德"。尤其是建筑那条：native 补丁是进程级全局的，
-                // 就算之后把开关关掉，也要重启宿主才能把楼块恢复回来。不写这句，
-                // 用户会当成"这个开关关不掉"。
-                PanelTypes.Group(
-                    "其他", concat(
-                        othersItems(), arrayOf(
-                            PanelTypes.Item(
-                                Config.K_AMAP_FPS_ON, "帧率上限（实验）",
-                                "默认关闭。开启后地图出帧被限制在下面选的目标帧率。" +
-                                        "改变的是渲染回调的节拍，不是把引擎调快 —— 高德本身跑不满时不会拉高。" +
-                                        "60 和 120 与屏幕刷新率整除，是精确值；90 需要屏幕本身有 90Hz 输出，" +
-                                        "否则会落在最近的整数分频上。" +
-                                        "⚠ 改完要强停并重开高德才生效。"
-                            ),
-                            PanelTypes.Item(
-                                Config.K_AMAP_BUILDING_ON, "去除建筑物模型（实验）",
-                                "默认关闭。开启后导航/巡航态不再绘制 3D 与扁平楼块，只剩路网、绿地、" +
-                                        "地名与兴趣点。实现是原生层补丁（libamapr.so 里楼块图层的绘制槽），" +
-                                        "不做任何 Java 层可见性改写。" +
-                                        "⚠ 改完要强停并重开高德才生效；补丁一旦打上是**进程级全局**的，" +
-                                        "之后把开关关掉也要重启高德，楼块才会回来。"
-                            ),
-                        )
-                    ), arrayOf(
-                        PanelTypes.Metric(
-                            Config.K_AMAP_FPS_TARGET, "目标帧率",
-                            "只在上面「帧率上限」打开时起作用。", " 帧",
-                            intArrayOf(60, 90, 120), null, 60
-                        ),
-                    ), "实验特性只影响高德，默认全关。行尾标 ⚠ 的两项都需要强停重开高德；" +
-                            "可在 logcat 搜 event=fps_sample / event=building_patch 看实际生效情况。",
+                    ),
+                    "所有扩展功能、后台省电控制、应用瘦身与诊断统一收拢在此页；" +
+                            "后台控制项逻辑统一：打开 = 允许运行，关闭 = 拦截去除。改动后台类开关后需强停并重开高德。",
+                    object : PanelTypes.Action {
+                        override fun label(): String = "一键净化省电（关闭后台冗余项）"
+                        override fun run(): Int = powerAllOn()
+                    },
                     true
                 ),
             )
+        }
+
+        private fun specialSections(): Array<Array<Any?>> {
+            val base = powerSections()
+            val out = java.util.ArrayList<Array<Any?>>()
+            out.add(
+                arrayOf<Any?>(
+                    "功能增强与渲染", arrayOf(
+                        PanelTypes.Item(
+                            Config.K_AMAP_FPS_ON,
+                            "锁定地图帧率上限",
+                            "默认关闭；打开后按下方「目标帧率上限」锁帧渲染。"
+                        ),
+                        PanelTypes.Item(
+                            Config.K_TOOLS_ALLOWLIST,
+                            "工具栏白名单模式（仅显示已开启项）",
+                            "打开后未设置和新增的推广工具一律不进入首页工具栏。"
+                        ),
+                        PanelTypes.Item(
+                            Config.K_TOOL_COLOR_ICON,
+                            "工具图标统一彩绘（实验）",
+                            "打开后首页工具栏全部使用彩色圆底图标；默认关闭保持原生设计。"
+                        ),
+                        PanelTypes.Item(
+                            Config.K_VOICE_CLASSIC,
+                            "原生语音兼容模式",
+                            "适配 17.02+；打开后强制走经典语音页，排查 AI 语音异常，重启生效。"
+                        ),
+                        PanelTypes.Item(
+                            Config.K_LABELS_ON,
+                            "启用第三方标注补充过滤",
+                            "默认关闭（核心标注过滤已在原生层生效）；打开会增加帧间回调可能影响帧率。",
+                            true
+                        ),
+                        PanelTypes.Item(
+                            Config.K_CRUISE_OFFICIAL,
+                            "高德原生自动进入巡航（推荐）",
+                            "恢复官方状态机（20km/h 持续 10 秒自动巡航）；关闭则不布防。"
+                        ),
+                        PanelTypes.Item(
+                            Config.K_CRUISE_AUTO,
+                            "模块接管自动进入巡航（兜底）",
+                            "按下方速度与时间阈值自动进入巡航。"
+                        ),
+                        PanelTypes.Item(
+                            Config.K_CRUISE_FORCE_OFF,
+                            "允许自动进入巡航（总控）",
+                            "打开 = 允许自动巡航按上方配置运行；关闭 = 彻底禁止自动进入巡航。",
+                            false, true
+                        ),
+                    )
+                )
+            )
+            for (sec in base) out.add(sec)
+            out.add(
+                arrayOf<Any?>(
+                    "应用瘦身与入口", concat(
+                        arrayOf(
+                            PanelTypes.Item(
+                                AppSlimmer.K_SLIM_AUTO,
+                                "启动时自动瘦身清理",
+                                "默认关闭：打开后每 24 小时启动后自动清理开屏缓存、崩溃日志与临时安装包（不碰账号与离线地图）。",
+                                true
+                            )
+                        ),
+                        othersItems()
+                    )
+                )
+            )
+            return out.toTypedArray()
         }
 
         /**
@@ -293,8 +319,7 @@ class AmapPanel private constructor() {
                 out.add(
                     PanelTypes.Item(
                         FloatingConfig.K_FLOAT_ENABLED, "悬浮窗入口（悬浮球）",
-                        "关掉后悬浮球和这个面板都不再出现。需要重新打开时：长按底部「我的」标签约 1 秒，" +
-                                "面板会再次弹出，把这一项拨回开即可。"
+                        "打开显示可拖动悬浮球；关闭后彻底移除悬浮层，可随时点击地图右上角「+」菜单中的「Mapadkiller」重新打开本面板。"
                     )
                 )
             }
@@ -361,78 +386,72 @@ class AmapPanel private constructor() {
         fun powerSections(): Array<Array<Any?>> {
             return arrayOf(
                 arrayOf<Any?>(
-                    "轻量运行", arrayOf(
-                        PanelTypes.Item(Config.K_LIGHT_RUNTIME, "减少取证与诊断开销",
-                            "默认开启：不安装全量网络与存储取证探针，保留搜索和页面过滤。" +
-                                "变更后重开高德；调试日志开启时恢复取证。此项不代表已测得耗电降幅。"),
-                    )
-                ),
-                arrayOf<Any?>(
-                    "推送", arrayOf(
+                    "后台运行与推送", arrayOf(
                         PanelTypes.Item(
                             Config.K_PUSH_OFF,
-                            "关闭营销推送消息（推荐）",
-                            "仅拦截 Agoo 营销推送投递，保留核心 ACCS 通道（不影响手车互联、多设备互联与语音）。"
+                            "Agoo 营销推送消息",
+                            "默认去除（关）：仅拦截营销推送投递，保留手车互联与多设备互联。",
+                            false, true
                         ),
                         PanelTypes.Item(
                             Config.K_PUSH_HARD_OFF,
-                            "关闭推送长连接（ACCS，影响互联/语音）",
-                            "默认关闭。开启后彻底掐断 ACCS 长连接：虽最省电，但会导致手车互联、多设备互联、家人地图与部分语音通道不可用。"
+                            "推送长连接（ACCS 互联通道）",
+                            "默认开启（保留手车互联/多设备互联/语音通道）；关闭可彻底掐断 ACCS。",
+                            false, true
                         ),
                         PanelTypes.Item(
                             Config.K_PUSH_KILL_OFF,
-                            "关闭推送服务壳（激进，影响互联）",
-                            "默认关闭。开启后拦截 ChannelService 启动与 kernel，会影响 ACCS 互联与推送通道，仅极简省电或排查使用。"
+                            "推送服务壳（ChannelService）",
+                            "默认开启；关闭后强行停止通道服务，会影响互联功能。",
+                            false, true
                         ),
-                    )
-                ),
-                arrayOf<Any?>(
-                    "后台任务", arrayOf(
                         PanelTypes.Item(
                             Config.K_SUBPROC_JOB_OFF,
-                            "关闭周期任务（WorkManager / JobScheduler）",
-                            "关掉后高德的周期后台任务会恢复（更耗电）。"
+                            "周期后台任务（WorkManager / Job）",
+                            "默认去除（关）：打开会恢复高德周期后台唤醒。",
+                            false, true
                         ),
                         PanelTypes.Item(
                             Config.K_SUBPROC_OFF,
-                            "关闭子进程拦截（总闸，排查用）",
-                            "一次性放行所有子进程拦截；怀疑某功能被误伤时先关这个。"
+                            "子进程后台常驻（总控）",
+                            "默认去除（关）：排查功能异常时可打开放行全部子进程任务。",
+                            false, true
                         ),
                         PanelTypes.Item(
                             Config.K_SUBPROC_WIDGET_OFF,
-                            "关闭桌面小组件刷新",
-                            "只拦标准小组件周期广播；保留导航通知服务与 OPPO 卡片初始化。关闭后恢复全部组件刷新。"
+                            "桌面小组件周期刷新",
+                            "默认去除（关）：仅保留导航通知与系统卡片。",
+                            false, true
                         ),
                         PanelTypes.Item(
                             Config.K_SUBPROC_LOTUSPOOL_OFF,
-                            "关闭云控调度池（LotusPool）",
-                            "关掉后高德云控下发的周期任务会恢复。"
+                            "云控后台调度池（LotusPool）",
+                            "默认去除（关）：打开会恢复云控定时任务。",
+                            false, true
                         ),
                     )
                 ),
                 arrayOf<Any?>(
-                    "埋点与广告", arrayOf(
+                    "埋点与诊断", arrayOf(
                         PanelTypes.Item(
                             Config.K_TRACK_OFF,
-                            "关闭阿里埋点 Analytics",
-                            "关掉后阿里 UT 埋点会恢复上报。真机出现无法归因的异常时，第一个关它。"
-                        ),
-                        PanelTypes.Item(
-                            Config.K_ALIMAMA_SPLASH_OFF,
-                            "拦截开屏广告（含缓存）",
-                            "默认开启：拦截阿里妈妈广告请求和已缓存物料，沿用高德的无广告结束流程。" +
-                                    "不会强制跳过整个品牌启动页。改动后需强停并重开高德。"
+                            "阿里 UT 埋点上报",
+                            "默认去除（关）：出现异常无法归因时可打开恢复上报排查。",
+                            false, true
                         ),
                         PanelTypes.Item(
                             Config.K_ALIMAMA_LOG_OFF,
-                            "关闭广告曝光上报",
-                            "只关上报，不影响广告本身是否展示。"
+                            "广告曝光日志上报",
+                            "默认去除（关）：只影响曝光上报，不影响广告展示拦截。",
+                            false, true
+                        ),
+                        PanelTypes.Item(
+                            Config.K_LIGHT_RUNTIME,
+                            "精简后台诊断探针（推荐开启）",
+                            "打开 = 跳过全量网络与存储取证探针，降低开销；关闭 = 恢复完整取证。"
                         ),
                     )
                 ),
-                // 「地图」分段已删：它只有一行 labels_on，而同一行在「地图」页首段里
-                // 已经存在。同一开关出现两次，用户在两处拨动会看到两个不同的即时状态
-                // （两处各自持有一份 GlassSwitch），是"开关回弹"类报障的典型来源。
             )
         }
 

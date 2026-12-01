@@ -360,8 +360,8 @@ object TmapTools {
                     synchronized(HOMES) {
                         val s = HOMES[view] ?: HomeState().also {
                             HOMES[view] = it
-                            view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                                TmapPanelFit.request(view)
+                            view.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+                                if (l != ol || t != ot || r != or || b != ob) TmapPanelFit.request(view)
                             }
                         }
                         s.data = original
@@ -369,6 +369,7 @@ object TmapTools {
                         s.pending = false
                         state = s
                     }
+                    settleDirty = true
                     val result = chain.proceed()
                     // 这一次数据更新里唯一一次"钉初始值"：a(gay.a == 3 ? 1.0f : 0.0f) 刚跑完，
                     // 冷启动传的是 0.0f（一排），这里补一次 a(1.0f) 让它落到"完全展开"。
@@ -652,7 +653,7 @@ object TmapTools {
                 try {
                     panelLevel = level
                     ratioPinned = false
-                    Cfg.log("TPE level hook level=" + level + " gridForced=" + gridForced)
+                    if (Cfg.debug()) Cfg.log("TPE level hook level=" + level + " gridForced=" + gridForced)
                 } catch (t: Throwable) {
                     Diag.note("tools_grid_level", "failed_" + t.javaClass.simpleName)
                 }
@@ -707,6 +708,10 @@ object TmapTools {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     val result = chain.proceed()
                     val grid = lastGrid ?: return result
+                    val level = chain.getArg(0) as? Int ?: Int.MIN_VALUE
+                    if (!settleDirty && level == lastStableLevel) return result
+                    settleDirty = false
+                    lastStableLevel = level
                     val generation = ++settleGeneration
                     grid.postOnAnimation {
                         if (generation == settleGeneration && grid.isAttachedToWindow) {
@@ -725,6 +730,7 @@ object TmapTools {
 
     /** Cache the native target level and cancel obsolete settled-layout work. Native animations own the transition; a single coalesced task runs after notifyLevelStable. */
     private fun onPanelWillChange(topArg: Any?) {
+        settleDirty = true
         val panel = findPanelView()
         if (panel != null && topArg is Int) {
             settlePanelH = panel.height
@@ -742,6 +748,10 @@ object TmapTools {
     }
 
     private var settleGeneration = 0
+    @Volatile
+    private var settleDirty = true
+    @Volatile
+    private var lastStableLevel = Int.MIN_VALUE
 
     /**
      * 面板落定后，只要它停在中档及以上，就把宫格重新钉到"完全展开"。
@@ -817,13 +827,13 @@ object TmapTools {
         }
         Diag.hit("tools_grid_settle_reassert")
         if (needHeight) {
-            Cfg.log(
+            if (Cfg.debug()) Cfg.log(
                 "TPE reassert t=" + at + " FIX-H containerH=" + containerH + " mid=" + mid
                         + " gridH=" + h + " full=" + full
             )
             expandGridOnce(grid)
         } else {
-            Cfg.log(
+            if (Cfg.debug()) Cfg.log(
                 "TPE reassert t=" + at + " FIX-RATIO containerH=" + containerH + " mid=" + mid
                         + " gridH=" + h + " full=" + full
             )
@@ -981,7 +991,7 @@ object TmapTools {
             "tools_grid_room", "raised base1=" + roomBase1 + " extra=" + extra
                     + " -> " + target
         )
-        Cfg.log(
+        if (Cfg.debug()) Cfg.log(
             "TPE room raised base1=" + roomBase1 + " extra=" + extra
                     + " -> " + target + " level2=" + level2
         )
@@ -1136,7 +1146,7 @@ object TmapTools {
             "tools_grid_room", "calib r" + round + " extra=" + roomExtra
                     + " gridBottom=" + gridBottom + " barTop=" + barTop + " overlap=" + overlap
         )
-        Cfg.log(
+        if (Cfg.debug()) Cfg.log(
             "TPE room calib r" + round + " extra=" + roomExtra
                     + " gridBottom=" + gridBottom + " barTop=" + barTop
                     + " overlap=" + overlap + " levels=" + H.call(controller, "getLevelHeights")
@@ -1144,7 +1154,7 @@ object TmapTools {
         if (Math.abs(overlap) <= ROOM_MARGIN) {
             roomConverged = true
             Diag.note("tools_grid_room", "converged extra=" + roomExtra)
-            Cfg.log("TPE room converged extra=" + roomExtra + " round=" + round)
+            if (Cfg.debug()) Cfg.log("TPE room converged extra=" + roomExtra + " round=" + round)
             return
         }
         if (round >= ROOM_ROUNDS) {
@@ -1200,7 +1210,7 @@ object TmapTools {
                     + " panel=" + (if (panel == null) "null" else panel.javaClass.simpleName)
                     + " gridBottom=" + gridBottom + " barTop=" + barTop
         )
-        Cfg.log(
+        if (Cfg.debug()) Cfg.log(
             "TPE room applied " + how + " extra=" + roomExtra + " levels=" + list
                     + " panel=" + (if (panel == null) "null" else panel.javaClass.simpleName)
                     + " gridBottom=" + gridBottom + " barTop=" + barTop
@@ -1505,6 +1515,7 @@ object TmapTools {
                 val signature = configSignature(data)
                 if (signature == state.signature) continue
                 gridForced = false
+                settleDirty = true
                 state.pending = true
                 if (!view.post(object : Runnable {
                         override fun run() {

@@ -103,6 +103,10 @@ class MainActivity : Activity() {
     private val bmapSwitches: MutableMap<String, GlassSwitch> = LinkedHashMap()
     /** 腾讯那一页的开关（第三个 group：nk_tgeo_prefs） */
     private val tmapSwitches: MutableMap<String, GlassSwitch> = LinkedHashMap()
+    private val amapStrictKeys: MutableSet<String> = java.util.HashSet()
+    private val amapInvertKeys: MutableSet<String> = java.util.HashSet()
+    private val bmapInvertKeys: MutableSet<String> = java.util.HashSet()
+    private val tmapInvertKeys: MutableSet<String> = java.util.HashSet()
 
     /**
      * 设置页搜索：跨「百度 / 高德 / 腾讯 / 其他」四页过滤所有开关。
@@ -1159,7 +1163,7 @@ class MainActivity : Activity() {
             val key = item.key
             if (key == null) addNoteRow(card, item.title)
             else {
-                addSwitch(card, item.title, key)
+                addSwitch(card, item.title, key, item.strict, item.invert)
                 if (!item.note.isNullOrEmpty()) addNoteRow(card, item.note!!)
             }
         }
@@ -1199,13 +1203,16 @@ class MainActivity : Activity() {
             }
             group.action?.let { action ->
                 addActionButton(sec.card, action.label(), Runnable {
-                    glassDialog("开启全部净化拦截？", "将覆盖本组开关，部分项目需要强停重开高德后生效。",
-                            "开启", Runnable {
+                    glassDialog("确认执行一键净化？", "将关闭后台冗余推送与唤醒等耗时项，部分项目需强停重开高德后生效。",
+                            "确认", Runnable {
                                 val written = action.run()
                                 syncSwitches()
                                 toast(if (written > 0) "已保存，强停重开高德后生效" else "配置写入失败，请检查服务连接")
                             }, null, null, "取消", null)
                 })
+            }
+            if (group.label == "特殊功能") {
+                addSlimButton(sec.card, MainHook.PKG_AMAP, "高德地图")
             }
         }
     }
@@ -1260,44 +1267,27 @@ class MainActivity : Activity() {
                     val row = cat.rows[j]
                     val rowKey = row.key
                     if (rowKey == null) addNoteRow(sec.card, row.title ?: "")
-                    else addBmapSwitch(sec.card, row.title ?: "", rowKey, row.note)
+                    else addBmapSwitch(sec.card, row.title ?: "", rowKey, row.note, row.invert)
+                }
+                if (cat.id == org.navkit.bgeo.Spec.CAT_DIAG) {
+                    addActionButton(sec.card, "一键净化省电（关闭后台冗余项）", Runnable {
+                        glassDialog("确认关闭后台冗余项？", "将关闭后台推送与定时唤醒，改动后需强停重开百度地图生效。",
+                                "确认", Runnable {
+                                    val written = org.navkit.bgeo.Cfg.enableAllPower()
+                                    syncSwitches()
+                                    toast(if (written > 0) "已保存，强停重开百度地图后生效" else "配置写入失败，请检查服务连接")
+                                }, null, null, "取消", null)
+                    })
+                    addSlimButton(sec.card, org.navkit.bgeo.MainHook.PKG_BMAP, "百度地图")
                 }
                 // 全部默认收起：与高德页统一（v2.2.5，用户要求「不要固定展开」）
             }
-            // ── 百度 · 省电 / 后台（v2.2.3 新增）──────────────────────────────
-            // 与高德那组对齐：键都是「true = 该行为已被拦截」，所以 label 一律写「关闭…」。
-            // 开关写 nk_bgeo_prefs（addBmapSwitch），由 bmapclean.BaiduPower 在安装期读取：
-            // 关掉的档位**一条 hook 都不装**（零开销），代价是改完要强停重开百度地图。
-            val power = newDrawer("百度 · 省电 / 后台")
-            addNoteRow(power.card, "开 = 该行为已被拦截（默认全开）；关 = 恢复百度原生行为。" +
-                    "改动后需**强制停止并重开百度地图**才生效。")
-            addBmapSwitch(power.card, "关闭推送长连接（硬档，省电最多）",
-                    org.navkit.bgeo.Cfg.K_PUSH_HARD_OFF,
-                    "关掉后百度推送（活动 / 提醒）会恢复，但推送连接与周期闹钟会重新占用 CPU。")
-            addBmapSwitch(power.card, "关闭推送消息处理",
-                    org.navkit.bgeo.Cfg.K_PUSH_OFF,
-                    "不建连接、不处理推送消息，但不杀服务。")
-            addBmapSwitch(power.card, "关闭推送服务（激进档）",
-                    org.navkit.bgeo.Cfg.K_PUSH_KILL_OFF,
-                    "通道服务起来即退出。若发现耗电反而上升，先关这一项。")
-            addBmapSwitch(power.card, "关闭后台常驻服务",
-                    org.navkit.bgeo.Cfg.K_BG_SERVICE_OFF,
-                    "定位 / 云控 / 统计等自启动服务不再常驻。")
-            addBmapSwitch(power.card, "关闭后台周期任务",
-                    org.navkit.bgeo.Cfg.K_TIMER_OFF,
-                    "AlarmManager / JobScheduler / WorkManager 的定时唤醒不再重排。")
-            addBmapSwitch(power.card, "关闭桌面小组件刷新",
-                    org.navkit.bgeo.Cfg.K_WIDGET_OFF,
-                    "只拦 APPWIDGET_UPDATE，添加 / 删除组件仍正常。")
-            addBmapSwitch(power.card, "关闭第三方埋点",
-                    org.navkit.bgeo.Cfg.K_TRACK_OFF,
-                    "统计 / 广告 SDK 不初始化，不上报。")
         } finally {
             list = old
         }
         refreshDrawerCounts(pageSecs)
-        addVersionFooter(root, "首页开关：强停百度地图后重开即可生效；" +
-                "「我的」页开关：关掉后重开该页即生效（数据层/JS 层在页面加载时读配置）")
+        addVersionFooter(root, "所有开关统一：打开 = 显示/保留，关闭 = 去除/拦截。首页与后台项改动后强停百度重开生效；" +
+                "「我的」页开关重开该页即生效。")
         val reset = skin!!.text("全部恢复显示（清空百度侧配置）", Skin.T_CAPTION, Skin.MEDIUM,
                 cDotBad())
         reset.gravity = Gravity.CENTER
@@ -1414,15 +1404,18 @@ class MainActivity : Activity() {
                     if (rowKey == null) addNoteRow(sec.card, row.title ?: "")
                     else addTmapSwitch(sec.card, row.title ?: "", rowKey, row.note)
                 }
+                if (cat.id == org.navkit.tgeo.Spec.CAT_DIAG) {
+                    addSlimButton(sec.card, org.navkit.tgeo.MainHook.PKG_TMAP, "腾讯地图")
+                }
                 // 全部默认收起：与高德页统一（v2.2.5，用户要求「不要固定展开」）
             }
         } finally {
             list = old
         }
         refreshDrawerCounts(pageSecs)
-        addVersionFooter(root, "适配腾讯地图 11.7.0。底栏 / 工具宫格 / 设置家在重新进入首页时生效；" +
-                "「我的」页与「大家都在看」在重新进入对应页面时生效。" +
-                "工具逐项开关需要先打开一次腾讯地图首页（模块会在真实进程里学到工具目录）。")
+        addVersionFooter(root, "适配腾讯地图 11.8.1。所有开关统一：打开 = 显示保留，关闭 = 去除隐藏。" +
+                "底栏 / 工具宫格 / 设置家在重进首页时生效；「我的」页重进该页生效。" +
+                "工具逐项开关需要先打开一次腾讯地图首页以学到完整目录。")
         return sv
     }
 
@@ -1701,7 +1694,7 @@ class MainActivity : Activity() {
     }
 
     /** 百度组的开关行（配置 group 与高德不同，写 nk_bgeo_prefs） */
-    private fun addBmapSwitch(card: LinearLayout, title: String, key: String, note: String?) {
+    private fun addBmapSwitch(card: LinearLayout, title: String, key: String, note: String?, invert: Boolean = false) {
         val row = newSwitchRow(card, key, title, note)
         // 短备注折进行内当副标题（miuix 的 title + summary 两行结构）；长段落仍在行下单独排，
         // 否则一条六行说明会把整行撑成一大块，开关孤零零挂在右侧中间。
@@ -1713,12 +1706,14 @@ class MainActivity : Activity() {
 
         val sw = makeSwitch()
         sw.setLabel(title)
+        if (invert) bmapInvertKeys.add(key) else bmapInvertKeys.remove(key)
         val def = org.navkit.bgeo.Spec.defaultVisible(key)
-        try {
-            sw.setChecked(org.navkit.bgeo.App.read(key, def), false)
+        val stored = try {
+            org.navkit.bgeo.App.read(key, def)
         } catch (t: Throwable) {
-            sw.setChecked(def, false)
+            def
         }
+        sw.setChecked(if (invert) !stored else stored, false)
         bmapSwitches[key] = sw
         index(finder, key, title, note, PAGE_BAIDU)
         row.addView(sw, LinearLayout.LayoutParams(
@@ -1728,10 +1723,11 @@ class MainActivity : Activity() {
 
         sw.setOnCheckedChange(object : GlassSwitch.OnCheckedChange {
             override fun onCheckedChanged(view: GlassSwitch, next: Boolean) {
+                val toWrite = if (invert) !next else next
                 var ok = false
                 try {
-                    ok = org.navkit.bgeo.App.write(key, next)
-                    if (ok && next && org.navkit.bgeo.Spec.isCommuteChild(key)) {
+                    ok = org.navkit.bgeo.App.write(key, toWrite)
+                    if (ok && toWrite && org.navkit.bgeo.Spec.isCommuteChild(key)) {
                         bmapSwitches[org.navkit.bgeo.Spec.K_HC]?.setChecked(true, true)
                     }
                 } catch (ignored: Throwable) {
@@ -1770,7 +1766,7 @@ class MainActivity : Activity() {
     }
 
     /** 腾讯组的开关行（第三个配置 group：nk_tgeo_prefs） */
-    private fun addTmapSwitch(card: LinearLayout, title: String, key: String, note: String?) {
+    private fun addTmapSwitch(card: LinearLayout, title: String, key: String, note: String?, invert: Boolean = false) {
         val row = newSwitchRow(card, key, title, note)
         // 与百度页同一套：短备注进行内当副标题，长段落留在行下。
         val label = skin!!.rowText(title, rowNote(note))
@@ -1780,13 +1776,15 @@ class MainActivity : Activity() {
 
         val sw = makeSwitch()
         sw.setLabel(title)
+        if (invert) tmapInvertKeys.add(key) else tmapInvertKeys.remove(key)
         val def = org.navkit.tgeo.Spec.defaultChecked(
                 key, org.navkit.tgeo.Spec.APP_READ)
-        try {
-            sw.setChecked(org.navkit.tgeo.App.read(key, def), false)
+        val stored = try {
+            org.navkit.tgeo.App.read(key, def)
         } catch (t: Throwable) {
-            sw.setChecked(def, false)
+            def
         }
+        sw.setChecked(if (invert) !stored else stored, false)
         tmapSwitches[key] = sw
         row.addView(sw, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -1795,9 +1793,10 @@ class MainActivity : Activity() {
 
         sw.setOnCheckedChange(object : GlassSwitch.OnCheckedChange {
             override fun onCheckedChanged(view: GlassSwitch, next: Boolean) {
+                val toWrite = if (invert) !next else next
                 var ok = false
                 try {
-                    ok = org.navkit.tgeo.App.write(key, next)
+                    ok = org.navkit.tgeo.App.write(key, toWrite)
                 } catch (ignored: Throwable) {
                 }
                 if (!ok) {
@@ -2044,16 +2043,21 @@ class MainActivity : Activity() {
             // 一次 getAll() 拿整张表：readVisible(prefs,key) 每个键都会复制一份 TreeMap。
             val values = p.all
             for (e in switches.entries) {
-                val sw = e.value
-                sw.setChecked(Config.readVisible(values, e.key), false)
+                val key = e.key
+                val stored = if (amapStrictKeys.contains(key)) {
+                    (values[key] as? Boolean) ?: false
+                } else {
+                    Config.readVisible(values, key)
+                }
+                e.value.setChecked(if (amapInvertKeys.contains(key)) !stored else stored, false)
             }
             // 百度那一页用的是另一个 group（nk_bgeo_prefs）—— 单独再刷一遍
             try {
                 val bp = s.getRemotePreferences(org.navkit.bgeo.Cfg.GROUP)
                 for (e in bmapSwitches.entries) {
-                    val sw = e.value
-                    sw.setChecked(bp.getBoolean(e.key,
-                            org.navkit.bgeo.Spec.defaultVisible(e.key)), false)
+                    val key = e.key
+                    val stored = bp.getBoolean(key, org.navkit.bgeo.Spec.defaultVisible(key))
+                    e.value.setChecked(if (bmapInvertKeys.contains(key)) !stored else stored, false)
                 }
             } catch (ignored: Throwable) {
             }
@@ -2061,10 +2065,11 @@ class MainActivity : Activity() {
             try {
                 val tp = s.getRemotePreferences(org.navkit.tgeo.Cfg.GROUP)
                 for (e in tmapSwitches.entries) {
-                    val sw = e.value
-                    sw.setChecked(tp.getBoolean(e.key,
+                    val key = e.key
+                    val stored = tp.getBoolean(key,
                             org.navkit.tgeo.Spec.defaultChecked(
-                                    e.key, org.navkit.tgeo.Spec.APP_READ)), false)
+                                    key, org.navkit.tgeo.Spec.APP_READ))
+                    e.value.setChecked(if (tmapInvertKeys.contains(key)) !stored else stored, false)
                 }
             } catch (ignored: Throwable) {
             }
@@ -2220,10 +2225,15 @@ class MainActivity : Activity() {
         val amap: MutableSet<String> = LinkedHashSet(switches.keys)
         amap.add(ConfigBackup.LEARNED)
         amap.add(ToolOrderCodec.KEY)
+        amap.add(Config.K_AMAP_FPS_TARGET)
+        amap.add(Config.K_NAVI_INFO_PERCENT)
+        amap.add(Config.K_CRUISE_KMH)
+        amap.add(Config.K_CRUISE_SEC)
         // Keep old card keys importable after removing their individual UI rows.
         amap.addAll(FeedCardConfig.LEGACY_KEYS)
         if (!embedded() || embeddedAmap()) schema[ConfigBackup.AMAP] = amap
         if (!embedded() || !embeddedAmap()) schema[ConfigBackup.BAIDU] = LinkedHashSet(bmapSwitches.keys)
+        if (!embedded()) schema[ConfigBackup.TMAP] = LinkedHashSet(tmapSwitches.keys)
         if (!embedded()) schema[ConfigBackup.UI] = LinkedHashSet(java.util.Arrays.asList(App.K_HIDE_ICON))
         return schema
     }
@@ -2246,6 +2256,7 @@ class MainActivity : Activity() {
                     val value = entry.value
                     if (value == null) editor.remove(entry.key)
                     else if (value is Boolean) editor.putBoolean(entry.key, value)
+                    else if (value is Int) editor.putInt(entry.key, value)
                     else if (value is String && entry.key == ToolOrderCodec.KEY) editor.putString(entry.key, value)
                     else if (value is Set<*>) editor.putStringSet(entry.key, LinkedHashSet<String>(value as Set<String>))
                     else throw IllegalArgumentException("配置类型错误")
@@ -2287,16 +2298,100 @@ class MainActivity : Activity() {
     private fun applyConfig(backup: JSONObject) {
         try {
             val groups = ConfigBackup.decode(backup, configSchema())
-            val count = ConfigBackup.apply(configStore(), groups)
-            if (!embedded() && groups.containsKey(ConfigBackup.UI) && !App.setHideIcon(this, App.hideIcon(this)))
-                throw IllegalStateException("开关已恢复，桌面图标更新失败，请重新切换图标开关")
-            val scope = if (embedded()) settingsTargetLabel()
-            else (if (groups.containsKey(ConfigBackup.BAIDU)) "高德和百度" else "高德")
-            Toast.makeText(this, "已恢复" + scope + " " + count + " 项，重开地图后生效", Toast.LENGTH_LONG).show()
-            recreate()
+            applyParsedGroups(groups)
         } catch (error: Exception) {
+            setBackupStatus(error.message, true)
             Toast.makeText(this, error.message, Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun applyParsedGroups(groups: Map<String, Map<String, Any?>>) {
+        val count = ConfigBackup.apply(configStore(), groups)
+        if (!embedded() && groups.containsKey(ConfigBackup.UI) && !App.setHideIcon(this, App.hideIcon(this)))
+            throw IllegalStateException("开关已恢复，桌面图标更新失败，请重新切换图标开关")
+        val names = ArrayList<String>()
+        if (groups.containsKey(ConfigBackup.AMAP)) names.add("高德")
+        if (groups.containsKey(ConfigBackup.BAIDU)) names.add("百度")
+        if (groups.containsKey(ConfigBackup.TMAP)) names.add("腾讯")
+        val scope = if (embedded()) settingsTargetLabel() else if (names.isEmpty()) "配置" else names.joinToString("、")
+        val msg = "已导入" + scope + " 共 " + count + " 项，强停重开地图后生效"
+        setBackupStatus(msg, false)
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        recreate()
+    }
+
+    private fun exportBackupToDownloads() {
+        try {
+            val path = ConfigBackup.exportToDownloads(this, configStore(), configSchema(), packageName, "all")
+            val msg = "已导出：" + path
+            setBackupStatus(msg, false)
+            toast(msg)
+        } catch (t: Throwable) {
+            val msg = "导出失败：" + (t.message ?: t.javaClass.simpleName)
+            setBackupStatus(msg, true)
+            toast(msg)
+        }
+    }
+
+    private fun importBackupFromDownloads() {
+        val list = ConfigBackup.listDownloadBackups(this)
+        if (list.isEmpty()) {
+            toast("未在 Download/Mapadkiller 找到备份，尝试系统文件选择器")
+            ConfigBackup.bind(configStore(), configSchema(), packageName)
+            ConfigBackup.startImport(this, ConfigBackup.REQ_IMPORT)
+            ConfigBackup.takeError()?.let {
+                setBackupStatus(it, true)
+                importConfig()
+            }
+            return
+        }
+        val names = list.map { it.second }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("选择 Download 备份文件")
+            .setItems(names) { _, which ->
+                try {
+                    val schema = configSchema()
+                    val text = ConfigBackup.readTextFromUri(this, list[which].first)
+                    val groups = ConfigBackup.parseImportText(text, schema)
+                    val parts = ArrayList<String>()
+                    var total = 0
+                    for (g in groups.entries) {
+                        val label = when (g.key) {
+                            ConfigBackup.AMAP -> "高德"
+                            ConfigBackup.BAIDU -> "百度"
+                            ConfigBackup.TMAP -> "腾讯"
+                            ConfigBackup.UI -> "界面"
+                            else -> g.key
+                        }
+                        parts.add("$label ${g.value.size} 项")
+                        total += g.value.size
+                    }
+                    glassDialog("确认导入？",
+                        "文件：${names[which]}\n可导入 ${total} 项（${parts.joinToString(" · ")}）\n\n确认后会覆盖同名配置，地图 App 需强停重开生效。",
+                        "导入", Runnable {
+                            try {
+                                applyParsedGroups(groups)
+                            } catch (e: Throwable) {
+                                val err = "导入失败：" + (e.message ?: e.javaClass.simpleName)
+                                setBackupStatus(err, true)
+                                toast(err)
+                            }
+                        }, null, null, "取消", null)
+                } catch (t: Throwable) {
+                    val err = "读取失败：" + (t.message ?: t.javaClass.simpleName)
+                    setBackupStatus(err, true)
+                    toast(err)
+                }
+            }
+            .setNegativeButton("改用系统文件器") { _, _ ->
+                ConfigBackup.bind(configStore(), configSchema(), packageName)
+                ConfigBackup.startImport(this, ConfigBackup.REQ_IMPORT)
+                ConfigBackup.takeError()?.let {
+                    setBackupStatus(it, true)
+                    importConfig()
+                }
+            }
+            .show()
     }
 
     private fun resetConfig() {
@@ -2325,17 +2420,34 @@ class MainActivity : Activity() {
         applyConfig(backup)
     }
 
+    private fun copyConfigToClipboard() {
+        try {
+            val count = ConfigBackup.copyToClipboard(this, configStore(), configSchema(), packageName)
+            val msg = "已复制配置到剪贴板（共 " + count + " 项）"
+            setBackupStatus(msg, false)
+            toast(msg)
+        } catch (t: Throwable) {
+            val msg = "复制失败：" + (t.message ?: t.javaClass.simpleName)
+            setBackupStatus(msg, true)
+            toast(msg)
+        }
+    }
+
     private fun exportConfig() {
         try {
+            val count = ConfigBackup.copyToClipboard(this, configStore(), configSchema(), packageName)
             val json = collectConfig().toString(2)
             val send = Intent(Intent.ACTION_SEND)
-            send.setType("application/json")
+            send.type = "text/plain"
             send.putExtra(Intent.EXTRA_SUBJECT, CFG_FILE)
             send.putExtra(Intent.EXTRA_TEXT, json)
             send.putExtra(Intent.EXTRA_TITLE, CFG_FILE)
-            startActivity(Intent.createChooser(send, "导出配置"))
+            toast("已复制 " + count + " 项到剪贴板，正在打开分享")
+            startActivity(Intent.createChooser(send, "分享配置文本"))
         } catch (t: Throwable) {
-            Toast.makeText(this, "导出失败：" + t.message, Toast.LENGTH_LONG).show()
+            val msg = "分享失败：" + (t.message ?: t.javaClass.simpleName)
+            setBackupStatus(msg, true)
+            toast(msg)
         }
     }
 
@@ -2384,16 +2496,6 @@ class MainActivity : Activity() {
         val go = text("导入", 14f, Typeface.BOLD, cAccent())
         go.setPadding(dp(14), dp(10), dp(14), dp(10))
         go.background = ripple(if (dark) tintBg(HyperDesign.alpha(skin!!.accent, 0.20f)) else tintBg(HyperDesign.alpha(skin!!.accent, 0.12f)), HEAD_R.toFloat())
-        go.setOnClickListener(object : View.OnClickListener {
-            override fun onClick(v: View) {
-                doImport(input.text.toString())
-            }
-        })
-        val clp = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        clp.leftMargin = dp(8)
-        btns.addView(cancel, clp)
-        btns.addView(go, clp)
         val d2 = AlertDialog.Builder(this).create()
         d2.setView(box)
         d2.show()
@@ -2405,6 +2507,19 @@ class MainActivity : Activity() {
             lp.width = Math.min(resources.displayMetrics.widthPixels - dp(48), dp(360))
             w.setAttributes(lp)
         }
+        go.setOnClickListener(object : View.OnClickListener {
+            override fun onClick(v: View) {
+                try {
+                    val groups = ConfigBackup.parseImportText(input.text.toString(), configSchema())
+                    d2.dismiss()
+                    applyParsedGroups(groups)
+                } catch (t: Throwable) {
+                    val msg = "导入失败：" + (t.message ?: t.javaClass.simpleName)
+                    setBackupStatus(msg, true)
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        })
         cancel.setOnClickListener(object : View.OnClickListener {
             override fun onClick(v: View) {
                 d2.dismiss()
@@ -2414,9 +2529,9 @@ class MainActivity : Activity() {
 
     private fun doImport(text: String) {
         try {
-            applyConfig(JSONObject(text))
+            applyParsedGroups(ConfigBackup.parseImportText(text, configSchema()))
         } catch (t: Throwable) {
-            Toast.makeText(this, "JSON 解析失败", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "JSON 解析失败：" + (t.message ?: ""), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -2823,7 +2938,7 @@ class MainActivity : Activity() {
         card.addView(row, skin!!.matchWrap())
     }
 
-    private fun addSwitch(card: LinearLayout, title: String, key: String) {
+    private fun addSwitch(card: LinearLayout, title: String, key: String, strict: Boolean = false, invert: Boolean = false) {
         val row = newSwitchRow(card, key, title, null)
 
         // 标题 17 sp / Medium —— miuix 设置项行的两级字号（标题 17 + 副标题 14）。
@@ -2835,7 +2950,9 @@ class MainActivity : Activity() {
 
         val sw = makeSwitch()
         sw.setLabel(title)
-        sw.setChecked(readState(key), false)
+        if (strict) amapStrictKeys.add(key) else amapStrictKeys.remove(key)
+        if (invert) amapInvertKeys.add(key) else amapInvertKeys.remove(key)
+        sw.setChecked(readState(key, strict, invert), false)
         switches[key] = sw
         index(finder, key, title, null, PAGE_AMAP)
         row.addView(sw, LinearLayout.LayoutParams(
@@ -2847,7 +2964,8 @@ class MainActivity : Activity() {
         // 行点击只是把同一个 performClick() 代理一遍，所以胶囊与行永远不会打架。
         sw.setOnCheckedChange(object : GlassSwitch.OnCheckedChange {
             override fun onCheckedChanged(view: GlassSwitch, next: Boolean) {
-                if (App.writeBoolean(key, next)) {
+                val toWrite = if (invert) !next else next
+                if (App.writeBoolean(key, toWrite)) {
                     if (Config.K_TOOLS_ALLOWLIST == key) syncSwitches()
                 } else {
                     view.setChecked(!next, true)
@@ -2919,14 +3037,18 @@ class MainActivity : Activity() {
     }
 
     /** 当前状态：优先读 RemotePreferences（Hook 侧同一数据源），读不到按各键默认值 */
-    private fun readState(key: String): Boolean {
-        val def = Config.defaultVisible(key)
+    private fun readState(key: String, strict: Boolean = false, invert: Boolean = false): Boolean {
+        val def = if (strict) false else Config.defaultVisible(key)
+        var stored = def
         try {
             val s = App.svc()
-            if (s != null) return Config.readVisible(s.getRemotePreferences(Config.PREF_GROUP), key)
+            if (s != null) {
+                val p = s.getRemotePreferences(Config.PREF_GROUP)
+                stored = if (strict) p.getBoolean(key, false) else Config.readVisible(p, key)
+            }
         } catch (ignored: Throwable) {
         }
-        return def
+        return if (invert) !stored else stored
     }
 
     /** 把 SDK 计数刷新成实时值 */
@@ -2965,6 +3087,32 @@ class MainActivity : Activity() {
         lp.bottomMargin = dp(10)
         card.addView(label, lp)
         return label
+    }
+
+    private fun addSlimButton(card: LinearLayout, pkg: String, mapName: String) {
+        val defaultTitle = "立即清理冗余缓存（应用瘦身）"
+        var btn: TextView? = null
+        btn = addActionButton(card, defaultTitle, Runnable {
+            val view = btn ?: return@Runnable
+            if (!view.isEnabled) return@Runnable
+            view.isEnabled = false
+            view.text = "正在清理冗余缓存…"
+            val t = Thread({
+                val res = AppSlimmer.cleanViaRoot(pkg)
+                runOnUiThread {
+                    view.isEnabled = true
+                    view.text = defaultTitle
+                    val msg = when {
+                        res.error != null -> res.error!!
+                        res.bytes <= 0L -> "未发现可清理的冗余缓存（${mapName}已很干净）"
+                        else -> "瘦身完成：为${mapName}释放 ${AppSlimmer.formatBytes(res.bytes)}（保留账号与离线地图）"
+                    }
+                    toast(msg)
+                }
+            }, "nk-slim-ui")
+            t.isDaemon = true
+            t.start()
+        })
     }
 
     private fun tintBg(): Int = if (dark) HyperDesign.alpha(skin!!.accent, 0.20f) else 0x1A0A6CF5
@@ -3185,11 +3333,11 @@ class MainActivity : Activity() {
     /** 用户点「开始抓取 / 重新抓取」的时刻，用来算 {@code event=capture_done} 里的 ms=。 */
     private var captureAskedAt = 0L
 
-    /** 「抓取云数据」一行：官方云端下发的首页卡片 / 金刚位 / 工具宫格 / 云控开关，按版本抓一份基线。 */
+    /** 「高德基线数据抓取」一行：仅高德服务端下发卡片 / 金刚位 / 工具宫格需要抓一份基线，百度/腾讯免抓。 */
     private fun cloudDataRow(): LinearLayout {
         val row = newCardRow(true)
-        val col = skin!!.rowText("云端数据", null)
-        cloudSub = skin!!.caption("读取状态…").apply {
+        val col = skin!!.rowText("高德基线数据抓取", null)
+        cloudSub = skin!!.caption("仅高德需要 · 读取状态…").apply {
             isSingleLine = true
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
@@ -3200,11 +3348,11 @@ class MainActivity : Activity() {
         return row
     }
 
-    /** 「运行日志」一行：进程内环形缓冲（最近 10 分钟）查看 / 复制 / 导出 txt。 */
+    /** 「运行日志」一行：进程内环形缓冲（最近 10 分钟）查看 / 复制 / 导出 txt（排障用）。 */
     private fun logRow(): LinearLayout {
         val row = newCardRow(true)
         val col = skin!!.rowText("运行日志", null)
-        logSub = skin!!.caption("查看与导出日志").apply {
+        logSub = skin!!.caption("导出 Hook 诊断日志 txt（排障用）").apply {
             isSingleLine = true
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
@@ -3220,24 +3368,27 @@ class MainActivity : Activity() {
         try {
             if (cloudSub != null) {
                 if (!embedded()) readCaptureReport()
+                val amapInstalled = embeddedAmap() || installedVersion("com.autonavi.minimap") != null
                 val msg: String
                 val err = cloudError
-                if (embedded() && CaptureGate.capturing(this)) {
-                    msg = "正在抓取官方云端数据…"
+                if (!embedded() && !amapInstalled) {
+                    msg = "未安装高德地图 · 仅高德需要（百度/腾讯免抓）"
+                } else if (embedded() && CaptureGate.capturing(this)) {
+                    msg = "正在抓取高德官方基线（请浏览首页/搜索/我的）…"
                 } else if (!cloudStateKnown) {
-                    msg = "读取状态…"
+                    msg = "仅高德需要 · 读取状态…"
                 } else if (embedded() && cloudDone) {
-                    msg = "已抓取" + (if (cloudFileCount > 0) " " + cloudFileCount + " 个配置文件" else "本版本基线") + " · 点此重新抓取"
+                    msg = "高德基线已就绪" + (if (cloudFileCount > 0) "（" + cloudFileCount + " 项）" else "") + " · 点此说明或重抓"
                 } else if (!embedded() && cloudPending) {
-                    msg = "已请求抓取 · 打开高德后自动开始"
+                    msg = "已请求抓取 · 请打开高德（若已在后台请划掉重开）"
                 } else if (cloudDone) {
-                    msg = "已抓取" + (if (cloudFileCount > 0) " " + cloudFileCount + " 个配置文件" else "本版本基线") +
+                    msg = "高德基线已抓全" + (if (cloudFileCount > 0) "（" + cloudFileCount + " 个配置" else "（本版本") +
                             (if (cloudAt > 0L) " · " + timeText(cloudAt) else "") +
-                            " · 点此重新抓取"
+                            "）· 点此说明或重抓"
                 } else if (err != null && err.length > 0) {
-                    msg = "上次没抓全（" + reasonText(err) + "）· 点此重试"
+                    msg = "上次未抓全（" + reasonText(err) + "）· 点此查看说明并重试"
                 } else {
-                    msg = "未抓取 · 点此抓取官方云端数据"
+                    msg = "仅高德需要（百度/腾讯免抓）· 未抓取，点此查看说明"
                 }
                 if (!msg.contentEquals(cloudSub!!.text)) cloudSub!!.text = msg
             }
@@ -3248,9 +3399,9 @@ class MainActivity : Activity() {
                 } catch (ignored: Throwable) {
                 }
                 val msg = if (n > 0)
-                    "最近 " + n + " 条事件 · 点此查看"
+                    "最近 " + n + " 条诊断事件 · 点此查看或导出 txt"
                 else
-                    "点此查看 / 导出运行日志"
+                    "导出 Hook 诊断日志 txt（排障用，非基线抓取）"
                 if (!msg.contentEquals(logSub!!.text)) logSub!!.text = msg
             }
         } catch (ignored: Throwable) {
@@ -3492,8 +3643,8 @@ class MainActivity : Activity() {
         if (sRootLaunch == 0) return false
         try {
             val p = Runtime.getRuntime().exec(arrayOf("su", "-c",
-                    "am start -n com.autonavi.minimap/com.autonavi.map.activity.SplashActivity"))
-            val done = p.waitFor(6, java.util.concurrent.TimeUnit.SECONDS)
+                    "am force-stop com.autonavi.minimap && sleep 0.4 && am start -n com.autonavi.minimap/com.autonavi.map.activity.SplashActivity"))
+            val done = p.waitFor(8, java.util.concurrent.TimeUnit.SECONDS)
             val rc = if (done) p.exitValue() else -1
             if (!done) try {
                 p.destroy()
@@ -3562,25 +3713,43 @@ class MainActivity : Activity() {
     private fun startCloudCapture() {
         try {
             val isEmbedded = embedded()
-            val done = cloudDone
-            val message: String
-            if (done) {
-                message = "已经抓过本版本的官方云端数据" +
-                        (if (cloudFileCount > 0) "（" + cloudFileCount + " 个配置文件）" else "") +
-                        "。\n\n" +
-                        (if (isEmbedded)
-                        "重新抓取会先关闭模块并重启高德：正常用一遍（首页 / 搜索 / 我的），抓完再重启一次恢复你的设置。"
-                        else "点「重新抓取」会自动打开高德：先以纯官方模式重跑一遍抓数据，抓完自动再重启一次恢复模块功能。")
-            } else {
-                message = "高德的首页卡片、金刚位、工具宫格、云控开关都是服务端下发的。" +
-                        "首次必须先让高德跑一遍纯官方，把这份云端数据抓下来，之后才按你的设置改；" +
-                        "否则会出现图标不显示、宫格缺格。\n\n" +
-                        (if (isEmbedded)
-                        "点「开始抓取」后高德会重启一次，期间模块功能全部关闭（悬浮窗保留）。"
-                        else "点「开始抓取」会自动打开高德并以纯官方模式跑一遍（期间模块功能关闭），抓完自动重启恢复；若高德没有自动回来，手动打开一次即可。\n\n" +
-                        "抓取时请不要退出高德，停留 20 秒左右。")
+            val amapVer = installedVersion("com.autonavi.minimap")
+            if (!isEmbedded && amapVer == null) {
+                glassDialog("仅支持抓取高德地图",
+                        "当前未在本机检测到 高德地图（com.autonavi.minimap）。\n\n" +
+                                "• 本功能抓取的 APK：高德地图（官方原版 APK 或高德免 Root 内置版 APK）；\n" +
+                                "• 本功能抓取的内容：高德服务端下发的首页工具宫格图标、金刚位、家/公司通勤栏与卡片配置基线，防止净化后工具图标空白或宫格缺格；\n" +
+                                "• 百度地图、腾讯地图无需执行此抓取。",
+                        "知道了", null, null, null, null, null)
+                return
             }
-            glassDialog(if (done) "重新抓取云数据？" else "抓取云数据", message,
+            val done = cloudDone
+            val targetApk = if (isEmbedded) {
+                "高德地图免 Root 内置版 APK（com.autonavi.minimap" +
+                        (if (amapVer != null) " v$amapVer" else "") + "）"
+            } else {
+                "手机上已安装的高德地图官方原版 APK（com.autonavi.minimap" +
+                        (if (amapVer != null) " v$amapVer" else "") + "）"
+            }
+            val headNote = if (done) {
+                "已抓取当前版本基线" +
+                        (if (cloudFileCount > 0) "（" + cloudFileCount + " 个配置文件" else "（") +
+                        (if (cloudAt > 0L) " · " + timeText(cloudAt) else "") + "）。如需因更新版本或宫格缺图标而重抓：\n\n"
+            } else {
+                ""
+            }
+            val stepNote = if (isEmbedded) {
+                "点「开始抓取」后会暂关净化并自动重启高德，请依次点开 ① 首页 → ② 搜索框 → ③「我的」页并停留约 15~20 秒，抓完自动提示重启恢复净化。"
+            } else {
+                "点「开始抓取」后将自动打开高德并以纯官方状态运行一次（如有 Root 权限会自动强停冷启动；否则请划掉高德后台重开一次）。" +
+                        "请依次点开 ① 首页 → ② 搜索框 → ③「我的」页并停留约 15~20 秒，抓完后高德会自动重启恢复净化。"
+            }
+            val message = headNote +
+                    "【抓取的 APK】" + targetApk + "；百度地图、腾讯地图无需抓取。\n" +
+                    "【抓取的功能】只读备份高德服务端下发的首页工具宫格图标、金刚位、家/公司通勤栏、底栏及卡片原始配置（不上传任何账号或位置隐私），" +
+                    "避免精简后工具无图标、宫格缺格或家/公司栏消失。\n" +
+                    "【操作步骤】" + stepNote
+            glassDialog(if (done) "重新抓取高德基线数据？" else "高德基线数据抓取说明", message,
                     if (done) "重新抓取" else "开始抓取",
                     Runnable { doStartCloudCapture(isEmbedded) },
                     null, null, "取消", null)
@@ -4428,19 +4597,51 @@ class MainActivity : Activity() {
         root.addView(backupStatus, skin!!.matchWrap())
 
         val files = newSurfaceCard()
-        files.addView(plainLinkRow("导出配置", "保存为 JSON 文件", false, Runnable {
-            ConfigBackup.bind(configStore(), configSchema(), packageName)
-            ConfigBackup.startExport(this, ConfigBackup.REQ_EXPORT)
-            ConfigBackup.takeError()?.let { setBackupStatus(it, true) }
+        files.addView(plainLinkRow("导出到 Download 目录（推荐）", "免选路径，直接保存至 Download/Mapadkiller/", false, Runnable {
+            exportBackupToDownloads()
         }, Icon.CHEVRON))
-        files.addView(plainLinkRow("导入配置", "选择文件，预览后应用", false, Runnable {
-            ConfigBackup.bind(configStore(), configSchema(), packageName)
-            ConfigBackup.startImport(this, ConfigBackup.REQ_IMPORT)
-            ConfigBackup.takeError()?.let { setBackupStatus(it, true) }
+        files.addView(plainLinkRow("从 Download 备份恢复", "从最近导出的 JSON 列表中挑选应用", false, Runnable {
+            importBackupFromDownloads()
+        }, Icon.CHEVRON))
+        files.addView(plainLinkRow("导出到指定位置", "打开系统文件选择器保存 JSON", false, Runnable {
+            try {
+                ConfigBackup.bind(configStore(), configSchema(), packageName)
+                ConfigBackup.startExport(this, ConfigBackup.REQ_EXPORT)
+                ConfigBackup.takeError()?.let {
+                    toast("系统文件选择器不可用，已自动保存到 Download")
+                    exportBackupToDownloads()
+                }
+            } catch (t: Throwable) {
+                val msg = "导出失败：" + (t.message ?: t.javaClass.simpleName)
+                setBackupStatus(msg, true)
+                toast(msg)
+            }
+        }, Icon.CHEVRON))
+        files.addView(plainLinkRow("从任意文件导入", "通过系统文件选择器选择 JSON 并预览", false, Runnable {
+            try {
+                ConfigBackup.bind(configStore(), configSchema(), packageName)
+                ConfigBackup.startImport(this, ConfigBackup.REQ_IMPORT)
+                ConfigBackup.takeError()?.let {
+                    setBackupStatus(it, true)
+                    toast("系统文件选择器不可用，改用文本导入")
+                    importConfig()
+                }
+            } catch (t: Throwable) {
+                val msg = "导入失败：" + (t.message ?: t.javaClass.simpleName)
+                setBackupStatus(msg, true)
+                toast(msg)
+            }
         }, Icon.CHEVRON))
         root.addView(files, skin!!.matchWrap())
 
-        addSectionTitle(root, "本机快照")
+        addSectionTitle(root, "剪贴板与分享")
+        val clip = newSurfaceCard()
+        clip.addView(plainLinkRow("复制配置到剪贴板", "包含高德、百度与腾讯的全部配置（含数值设置）", false, Runnable { copyConfigToClipboard() }, Icon.CHEVRON))
+        clip.addView(plainLinkRow("从剪贴板 / 文本导入", "支持直接粘贴 JSON、微信转发或代码块文本", false, Runnable { importConfig() }, Icon.CHEVRON))
+        clip.addView(plainLinkRow("分享配置文本", null, false, Runnable { exportConfig() }, Icon.CHEVRON))
+        root.addView(clip, skin!!.matchWrap())
+
+        addSectionTitle(root, "本机快照与重置")
         val snapshot = newSurfaceCard()
         snapshot.addView(plainLinkRow("保存快照", "重装应用或清除数据后失效", false, Runnable {
             saveSnapshot()
@@ -4450,16 +4651,10 @@ class MainActivity : Activity() {
             if (readSnapshot() == null) setBackupStatus("还没有保存过快照", true)
             else glassDialog("恢复快照？", "将覆盖当前全部开关。", "恢复", Runnable { restoreSnapshot() }, null, null, "取消", null)
         }, Icon.CHEVRON))
-        root.addView(snapshot, skin!!.matchWrap())
-
-        addSectionTitle(root, "更多")
-        val advanced = newSurfaceCard()
-        advanced.addView(plainLinkRow("复制配置文本", null, false, Runnable { exportConfig() }, Icon.CHEVRON))
-        advanced.addView(plainLinkRow("从剪贴板导入", null, false, Runnable { importConfig() }, Icon.CHEVRON))
-        advanced.addView(plainLinkRow("恢复默认设置", null, true, Runnable {
+        snapshot.addView(plainLinkRow("恢复默认设置", null, true, Runnable {
             glassDialog("恢复默认？", "将恢复全部地图开关，重新进入地图后生效。", "恢复默认", Runnable { resetConfig() }, null, null, "取消", null)
         }, Icon.CHEVRON))
-        root.addView(advanced, skin!!.matchWrap())
+        root.addView(snapshot, skin!!.matchWrap())
         return sv
     }
 
@@ -4537,7 +4732,7 @@ class MainActivity : Activity() {
             addLocalSwitch(general, "隐藏桌面图标", App.K_HIDE_ICON)
         }
         root.addView(general, skin!!.matchWrap())
-        val note = skin!!.caption("免费开源，禁止倒卖。\n不上传配置与使用数据；联网仅用于检查更新和获取公告。\n反馈问题时请附上机型、地图版本与日志。")
+        val note = skin!!.caption("安装与签名说明：LSPosed 模块需配合官方原版地图使用；安装免 Root 内置版前须先彻底卸载官方原版（勿勾选保留数据），否则系统会提示签名不一致无法安装；同系列内置版升级可直接覆盖。\n\n免费开源，禁止倒卖。不上传配置与使用数据；联网仅用于检查更新和获取公告。反馈问题时请附上机型、地图版本与运行日志。")
         note.setPadding(dp(16), dp(16), dp(16), dp(8))
         root.addView(note, skin!!.matchWrap())
         return sv

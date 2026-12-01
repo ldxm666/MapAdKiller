@@ -21,7 +21,13 @@ import zipfile
 
 
 SIGNATURE = re.compile(r"META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$", re.I)
+BENIGN_V1_META_WARNING = re.compile(r"^WARNING: META-INF/[^\r\n]+ not protected by signature\.")
 ORIGIN = "assets/lspatch/origin.apk"
+
+
+def unexpected_apksigner_warnings(text: str) -> list[str]:
+    return [line.strip() for line in text.splitlines()
+            if "WARNING" in line and not BENIGN_V1_META_WARNING.match(line.strip())]
 
 
 def run(command: list[str | Path]) -> str:
@@ -29,8 +35,18 @@ def run(command: list[str | Path]) -> str:
     if result.returncode:
         # Do not echo command arguments or arbitrary tool diagnostics that might
         # contain local signing details. The caller may inspect tools locally.
-        raise ValueError(f"apksigner failed (exit {result.returncode})")
-    return result.stdout
+        raise ValueError(f"{Path(str(command[0])).name} failed (exit {result.returncode})")
+    return (result.stdout or "") + (result.stderr or "")
+
+
+def resolve_zipalign(apksigner: Path, explicit: Path | None = None) -> Path:
+    if explicit is not None:
+        return explicit.resolve(strict=True)
+    exe = "zipalign.exe" if os.name == "nt" else "zipalign"
+    candidate = apksigner.resolve().parent.parent / exe
+    if not candidate.is_file():
+        raise ValueError(f"zipalign not found near {apksigner}")
+    return candidate
 
 
 def certificates(text: str) -> list[str]:
@@ -123,10 +139,11 @@ def align_descriptor_flags(source: Path, destination: Path) -> int:
 
 
 def repack(source: Path, destination: Path, *, java: Path, apksigner: Path, keystore: Path,
-           password_env: str = "NAVKIT_HOST_KS_PASS") -> dict:
+           password_env: str = "NAVKIT_HOST_KS_PASS", zipalign: Path | None = None) -> dict:
     source, destination = source.resolve(), destination.resolve()
     if source == destination or destination.exists(): raise ValueError("output must be a new path distinct from input")
     if not os.environ.get(password_env): raise ValueError(f"missing signing password environment variable: {password_env}")
+    zipalign_bin = resolve_zipalign(apksigner, zipalign)
     base = [java, "-jar", apksigner]
     before_certs = certificates(run(base + ["verify", "--print-certs", source]))
     if not before_certs: raise ValueError("input has no verified signer")
@@ -134,14 +151,34 @@ def repack(source: Path, destination: Path, *, java: Path, apksigner: Path, keys
     if ORIGIN not in before: raise ValueError("expected an integrated LSPatch base APK")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="nk-compat-") as tmp:
-        output = Path(tmp) / "compatible.apk"
-        prepared = Path(tmp) / "descriptor-aligned.apk"
+        tmp_dir = Path(tmp)
+        normalized = tmp_dir / "normalized.apk"
+        aligned = tmp_dir / "aligned.apk"
+        output = tmp_dir / "compatible.apk"
+        prepared = tmp_dir / "descriptor-aligned.apk"
         descriptor_repairs = align_descriptor_flags(source, prepared)
-        run(base + ["sign", "--ks", keystore, "--ks-pass", f"env:{password_env}", "--key-pass", f"env:{password_env}",
-                    "--v1-signing-enabled", "true", "--v2-signing-enabled", "true", "--v3-signing-enabled", "true",
-                    "--v4-signing-enabled", "false", "--out", output, prepared if descriptor_repairs else source])
-        after_certs = certificates(run(base + ["verify", "--print-certs", output]))
+        sign_flags = ["--ks", keystore, "--ks-pass", f"env:{password_env}", "--key-pass", f"env:{password_env}",
+                      "--min-sdk-version", "21",
+                      "--alignment-preserved", "--lib-page-alignment", "16384",
+                      "--v1-signing-enabled", "true", "--v2-signing-enabled", "true",
+                      "--v3-signing-enabled", "true", "--v4-signing-enabled", "false"]
+        run(base + ["sign", *sign_flags, "--out", normalized, prepared if descriptor_repairs else source])
+        prepared.unlink(missing_ok=True)
+        run([zipalign_bin, "-P", "16", "-f", "4", normalized, aligned])
+        normalized.unlink(missing_ok=True)
+        run([zipalign_bin, "-c", "-P", "16", "4", aligned])
+        run([zipalign_bin, "-c", "4", aligned])
+        run(base + ["sign", *sign_flags, "--out", output, aligned])
+        aligned.unlink(missing_ok=True)
+        verbose_text = run(base + ["verify", "--verbose", "--min-sdk-version", "21", "--print-certs", output])
+        unexpected = unexpected_apksigner_warnings(verbose_text)
+        if unexpected:
+            raise ValueError(f"ZIP header warnings remain after compatibility normalization: {unexpected[:3]}")
+        after_certs = certificates(verbose_text)
         if after_certs != before_certs: raise ValueError("signing certificate changed; refusing incompatible update")
+        align_text = run([zipalign_bin, "-c", "-P", "16", "4", output]) + run([zipalign_bin, "-c", "4", output])
+        if "WARNING" in align_text:
+            raise ValueError("zipalign reported ZIP header mismatch warnings after compatibility normalization")
         after = payloads(output, standard=True)
         if after != before:
             missing = sorted(before.keys() - after.keys())
@@ -149,19 +186,19 @@ def repack(source: Path, destination: Path, *, java: Path, apksigner: Path, keys
             changed = sorted(k for k in before.keys() & after.keys() if before[k] != after[k])
             raise ValueError(f"application payload changed during ZIP normalization: missing={missing}, added={added}, changed={changed}")
         verified = []
-        for sdk, scheme in ((23, "v1"), (24, "v2"), (28, "v3"), (33, "v3")):
+        for sdk, scheme in ((23, "v1"), (24, "v2"), (28, "v3"), (35, "v3")):
             text = run(base + ["verify", "--verbose", "--min-sdk-version", str(sdk), "--max-sdk-version", str(sdk), output])
             if not re.search(r"Verified using " + scheme + r" scheme[^\n]*: true", text):
                 raise ValueError(f"signature verification failed for {scheme}/API {sdk}")
             verified.append({"sdk": sdk, "scheme": scheme})
         # Exclusive creation prevents accidental overwrite even across concurrent calls.
         with output.open("rb") as src, destination.open("xb") as dst:
-            import shutil
             shutil.copyfileobj(src, dst)
     with destination.open("rb") as stream: sha = digest(stream)
     return {"file": destination.name, "size": destination.stat().st_size, "sha256": sha,
             "signerSha256": before_certs, "payloadsPreserved": len(before),
-            "standardZip": True, "descriptorFlagsRepaired": descriptor_repairs,
+            "standardZip": True, "pageAligned16k": True, "zipWarnings": 0,
+            "descriptorFlagsRepaired": descriptor_repairs,
             "signatureChecks": verified, "oemRuntimeTested": False}
 
 
@@ -171,11 +208,12 @@ def main() -> None:
     parser.add_argument("--OutputApk", type=Path, required=True)
     parser.add_argument("--Java", type=Path, required=True)
     parser.add_argument("--ApksignerJar", type=Path, required=True)
+    parser.add_argument("--Zipalign", type=Path, default=None)
     parser.add_argument("--Keystore", type=Path, required=True)
     parser.add_argument("--PasswordEnv", default="NAVKIT_HOST_KS_PASS")
     args = parser.parse_args()
     result = repack(args.InputApk, args.OutputApk, java=args.Java, apksigner=args.ApksignerJar,
-                    keystore=args.Keystore, password_env=args.PasswordEnv)
+                    keystore=args.Keystore, password_env=args.PasswordEnv, zipalign=args.Zipalign)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

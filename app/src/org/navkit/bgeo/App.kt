@@ -281,7 +281,13 @@ class App : Application(), XposedServiceHelper.OnServiceListener {
         fun app(): Application? { return self }
 
         @JvmStatic
-        fun attach(a: Application?) { self = a }
+        fun attach(a: Application?) {
+            self = a
+            if (a != null) {
+                Spec.attach(a)
+                Spec.loadDiscovered()
+            }
+        }
 
         @JvmStatic
         fun onBind(s: XposedService?) {

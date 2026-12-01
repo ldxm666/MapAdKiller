@@ -76,9 +76,15 @@ object H {
     @JvmStatic
     fun method(type: Class<*>?, name: String?, vararg params: Class<*>): Method? {
         if (type == null || name == null) return null
-        val key = StringBuilder(name).append('(')
-        for (param in params) key.append(param.name).append(';')
-        val signature = key.append(')').toString()
+        val signature = when (params.size) {
+            0 -> name
+            1 -> "$name(${params[0].name})"
+            else -> {
+                val key = StringBuilder(name).append('(')
+                for (param in params) key.append(param.name).append(';')
+                key.append(')').toString()
+            }
+        }
         val members = members(type)
         val cached = members.methods[signature]
         if (cached != null) return cached.value
@@ -104,6 +110,10 @@ object H {
 
     @JvmStatic
     fun log(priority: Int, tag: String, msg: String) {
+        try {
+            org.navkit.geoassist.CaptureLog.note(priority, tag, msg)
+        } catch (_: Throwable) {
+        }
         val m = module
         if (m != null) {
             m.log(priority, tag, msg)
@@ -114,6 +124,10 @@ object H {
 
     @JvmStatic
     fun log(priority: Int, tag: String, msg: String, t: Throwable) {
+        try {
+            org.navkit.geoassist.CaptureLog.note(priority, tag, msg + " : " + t)
+        } catch (_: Throwable) {
+        }
         val m = module
         if (m != null) {
             m.log(priority, tag, msg, t)

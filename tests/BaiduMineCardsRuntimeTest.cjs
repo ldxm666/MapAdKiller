@@ -54,6 +54,11 @@ for (const file of process.argv.slice(2)) {
   configure(onlyGrid);
   check(a.store.__nkMineCards237.includes('common'), 'only-grid-on restores grid');
   check(!a.store.__nkMineCards237.includes('carLogo'), 'grid does not enable the separate car-logo card');
+  check(a.store.__nkMineSign238 === true, 'sign button enabled when sign is not in hidden list');
+  configure(['sign']);
+  check(a.store.__nkMineSign238 === false, 'sign button disabled when sign is hidden');
+  configure([]);
+  check(a.store.__nkMineSign238 === true, 'sign button restored on master off / show');
   configure(groups.flat());
   check(!a.store.__nkMineCards237.includes('common'), 'grid hides');
   configure(onlyGrid);

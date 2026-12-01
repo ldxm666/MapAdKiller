@@ -76,7 +76,11 @@ object Baseline {
     private const val STATE_FILE = "state.properties"
 
     /** 首页稳定兜底：进程启动后最多等这么久就无条件抓。 */
-    private const val FALLBACK_MS = 90_000L
+    private const val FALLBACK_MS = 45_000L
+    /** 若关键配置文件已存在且总数达标，浏览首页/搜索/我的至少等这么久再判定可抓。 */
+    private const val MIN_EXISTING_READY_MS = 15_000L
+    /** 已存在完整基线目录时的兜底完成等待时间（避免重抓死等 45~90 秒）。 */
+    private const val EXISTING_FALLBACK_MS = 22_000L
     /**
      * 兜底抓取的文件数下限：真实家用机的 shared_prefs 有上百个文件，个位数说明这次启动要么闪退、
      * 要么还没写出配置。这种半成品不能当「已抓到」——否则首启一次闪退就把官方数据永久写坏了。
@@ -266,23 +270,37 @@ object Baseline {
         val mainPage = File(prefsDir, "main_page.xml")
 
         var homeSeen = false
-        while (System.currentTimeMillis() - t0 < FALLBACK_MS) {
+        var freshMainWrite = false
+        var existingReady = false
+        while (true) {
+            val elapsed = System.currentTimeMillis() - t0
+            if (elapsed >= FALLBACK_MS) break
             try {
                 if (mainPage.isFile && mainPage.lastModified() >= t0) {
                     homeSeen = true
+                    freshMainWrite = true
                     break
+                }
+                if (elapsed >= MIN_EXISTING_READY_MS && allKeyFilesExist(prefsDir)) {
+                    val count = prefsDir.listFiles()?.size ?: 0
+                    if (count >= MIN_FILES && (elapsed >= EXISTING_FALLBACK_MS || anyPrefsModifiedSince(prefsDir, t0))) {
+                        homeSeen = true
+                        existingReady = true
+                        break
+                    }
                 }
             } catch (ignored: Throwable) { }
             sleep(1000L)
         }
         var fallback = false
         if (homeSeen) {
-            H.log(Log.INFO, TAG, "event=baseline_home_ready file=main_page.xml wait_ms="
-                    + (System.currentTimeMillis() - t0))
-            sleep(SETTLE_MS)
-            // 首启时 shared_prefs 是陆续落盘的：只等 5 秒会抓到「首页有了、工具箱/云控还没写」的半套，
-            // 重启后就是图标不显示、家/单位不生效（真机 92 个文件 vs 完整 143 个）。这里等关键文件齐
-            // 且目录连续 STABLE_MS 没有新写入为止，最多 MAX_SETTLE_MS。
+            H.log(Log.INFO, TAG, "event=baseline_home_ready file="
+                    + (if (freshMainWrite) "main_page.xml" else "existing_prefs")
+                    + " existing_ready=" + existingReady
+                    + " wait_ms=" + (System.currentTimeMillis() - t0))
+            sleep(if (existingReady && !freshMainWrite) 3_000L else SETTLE_MS)
+            // 首启时 shared_prefs 是陆续落盘的：只等几秒可能抓到半套，
+            // 这里等关键文件齐且目录连续 STABLE_MS 没有新写入为止，最多 MAX_SETTLE_MS。
             waitPrefsComplete(prefsDir)
         } else {
             fallback = true
@@ -363,6 +381,21 @@ object Baseline {
         } catch (t: Throwable) {
             H.log(Log.WARN, TAG, "event=baseline_restart_hint_failed err=" + t)
         }
+    }
+
+    private fun allKeyFilesExist(prefsDir: File): Boolean {
+        for (name in KEY_FILES) {
+            if (!File(prefsDir, name).isFile) return false
+        }
+        return true
+    }
+
+    private fun anyPrefsModifiedSince(prefsDir: File, t0: Long): Boolean {
+        val all = prefsDir.listFiles() ?: return false
+        for (f in all) {
+            if (f != null && f.isFile && f.lastModified() >= t0) return true
+        }
+        return false
     }
 
     /** 等关键 prefs 齐 + 目录稳定；超时就让上层按「不完整」处理。 */

@@ -70,7 +70,6 @@ object TmapLookAndLook {
      */
     @JvmStatic
     fun refresh() {
-        Cfg.invalidate()
         Diag.note("look_switch", if (Cfg.visible(Spec.K_LOOK_AND_LOOK)) "on" else "off")
     }
 

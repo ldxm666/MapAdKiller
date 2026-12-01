@@ -26,17 +26,12 @@ interface PanelTypes {
         @JvmField val key: String?,
         @JvmField val title: String,
         @JvmField val note: String? = null,
+        @JvmField val strict: Boolean = false,
         /**
-         * True when "on" means "the stored value is literally true".
-         *
-         * <p>Almost every key in this sheet is read through {@code Config.visible()}, which
-         * resolves a missing key through {@code defaultVisible} -- that is exactly what makes
-         * the 「关闭…」 rows default to ON (true = 该行为已被拦截). {@code labels_on} is the one
-         * exception: its consumer ({@code AmapPoiLayer.install}) reads {@code Config.selected()}
-         * (strict {@code Boolean.TRUE}), so it defaults to OFF and a {@code visible()}-based
-         * hydrate would paint the switch ON while the filter is actually off.
+         * True when UI ON means stored `false` and UI OFF means stored `true`
+         * (e.g., `*_off` suppression keys unified to "打开 = 显示/保留，关闭 = 去除/屏蔽").
          */
-        @JvmField val strict: Boolean = false
+        @JvmField val invert: Boolean = false
     )
 
     /**
@@ -106,6 +101,16 @@ interface PanelTypes {
         /** Sections plus an optional one-tap action: the 省电 / 后台 page. */
         constructor(label: String, sections: Array<Array<Any?>>, note: String?, action: Action?) :
             this(label, null, sections, null, note, action, null, false)
+
+        /** Sections plus metrics, optional action, and optional about footer (特殊功能页). */
+        constructor(
+            label: String,
+            sections: Array<Array<Any?>>,
+            metrics: Array<Metric>?,
+            note: String?,
+            action: Action?,
+            about: Boolean
+        ) : this(label, null, sections, metrics, note, action, null, about)
 
         /**
          * 开关行 + 滑块行共存：**巡航**页。
