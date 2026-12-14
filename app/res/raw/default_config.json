@@ -1,13 +1,15 @@
 {
   "_app": "org.navkit.geoassist",
   "_ver": 2,
-  "_rev": 4,
+  "_rev": 5,
   "groups": {
     "nk_amap_prefs": {
       "alimama_splash_off": true,
       "push_off": true,
       "push_kill_off": false,
       "push_hard_off": false,
+      "subproc_lotuspool_off": false,
+      "subproc_job_off": false,
       "cruise_force_off": false,
       "ui_tools_order": "[]",
       "tab_探索": false,

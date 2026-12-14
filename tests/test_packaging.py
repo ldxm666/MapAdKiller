@@ -56,13 +56,26 @@ class PackagingTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         env_file = root / ".keys" / "local.env"
         ks = root / ".keys" / "host-embed.jks"
-        sdk = Path(os.environ.get("ANDROID_SDK_ROOT")
-                   or os.environ.get("ANDROID_HOME")
-                   or Path(os.environ.get("LOCALAPPDATA", "")) / "Android" / "Sdk")
+        sdk = next(
+            (p for p in (
+                Path(os.environ["ANDROID_SDK_ROOT"]) if os.environ.get("ANDROID_SDK_ROOT") else None,
+                Path(os.environ["ANDROID_HOME"]) if os.environ.get("ANDROID_HOME") else None,
+                Path(os.environ.get("LOCALAPPDATA", "")) / "Android" / "Sdk",
+                Path(r"C:\AndroidSDK"),
+            ) if p is not None and (p / "build-tools" / "35.0.0").is_dir()),
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Android" / "Sdk",
+        )
         bt = sdk / "build-tools" / "35.0.0"
+        platform_jar = next(
+            (p for p in (
+                sdk / "platforms" / "android-35" / "android.jar",
+                sdk / "platforms" / "android-34" / "android.jar",
+            ) if p.is_file()),
+            None,
+        )
         apksigner_jar = bt / "lib" / "apksigner.jar"
         zipalign_bin = bt / ("zipalign.exe" if os.name == "nt" else "zipalign")
-        if not (ks.is_file() and env_file.is_file() and apksigner_jar.is_file() and zipalign_bin.is_file()):
+        if not (ks.is_file() and env_file.is_file() and apksigner_jar.is_file() and zipalign_bin.is_file() and platform_jar):
             self.skipTest("local signing environment or build-tools 35.0.0 missing")
         password = None
         for line in env_file.read_text(encoding="utf-8").splitlines():
@@ -74,12 +87,15 @@ class PackagingTest(unittest.TestCase):
         old_pass = os.environ.get("NAVKIT_HOST_KS_PASS")
         os.environ["NAVKIT_HOST_KS_PASS"] = password
         try:
-            java_bin = Path(shutil.which("java") or "java")
+            java_bin = next(
+                (p for p in (Path(r"D:\JDK\bin\java.exe"), Path(shutil.which("java") or "java")) if p.is_file()),
+                Path(shutil.which("java") or "java"),
+            )
             manifest = (
                 '<?xml version="1.0" encoding="utf-8"?>'
                 '<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
                 'package="com.example.compattest" android:versionCode="1" android:versionName="1.0">'
-                '<uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35"/>'
+                '<uses-sdk android:minSdkVersion="28" android:targetSdkVersion="34"/>'
                 '<application/></manifest>'
             )
             with tempfile.TemporaryDirectory() as tmp:
@@ -90,6 +106,7 @@ class PackagingTest(unittest.TestCase):
                 raw_apk = tdir / "raw.apk"
                 signed_src = tdir / "src.apk"
                 out_apk = tdir / "out.apk"
+                out_full_apk = tdir / "out-full.apk"
                 mfile.write_text(manifest, encoding="utf-8")
                 (res_dir / "values").mkdir(parents=True)
                 (res_dir / "values" / "strings.xml").write_text(
@@ -98,23 +115,53 @@ class PackagingTest(unittest.TestCase):
                                 "compile", "--dir", str(res_dir), "-o", str(res_zip)], check=True)
                 subprocess.run([str(bt / ("aapt2.exe" if os.name == "nt" else "aapt2")),
                                 "link", "-o", str(raw_apk), "--manifest", str(mfile),
-                                "-I", str(sdk / "platforms" / "android-35" / "android.jar"),
+                                "-I", str(platform_jar),
                                 str(res_zip)], check=True)
+                origin_buf = io.BytesIO()
+                with zipfile.ZipFile(origin_buf, "w") as oz:
+                    oz.writestr("assets/host_dup.bin", b"A" * 8192, compress_type=zipfile.ZIP_STORED)
+                    oz.writestr("lib/arm64-v8a/libdummy.so", b"\x7fELF" + b"\x00" * 4096,
+                                compress_type=zipfile.ZIP_STORED)
                 with zipfile.ZipFile(raw_apk, "a") as zf:
-                    zf.writestr(ORIGIN, b"origin-bytes" * 64, compress_type=zipfile.ZIP_STORED)
+                    zf.writestr(ORIGIN, origin_buf.getvalue(), compress_type=zipfile.ZIP_STORED)
+                    zf.writestr("assets/host_dup.bin", b"A" * 8192, compress_type=zipfile.ZIP_STORED)
+                    zf.writestr("assets/lspatch/config.json", b'{"useManager":false}', compress_type=zipfile.ZIP_DEFLATED)
+                    zf.writestr("assets/lspatch/so/arm64-v8a/liblspatch.so", b"\x7fELF" + b"\x00" * 4096,
+                                compress_type=zipfile.ZIP_DEFLATED)
                     zf.writestr("lib/arm64-v8a/libdummy.so", b"\x7fELF" + b"\x00" * 4096,
                                 compress_type=zipfile.ZIP_STORED)
+                    zf.writestr("lib/arm64-v8a/libdeflated.so", b"\x7fELF" + b"\x00" * 4096,
+                                compress_type=zipfile.ZIP_DEFLATED)
                 subprocess.run([str(java_bin), "-jar", str(apksigner_jar), "sign",
                                 "--ks", str(ks), "--ks-pass", "env:NAVKIT_HOST_KS_PASS",
                                 "--key-pass", "env:NAVKIT_HOST_KS_PASS",
                                 "--v2-signing-enabled", "true", "--v3-signing-enabled", "false",
                                 "--out", str(signed_src), str(raw_apk)], check=True)
+                # 1) Default slim_outer=True prunes duplicate outer host assets, deflates origin.apk,
+                # keeps assets/lspatch/so/*.so & originally-stored .so STORED, and preserves deflated host .so
                 report = repack(signed_src, out_apk, java=java_bin, apksigner=apksigner_jar,
                                 keystore=ks, password_env="NAVKIT_HOST_KS_PASS", zipalign=zipalign_bin)
                 self.assertTrue(report["standardZip"])
                 self.assertTrue(report["pageAligned16k"])
                 self.assertEqual(report["zipWarnings"], 0)
-                self.assertEqual(payloads(out_apk, standard=True), payloads(signed_src, standard=False))
+                self.assertEqual(report["prunedOuterAssets"], 1)
+                self.assertTrue(report["originCompressed"])
+                with zipfile.ZipFile(out_apk) as oz:
+                    self.assertEqual(oz.getinfo("assets/lspatch/so/arm64-v8a/liblspatch.so").compress_type, zipfile.ZIP_STORED)
+                    self.assertEqual(oz.getinfo("lib/arm64-v8a/libdummy.so").compress_type, zipfile.ZIP_STORED)
+                    self.assertEqual(oz.getinfo("lib/arm64-v8a/libdeflated.so").compress_type, zipfile.ZIP_DEFLATED)
+                src_payloads = payloads(signed_src, standard=False)
+                out_payloads = payloads(out_apk, standard=True)
+                self.assertNotIn("assets/host_dup.bin", out_payloads)
+                self.assertEqual(out_payloads[ORIGIN], src_payloads[ORIGIN])
+                self.assertEqual(out_payloads["assets/lspatch/config.json"], src_payloads["assets/lspatch/config.json"])
+                self.assertEqual(out_payloads["lib/arm64-v8a/libdummy.so"], src_payloads["lib/arm64-v8a/libdummy.so"])
+                # 2) Opt-out slim_outer=False retains every outer entry verbatim
+                report_full = repack(signed_src, out_full_apk, java=java_bin, apksigner=apksigner_jar,
+                                     keystore=ks, password_env="NAVKIT_HOST_KS_PASS", zipalign=zipalign_bin,
+                                     slim_outer=False)
+                self.assertEqual(report_full["prunedOuterAssets"], 0)
+                self.assertEqual(payloads(out_full_apk, standard=True), src_payloads)
                 verify_proc = subprocess.run(
                     [str(java_bin), "-jar", str(apksigner_jar), "verify",
                      "--verbose", "--min-sdk-version", "21", "--print-certs", str(out_apk)],

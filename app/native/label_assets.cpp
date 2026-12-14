@@ -52,37 +52,60 @@ static bool decode(AAsset *asset,style::Bytes &out,bool &compressed){
 static std::mutex catalogueMutex;
 static AAssetManager *catalogueManager=nullptr;
 static std::shared_ptr<const style::PoiCategories> poiCategories;
+static uint32_t companionMinState=0;
+static uint32_t companionMinDraw=0;
 static bool readOriginal(AAssetManager *manager,const char *name,style::Bytes &out){
     auto *asset=orig_open(manager,name,AASSET_MODE_BUFFER);if(!asset)return false;
     bool compressed=false;bool ok=decode(asset,out,compressed);orig_close(asset);return ok;
 }
-static std::shared_ptr<const style::PoiCategories> catalogue(AAssetManager *manager){
+static bool safeStyleName(const std::string &line){
+    return !line.empty() && line.size()<=128
+        && line.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.")==std::string::npos
+        && line.find("..")==std::string::npos
+        && line.size()>=5 && line.substr(line.size()-5)==".data";
+}
+static std::shared_ptr<const style::PoiCategories> catalogue(AAssetManager *manager,uint32_t &minStateOut,uint32_t &minDrawOut){
     std::lock_guard<std::mutex> guard(catalogueMutex);
-    if(catalogueManager==manager)return poiCategories;
-    catalogueManager=manager;poiCategories.reset();
+    if(catalogueManager==manager){minStateOut=companionMinState;minDrawOut=companionMinDraw;return poiCategories;}
+    catalogueManager=manager;poiCategories.reset();companionMinState=0;companionMinDraw=0;
     style::Bytes list;
-    if(!readOriginal(manager,"map_assets/styleiconslist.data",list) || list.size()>65536)return {};
+    if(!readOriginal(manager,"map_assets/styleiconslist.data",list) || list.size()>65536){minStateOut=0;minDrawOut=0;return {};}
     std::string text(list.begin(),list.end()),name;size_t pos=0;
+    uint32_t slState=1,slDraw=1;
     while(pos<text.size()){
         auto end=text.find('\n',pos);if(end==std::string::npos)end=text.size();
         auto line=text.substr(pos,end-pos);if(!line.empty() && line.back()=='\r')line.pop_back();pos=end+1;
-        if(line.compare(0,11,"style_rule_")!=0)continue;
-        if(!name.empty() || line.size()>128 || line.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.")!=std::string::npos || line.find("..")!=std::string::npos || line.size()<5 || line.substr(line.size()-5)!=".data")return {};
-        name=line;
+        if(line.compare(0,11,"style_rule_")==0){
+            if(!name.empty() || !safeStyleName(line)){name.clear();break;}
+            name=line;
+        }else if(line.compare(0,6,"style_")==0 && line.find("_sl_")!=std::string::npos && safeStyleName(line)){
+            // Reserve above every companion lane-overlay (_sl_) state & draw ID.
+            style::Bytes overlay;
+            if(readOriginal(manager,("map_assets/"+line).c_str(),overlay)){
+                style::reserveIds(overlay.data(),overlay.size(),slState,slDraw);
+            }
+        }
     }
+    if(slState>1)companionMinState=slState+1024u;
+    if(slDraw>1)companionMinDraw=std::max(slDraw+1024u,300000u);
+    minStateOut=companionMinState;minDrawOut=companionMinDraw;
     if(name.empty())return {};
     style::Bytes rules;auto parsed=std::make_shared<style::PoiCategories>();
     if(!readOriginal(manager,("map_assets/"+name).c_str(),rules) || !style::poiCatalogue(rules.data(),rules.size(),*parsed))return {};
     poiCategories=parsed;
-    __android_log_print(ANDROID_LOG_INFO,"NKStyle","poi_catalogue points=%zu asset=%s",parsed->size(),name.c_str());
+    __android_log_print(ANDROID_LOG_INFO,"NKStyle","poi_catalogue points=%zu min_state=%u min_draw=%u asset=%s",
+            parsed->size(),companionMinState,companionMinDraw,name.c_str());
     return poiCategories;
 }
 static AAsset *asset_open(AAssetManager *manager,const char *name,int mode){
     AAsset *asset=orig_open(manager,name,mode);
     auto mask=uint32_t(hidden.load());
     if(!asset || !name || map!=1 || mask==0 || std::strncmp(name,"map_assets/style_",17))return asset;
-    std::string file(name);if(file.find("/style_X_Main")==std::string::npos)return asset;
-    auto categories=(mask&1)?std::shared_ptr<const style::PoiCategories>{}:catalogue(manager);
+    std::string file(name);
+    // Only filter base _s_ main scenes; never touch _sl_ (lane overlays) or _sh_ (layer headers).
+    if(file.find("/style_X_Main")==std::string::npos || file.find("_s_")==std::string::npos)return asset;
+    uint32_t minState=0,minDraw=0;
+    auto categories=catalogue(manager,minState,minDraw);
     if(!(mask&1) && !categories){
         __android_log_print(ANDROID_LOG_WARN,"NKStyle","poi_categories native_kept reason=unsupported_catalogue");
         return asset;
@@ -90,7 +113,7 @@ static AAsset *asset_open(AAssetManager *manager,const char *name,int mode){
     style::Bytes decoded;bool compressed=false;
     if(!decode(asset,decoded,compressed))return asset;
     style::Bytes filtered;int changed=0;
-    if(!style::amap(decoded.data(),decoded.size(),filtered,changed,nullptr,mask,categories.get()) || !changed)return asset;
+    if(!style::amap(decoded.data(),decoded.size(),filtered,changed,nullptr,mask,(mask&1)?nullptr:categories.get(),minState,minDraw) || !changed)return asset;
     auto result=std::make_shared<style::Bytes>();
     if(compressed){
         result->resize(ZSTD_compressBound(filtered.size()));

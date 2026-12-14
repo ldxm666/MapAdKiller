@@ -8,7 +8,8 @@ object AmapVoiceCompat {
         val info = org.navkit.core.Compatibility.packageInfo(cl, MainHook.PKG_AMAP)
         val ver = info?.versionName ?: return
         val cloud = H.cls(cl, "com.autonavi.bundle.vui.util.CloudController") ?: return
-        if (ver.startsWith("17.03.")) {
+        if (ver.startsWith("17.03.") || ver.startsWith("17.04.")
+                || ver.startsWith("17.05.") || ver.startsWith("17.06.")) {
             val g = H.method(cloud, "g")
             if (g != null && g.returnType == java.lang.Boolean.TYPE &&
                     java.lang.reflect.Modifier.isStatic(g.modifiers)) {

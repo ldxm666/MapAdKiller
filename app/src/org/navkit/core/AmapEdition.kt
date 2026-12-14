@@ -65,8 +65,16 @@ object AmapEdition {
          * 自然失败并记一行 anchor_mismatch，而不是拿另一个版的地址去试。
          */
         fun nativeVariant(): String? = when (edition) {
-            Edition.DOMESTIC -> if (versionName?.startsWith("17.03.") == true) "17.03.0" else "17.02.0"
-            Edition.PLAY -> "17.02.2"
+            Edition.DOMESTIC -> when {
+                versionName?.startsWith("17.06.") == true -> "17.06.0"
+                versionName?.startsWith("17.05.") == true -> "17.05.0"
+                versionName?.startsWith("17.03.") == true -> "17.03.0"
+                else -> "17.02.0"
+            }
+            Edition.PLAY -> when {
+                versionName?.startsWith("17.06.") == true -> "17.06.0-play"
+                else -> "17.02.2"
+            }
             else -> null
         }
     }
@@ -109,13 +117,24 @@ object AmapEdition {
             return Info(Edition.PLAY, name, code, installer, "installer=play")
         }
 
-        // 2) versionName 第 3 段：国内 17.02.0.x / Play 17.02.2.x
+        // 2) versionName + versionCode 对照：
+        //    国内版 versionCode 固定为 major*10000 + minor*100（如 17.06.0.2020 -> 170600），
+        //    Play 版走独立递增号段（17.02.2.2014 -> 170105，17.06.0.2022 -> 170301），
+        //    即使 Play 17.06.0 第 3 段为 0 且脱离 Play 商店侧载安装，其 code 仍严格小于国内基线号段。
         if (name != null) {
             val parts = name.split(".")
             if (parts.size >= 3) {
+                val major = parts[0].toLongOrNull()
+                val minor = parts[1].toLongOrNull()
                 val third = parts[2].toIntOrNull()
                 if (third != null) {
                     if (third >= 2) return Info(Edition.PLAY, name, code, installer, "versionName.seg3=$third")
+                    if (major != null && minor != null) {
+                        val domesticFloor = major * 10000L + minor * 100L
+                        if (code >= 170000L && code < domesticFloor) {
+                            return Info(Edition.PLAY, name, code, installer, "versionCode=$code<$domesticFloor")
+                        }
+                    }
                     if (third == 0) return Info(Edition.DOMESTIC, name, code, installer, "versionName.seg3=0")
                 }
             }

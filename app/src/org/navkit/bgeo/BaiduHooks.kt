@@ -84,8 +84,11 @@ class BaiduHooks private constructor() {
             installPoiListChips(cl)
             installHomeChips(cl)
             BaiduSearchAds.install(cl)
-            // 地点详情页三块推广位（长按地图 / POI 详情）：本地 H5 模板的卡片清单过滤。
+            // 地点详情页推广位（长按地图 / POI 详情）：本地 H5 模板卡片清单过滤 + 地图浮层/气泡/推荐标清理。
             BaiduPoiAds.install(cl)
+            BaiduPoiMapAds.install(cl)
+            // :SandBoxProcess 账号/钱包 IPC 自愈（修复免 root 内置版使用中误掉登录态，#74）。
+            BaiduSandboxKeepAlive.install(cl)
             BaiduPanelHeight.install(cl)
             BaiduHomeReselect.install(cl)
             // BMAd 开放封装层在这里就挂（provider 类在 install 时已能解析，实测 voided=2）；
@@ -132,7 +135,7 @@ class BaiduHooks private constructor() {
             hook(searchEntry, "onResume", object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     val result = chain.proceed()
-                    dumpSearchBinding(chain.getThisObject())   // TEMP probe
+                    if (Cfg.debug()) dumpSearchBinding(chain.getThisObject())
                     val cached = sSearchRoot.get()
                     if (cached != null) applySearchChips(chain.getThisObject(), cached)
                     if (org.navkit.core.EmbeddedSettings.enabledFor(MainHook.PKG_BMAP)) {
@@ -677,7 +680,28 @@ class BaiduHooks private constructor() {
          * 那排 chip **不在这棵树上**。之前按组件 getView 抓，抓的是一棵不含目标的树，
          * 所以开关关了也永远没反应。这里改成「这个布局被 inflate 出来时抓它的根」。
          */
-        private const val LAYOUT_HOME_SEARCH_BOX = 0x7f0e00c8
+        private const val LAYOUT_HOME_SEARCH_BOX_NAME = "aihome_poi_first_title"
+        private const val LAYOUT_HOME_SEARCH_BOX_FALLBACK = 0x7f0e00c9
+        @Volatile
+        private var sSearchBoxLayoutId: Int = 0
+
+        private fun searchBoxLayoutId(inflater: Any?): Int {
+            val cached = sSearchBoxLayoutId
+            if (cached != 0) return cached
+            try {
+                val ctx = (inflater as? android.view.LayoutInflater)?.context
+                val res = ctx?.resources
+                if (res != null) {
+                    var id = res.getIdentifier(LAYOUT_HOME_SEARCH_BOX_NAME, "layout", Anchors.PKG)
+                    if (id == 0) id = res.getIdentifier(LAYOUT_HOME_SEARCH_BOX_NAME, "layout", null)
+                    if (id != 0) {
+                        sSearchBoxLayoutId = id
+                        return id
+                    }
+                }
+            } catch (ignored: Throwable) {}
+            return LAYOUT_HOME_SEARCH_BOX_FALLBACK
+        }
 
         /**
          * 挂 {@code LayoutInflater.inflate(int, ViewGroup, boolean)}：只要 inflate 的是
@@ -813,7 +837,7 @@ class BaiduHooks private constructor() {
                     val result = chain.proceed()
                     try {
                         val arg = chain.getArg(0)
-                        if (arg is Int && arg == LAYOUT_HOME_SEARCH_BOX
+                        if (arg is Int && arg == searchBoxLayoutId(chain.getThisObject())
                                 && result is View) {
                             hideSearchLine2(result)
                         }

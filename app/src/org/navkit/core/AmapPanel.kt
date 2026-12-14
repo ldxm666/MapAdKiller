@@ -319,7 +319,7 @@ class AmapPanel private constructor() {
                 out.add(
                     PanelTypes.Item(
                         FloatingConfig.K_FLOAT_ENABLED, "悬浮窗入口（悬浮球）",
-                        "打开显示可拖动悬浮球；关闭后彻底移除悬浮层，可随时点击地图右上角「+」菜单中的「Mapadkiller」重新打开本面板。"
+                        "打开显示可拖动悬浮球；关闭后彻底移除悬浮层，可随时点击地图右上角「+」菜单中的「净化设置」重新打开本面板。"
                     )
                 )
             }
@@ -360,12 +360,10 @@ class AmapPanel private constructor() {
                     "如需极致省电可手动开启激进推送长连接拦截。" +
                     "⚠ 本页开关改动后需强停并重开高德才生效（关闭时会彻底不加载对应实现，零性能开销）。"
 
-        /** Keys written by 「一键省电」: every gate that only removes background work without breaking ACCS. */
+        /** Keys written by 「一键省电」: every gate that only removes background work without breaking ACCS, location or offline sync. */
         private val POWER_ALL_KEYS: Array<String> = arrayOf(
             Config.K_PUSH_OFF,
-            Config.K_SUBPROC_JOB_OFF,
             Config.K_SUBPROC_WIDGET_OFF,
-            Config.K_SUBPROC_LOTUSPOOL_OFF,
             Config.K_TRACK_OFF,
             Config.K_ALIMAMA_SPLASH_OFF,
             Config.K_ALIMAMA_LOG_OFF,
@@ -408,7 +406,7 @@ class AmapPanel private constructor() {
                         PanelTypes.Item(
                             Config.K_SUBPROC_JOB_OFF,
                             "周期后台任务（WorkManager / Job）",
-                            "默认去除（关）：打开会恢复高德周期后台唤醒。",
+                            "默认开启（保留离线地图续传与后台同步）；关闭可拦截周期后台任务。",
                             false, true
                         ),
                         PanelTypes.Item(
@@ -426,7 +424,7 @@ class AmapPanel private constructor() {
                         PanelTypes.Item(
                             Config.K_SUBPROC_LOTUSPOOL_OFF,
                             "云控后台调度池（LotusPool）",
-                            "默认去除（关）：打开会恢复云控定时任务。",
+                            "默认开启（保留定位云控与热修配置同步）；关闭可静默调度池。",
                             false, true
                         ),
                     )

@@ -59,8 +59,8 @@ object AmapSoPreload {
         try {
             val thread = Thread(object : Runnable {
                 override fun run() {
+                    // 17.05+ 已移除 xquic 对 amaptts 的依赖且缺 libtb_ssl.so，只预载 amaptts。
                     load(cl, "amaptts")
-                    load(cl, "xquic")
                 }
             }, "nk-so-preload")
             thread.isDaemon = true

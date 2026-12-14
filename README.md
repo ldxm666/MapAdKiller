@@ -4,7 +4,7 @@
 
 **高德、百度、腾讯地图的广告精简与界面定制。**
 
-[![Version](https://img.shields.io/badge/version-2.3.8-2ea44f?style=flat-square)](https://github.com/ldxm666/MapAdKiller/releases/tag/v2.3.8)
+[![Version](https://img.shields.io/badge/version-2.4.0-2ea44f?style=flat-square)](https://github.com/ldxm666/MapAdKiller/releases/tag/v2.4.0)
 [![libxposed](https://img.shields.io/badge/libxposed-API%20102-0969da?style=flat-square)](https://github.com/libxposed/api)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
 [![Telegram 交流群](https://img.shields.io/badge/Telegram-交流群-26A5E4?style=flat-square)](https://t.me/MapAdkiller)
@@ -14,18 +14,28 @@
 
 ## 当前版本
 
-**2.3.8 · versionCode 23080 · 2026-12-02**。模块与高德/百度/腾讯国内版三种免 root 内置包统一更新，Release 同时附带三份官方原版未修改地图安装包供对照或搭配模块使用。支持免 root 内置版和现代 Xposed 模块版，各地图单独配置，可备份与恢复。
+**2.4.0 · versionCode 24000 · 2026-12-15**。模块与高德国内版、高德谷歌 Play 版、百度、腾讯四套免 root 内置包统一更新，Release 同时附带对应官方原版未修改地图安装包供对照或搭配模块使用。支持免 root 内置版和现代 Xposed 模块版，各地图单独配置，可备份与恢复。
 
 | 地图 | 包名 | 本轮适配基线 |
 | --- | --- | --- |
-| 高德国内版 | `com.autonavi.minimap` | 17.05.0.2005 |
-| 百度地图 | `com.baidu.BaiduMap` | 22.2.20 |
+| 高德国内版 | `com.autonavi.minimap` | 17.06.0.2020 |
+| 高德 Google Play 版 | `com.autonavi.minimap` | 17.06.0.2022（本版提供分包内置版） |
+| 百度地图 | `com.baidu.BaiduMap` | 22.3.0 |
 | 腾讯地图 | `com.tencent.map` | 11.8.1（6031） |
-| 高德 Google Play 版 | `com.autonavi.minimap` | 暂沿用 2.3.6（17.02.2.2014），本版未单独构建 Play 内置包 |
 
 其它地图版本不保证锚点一致。模块最低 Android 8.0，并需要支持 API 102 的框架；内置版使用 LSPatch，需要 Android 9.0 或更高版本，且不能低于宿主自身要求。
 
-## 2.3.8 更新重点
+## 2.4.0 更新重点
+
+- **适配最新地图版本（高德国内 + 谷歌 Play 同步更新）**：全面适配高德国内版 `17.06.0.2020`、高德谷歌 Play 版 `17.06.0.2022` 和百度地图 `22.3.0`，腾讯地图 `11.8.1` 持续兼容；高德去 3D 建筑、隐藏标注与全部修复在国内版与 Play 版上统一生效。
+- **修好高德底栏阴影溢出与放大后车道线消失（#65）**：隐藏底栏入口后选中胶囊边缘严丝合缝，不再多出阴影；隐藏地图商户标注后，放大看路口依然清晰保留路面车道线。
+- **优化高德定位与离线地图下载（#68）**：默认不再拦高德的定位与离线地图后台服务，瘦身清理也不再动离线地图与定位缓存；未开启强制关巡航时不额外介入定位。
+- **修好免 root 内置版“第二天打开闪退”（#72）与 Android 17 模块闪退**：系统夜间清缓存或破坏缓存后，启动时会自动修复并正常进地图，不再需要手动清缓存；同步兼容 Android 17。
+- **重做三家免 root 内置版右上角设置入口，融入原生样式**：换掉旧版偏小突兀的英文按钮，高德收进右上角 `+` 菜单并改名为「净化设置」，百度改名为「净化」直接放在「图层」正下方免折叠，腾讯对齐原生工具栏图标、分隔线和日夜自动变色；关掉悬浮球后随时可从右上角重开面板。
+- **清理百度搜索/地图/详情页推广并修好白屏（#73）、改善掉登录（#74）**：去掉搜索框“附近酒店 / 问一问 AI”、地点大号酒店气泡与附近紫标酒店推荐、详情页 AI 卡片与酒景套餐，修好首次进详情页偶发白屏，并减少免 root 版用着用着掉登录的情况。
+- **免 root 内置版大幅瘦身**：优化安装包打包方式，高德国内版减小约 91 MB、百度减小约 56 MB、腾讯减小约 31 MB。
+
+## 2.3.8 更新重点（历史版本）
 
 - **适配高德 `17.05.0.2005`**：更新高德国内版协议、首页/我的页及 C++ 原生去建筑物（`libnavkit_geom.so`）基线；百度 `22.2.20` 与腾讯 `11.8.1` 同步更新并保持兼容。
 - **三家右上角原生常驻 `Mapadkiller` 入口**：免 root 内置版将设置入口直接融入原生右上角交互（高德右上角 `+` 扩展菜单、百度右上角工具胶囊栏、腾讯右上角 `ToolBar` 工具栏），并统一命名为 `Mapadkiller`；关闭「悬浮窗入口（悬浮球）」后彻底移除悬浮层，可随时通过右上角原生入口重开设置面板。
@@ -85,18 +95,20 @@
 
 ## 下载
 
-完整安装包、官方原版对照包与源码统一从 [主仓库 v2.3.8](https://github.com/ldxm666/MapAdKiller/releases/tag/v2.3.8) 下载，模块仓库另提供 [模块版 23080-2.3.8](https://github.com/Xposed-Modules-Repo/io.github.ldxm666.mapadkiller/releases/tag/23080-2.3.8)。
+完整安装包、官方原版对照包与源码统一从 [主仓库 v2.4.0](https://github.com/ldxm666/MapAdKiller/releases/tag/v2.4.0) 下载，模块仓库另提供 [模块版 24000-2.4.0](https://github.com/Xposed-Modules-Repo/io.github.ldxm666.mapadkiller/releases/tag/24000-2.4.0)。
 
 | 文件 | 安装方式 |
 | --- | --- |
-| `Mapadkiller-lsp-v2.3.8.apk` | 模块版：配合 LSPosed / 支持现代 API 102 的框架，三家地图共用 |
-| `Amap-2.3.8-nonroot-embedded.apk` | 免 root 内置版：高德国内版单 APK（基于 17.05.0.2005） |
-| `Baidu-2.3.8-nonroot-embedded.apk` | 免 root 内置版：百度地图单 APK（基于 22.2.20） |
-| `Tencent-2.3.8-nonroot-embedded.apk` | 免 root 内置版：腾讯地图单 APK（基于 11.8.1） |
-| `amap-17.05.0.2005-official.apk` | 原版官方未修改安装包：高德地图 17.05.0.2005（供模块版搭配或核对） |
-| `baidu-22.2.20-official.apk` | 原版官方未修改安装包：百度地图 22.2.20（供模块版搭配或核对） |
+| `Mapadkiller-lsp-v2.4.0.apk` | 模块版：配合 LSPosed / 支持现代 API 102 的框架，三家地图共用 |
+| `Amap-2.4.0-nonroot-embedded.apk` | 免 root 内置版：高德国内版单 APK（基于 17.06.0.2020） |
+| `Amap-Play-2.4.0-nonroot-embedded.apks` | 免 root 内置版：高德 Google Play 分包合集（基于 17.06.0.2022，可用 MT 管理器/SAI 直接装，或解压后 `adb install-multiple`） |
+| `Baidu-2.4.0-nonroot-embedded.apk` | 免 root 内置版：百度地图单 APK（基于 22.3.0） |
+| `Tencent-2.4.0-nonroot-embedded.apk` | 免 root 内置版：腾讯地图单 APK（基于 11.8.1） |
+| `amap-17.06.0.2020-official.apk` | 原版官方未修改安装包：高德国内版 17.06.0.2020（供模块版搭配或核对） |
+| `amap-play-17.06.0.2022-official.apks` | 原版官方未修改分包合集：高德 Play 版 17.06.0.2022（供模块版搭配或核对） |
+| `baidu-22.3.0-official.apk` | 原版官方未修改安装包：百度地图 22.3.0（供模块版搭配或核对） |
 | `tencent-11.8.1-official.apk` | 原版官方未修改安装包：腾讯地图 11.8.1（供模块版搭配或核对） |
-| `MapAdKiller-2.3.8-source.zip` | 源码及编译依赖，不含签名私钥和地图原始 APK |
+| `MapAdKiller-2.4.0-source.zip` | 源码及编译依赖，不含签名私钥和地图原始 APK |
 | `SHA256SUMS.txt` | 下载文件 SHA-256 校验值 |
 
 **模块版与内置版选择一种。** 模块 APK 约 5.4 MiB；内置版包含完整宿主，体积明显更大。模块依赖框架注入，不重新签名官方地图；内置版是重新签名的地图安装包，不需要框架。不要对内置地图重复启用外部模块。
@@ -105,7 +117,7 @@
 
 ### 模块版
 
-1. 安装 `Mapadkiller-lsp-v2.3.8.apk`。
+1. 安装 `Mapadkiller-lsp-v2.4.0.apk`。
 2. 在框架中启用模块，勾选需要处理的地图作用域。
 3. 强制停止并重新打开对应地图。可以打开模块 App 配置，也可以从地图里的悬浮球进入面板。
 
@@ -115,9 +127,9 @@
 
 1. 先备份模块配置、登录相关资料与离线数据，再选择对应地图内置包。
 2. 官方地图与内置版签名不同，不能直接覆盖；2.3.7 亦更换了全新独立签名以去特征，从 2.3.6 及更早内置版升级前请先备份配置并卸载旧内置版，避免签名不一致导致安装失败（卸载会清除应用数据）。同签名后续内置版通常可覆盖更新。
-3. 安装后打开地图，通过悬浮球或右上角原生「Mapadkiller」入口进入设置（高德在右上角 `+` 菜单中，百度在右上角工具胶囊栏中，腾讯在右上角 `ToolBar` 工具栏中）。
+3. 安装后打开地图，通过悬浮球或右上角原生入口进入设置（高德在右上角 `+` 菜单中的「净化设置」，百度在右上角「图层」正下方的「净化」，腾讯在右上角工具栏底部的净化图标）。
 
-高德国内版和 Play 版包名相同，只能装一个。Play ZIP 解压后四个 APK 一起安装，不能只装 base.apk；可用拆分包安装器，或在解压目录执行：
+高德国内版和 Play 版包名相同，只能装一个。Play 分包合集（`.apks`）可直接用 MT 管理器 / SAI 安装，也可当普通 ZIP 解压出四个 APK 后一起安装（不能只装 `base.apk`）：
 
 ```sh
 adb install-multiple -r base.apk split_config.arm64_v8a.apk split_config.xxxhdpi.apk split_config.zh.apk
@@ -135,7 +147,7 @@ adb install-multiple -r base.apk split_config.arm64_v8a.apk split_config.xxxhdpi
 
 地图内面板提供首页、工具、内容、地图、我的、底栏、省电、其他、外观等分类，具体以目标地图为准。高德有横屏导航栏缩放与巡航速度/持续时间设置；百度有通勤与原生工具布局；腾讯标注分基础与丰富/3D 图层。
 
-悬浮球与面板可以调整大小、宽度和透明度。“关闭悬浮窗”会彻底移除悬浮层并保存关闭状态，关闭面板的 × 仅收起面板；需要再次进入时可点击右上角原生「Mapadkiller」入口。
+悬浮球与面板可以调整大小、宽度和透明度。“关闭悬浮窗”会彻底移除悬浮层并保存关闭状态，关闭面板的 × 仅收起面板；需要再次进入时可点击右上角原生入口（高德 `+` → 净化设置 / 百度「净化」/ 腾讯工具栏底部图标）。
 
 **按每项说明判断生效方式**：导航缩放、腾讯主页标注等支持运行中应用；省电/后台等在安装 hook 时决定的选项、实验 native 补丁，需强停重开。地图更新可能改变配置和锚点，遇到异常先关闭相关选项并提供版本和复现步骤。
 

@@ -32,6 +32,13 @@ class MainHook : XposedModule() {
         loadedProcess = param.processName
         Log.i(TAG, "event=module_loaded process=" + loadedProcess +
             " api=" + getApiVersion() + " framework=" + getFrameworkName())
+        // 免 root 内置版（LSPatch）：在 LoadedApk 打开 cache/lspatch/origin/<crc>.apk 之前
+        // 校验其完整性；若被系统清缓存或子进程并发截断，则加进程锁原子重建（修复 #72 次日闪退）。
+        try {
+            LspatchOriginGuard.ensureValid(loadedProcess, getFrameworkName())
+        } catch (t: Throwable) {
+            Log.w(TAG, "lspatch origin guard failed", t)
+        }
         try {
             org.navkit.geoassist.MainHook.onModuleLoaded(this, param)
         } catch (t: Throwable) {
@@ -51,27 +58,11 @@ class MainHook : XposedModule() {
         } catch (t: Throwable) {
             Log.w(TAG, "tencent module_loaded failed", t)
         }
-        // 百度标签资源属于完整版；精简变体没有这个类，所以用反射调用，
-        // 避免为了一个可选特性在 hook 入口里引出一个编译期硬依赖。
-        //
-        // 注意：NativeLabelAssets 并不是百度专用的 —— 它按进程名分流，
-        // "com.autonavi.minimap" 走 map=1，是**高德地图标注开关唯一的实现**：
-        // 它驱动 libnavkit_style.so 在原生层改写 map_assets/style_*X_Main
-        // 样式 protobuf，只去掉兴趣点、保留道路/水域/地名。
-        // 瘦身构建曾经把它当成「百度专用」删掉，导致高德地图标注开关彻底失效。
-        try {
-            Class.forName("org.navkit.core.NativeLabelAssets")
-                .getMethod("start", String::class.java).invoke(null, loadedProcess)
-        } catch (missing: ClassNotFoundException) {
-            // 只有"类根本不存在"才是真正的变体不支持 —— 瘦身/免 root 构建会把
-            // NativeLabelAssets 换成桩，这里静默跳过是对的。
-            Log.i(TAG, "native label assets unavailable in this variant")
-        } catch (t: Throwable) {
-            // 类在、但启动失败：so 没加载起来 / 方法签名变了 / configure 内部抛。
-            // 以前这种也打上面那句 INFO，等于把"高德地图标注整条链路已经死了"伪装成
-            // "这个变体没有这个功能"，排障方向直接被带偏、日志里还查不到堆栈。
-            Log.w(TAG, "native label start failed", t)
-        }
+        // ★ 2.4.0（Android 17 + LSPosed 启动闪退修复）：
+        // 不再在 onModuleLoaded（进程 <pre-initialized> 阶段）提前 dlopen libnavkit_style.so。
+        // Android 17 上此阶段宿主 ApplicationInfo / linker namespace 尚未就绪，提前
+        // System.loadLibrary 会触发启动崩溃。统一延后到 onPackageReady 里的 retryNativeLabels
+        // 启动（高德 map_assets/style_X_Main* 远在 onPackageReady 之后才打开，功能完全无损）。
     }
 
     /**
@@ -144,7 +135,8 @@ class MainHook : XposedModule() {
         //   腾讯地图 5 个进程 ⇒ 每次冷启动 5 行
         //   `baidu_mine_entry_skipped reason=not_baidu host=com.tencent.map`。
         //   排障时这些噪音还会盖住真正有用的行；一个字符串比较就能全省掉。
-        if (org.navkit.geoassist.MainHook.PKG_BMAP == pkg) {
+        // 仅在百度主进程挂载 UI 入口（避免 :SandBoxProcess / :bdservice_v1 子进程挂载无效 UI 钩子）。
+        if (org.navkit.geoassist.MainHook.PKG_BMAP == pkg && loadedProcess?.contains(":") != true) {
             try {
                 BaiduMineEntry.install(this, pkg, param.classLoader)
             } catch (t: Throwable) {

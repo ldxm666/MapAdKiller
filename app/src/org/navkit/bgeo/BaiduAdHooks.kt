@@ -52,16 +52,15 @@ class BaiduAdHooks private constructor() {
             BaiduHooks.hook(operation, "showEventEntry", SUPPRESS, java.lang.Boolean.TYPE)
             // 无参重载：id 显式区分（baidu_evententry_0），不与被上面那条占用的自动 id 混在一起。
             BaiduHooks.hook(operation, "showEventEntry", "baidu_evententry_0", SUPPRESS)
-            // 22.0.50 混淆名迁移：该重载的事件参数类由 xe.c 换成 fe.c。
-            // 反编译实证（tools/dex_query.py --Class Lcom/baidu/.../HomeMapOperatePresenter; --Methods）：
-            //   HomeMapOperatePresenter 只声明了 onEventMainThread(Lfe/c;)V，
-            //   没有 onEventMainThread(Lxe/c;)V；fe.c = { <init>(SplashLinkageModel), a()SplashLinkageModel }
-            //   —— 正是开屏联动图标（现金签到入口）的事件载体。
-            // 旧代码传 H.cls(cl,"xe.c")：类还在（classes10.dex），但该类型上没有此重载 →
-            // getDeclaredMethod 抛 NoSuchMethodException → H.hook(null) 记 miss。
-            // 这就是 install_done miss=1 的那一条（logcat: miss baidu_onEventMainThreadHomeMapOperatePresenter）。
-            BaiduHooks.hook(operation, "onEventMainThread", XposedInterface.Hooker { chain -> null },
-                    H.cls(cl, "fe.c"))
+            // 22.0.50: xe.c -> fe.c; 22.3.0: fe.c -> je.c (R8 每版重排事件载体类名).
+            // 按方法名 + 参数特征（单参且该参数类声明返回 SplashLinkageModel 的方法，或退回候选类名）动态匹配，
+            // 避免升级后再次出现 miss baidu_onEventMainThreadHomeMapOperatePresenter。
+            val linkageMethod = findSplashLinkageEventMethod(cl, operation)
+            if (linkageMethod != null) {
+                H.hook(linkageMethod, "baidu_onEventMainThreadHomeMapOperatePresenter", SUPPRESS)
+            } else {
+                BaiduHooks.hook(operation, "onEventMainThread", SUPPRESS, H.cls(cl, "je.c") ?: H.cls(cl, "fe.c"))
+            }
             BaiduHooks.hook(operation, "setEventEntryVisibleForYB", XposedInterface.Hooker { chain ->
                 chain.proceed(arrayOf<Any?>(false))
             }, java.lang.Boolean.TYPE)
@@ -70,6 +69,30 @@ class BaiduAdHooks private constructor() {
                 BaiduHooks.hide(BaiduHooks.field(chain.getThisObject(), "mEventEntryView") as View?)
                 result
             })
+        }
+
+        private fun findSplashLinkageEventMethod(cl: ClassLoader, operation: Class<*>?): java.lang.reflect.Method? {
+            if (operation == null) return null
+            val modelCls = H.cls(cl, "com.baidu.baidumaps.operation.splash.model.SplashLinkageModel")
+            try {
+                for (m in operation.declaredMethods) {
+                    if (m.name != "onEventMainThread") continue
+                    val ps = m.parameterTypes
+                    if (ps.size != 1) continue
+                    val p = ps[0]
+                    if (modelCls != null) {
+                        val matches = try {
+                            p.declaredMethods.any { it.returnType == modelCls }
+                                    || p.declaredConstructors.any { c -> c.parameterTypes.any { it == modelCls } }
+                        } catch (_: Throwable) { false }
+                        if (matches) return m
+                    } else if (!p.name.startsWith("com.baidu.")) {
+                        return m
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+            return null
         }
     }
 }

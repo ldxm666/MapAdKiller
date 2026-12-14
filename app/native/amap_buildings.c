@@ -78,6 +78,15 @@ typedef struct {
 } patch_variant;
 
 static const patch_variant VARIANTS[] = {
+    /* 国内版 17.06.0.2020 (versionCode 170600), libamapr.so 34,171,648 bytes
+     *   factory 0x19a9cf4  ctor 0x19b3f80  vtable 0x2061dd0  slot[4] 0x19b40dc
+     *   gadget 0xf07364 (vtable[7], standalone mov x0, xzr ; ret) */
+    { "17.06.0", 0x2061df0UL, 0x19b40dcUL, 0xf07364UL },
+
+    /* Play 版 17.06.0.2022 (versionCode 170301), libamapr.so 34,171,696 bytes
+     *   vtable 0x2061e00  slot[4] 0x19b40ec  gadget 0xf07374 (vtable[7], mov x0, xzr ; ret) */
+    { "17.06.0-play", 0x2061e20UL, 0x19b40ecUL, 0xf07374UL },
+
     /* 国内版 17.05.0.2005 (versionCode 170500), libamapr.so 33,557,160 bytes
      *   factory 0x1921740  ctor 0x192b884  vtable 0x1fcc0d0  slot[4] 0x192b9e0
      *   gadget 0xed2568 */

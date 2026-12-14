@@ -636,19 +636,35 @@ class MainActivity : Activity() {
             val pkg = Version.TARGETS[i][0]
             if (embedded() && embeddedHost != pkg) continue
             val label = Version.TARGETS[i][1]
-            val want = Version.TARGETS[i][2]
+            val want = targetBaseline(Version.TARGETS[i])
             if (sb.length > "已验证版本：".length) sb.append("　")
             sb.append(label).append(' ').append(want)
             val inst = installedVersion(pkg)
             if (inst == null) {
                 sb.append("（未安装）")
-            } else if (inst == want || inst.startsWith(want)) {
+            } else if (matchesTargetVersion(Version.TARGETS[i], inst)) {
                 sb.append("（本机 ").append(inst).append(" ✔）")
             } else {
                 sb.append("（本机 ").append(inst).append("，逐项检测兼容）")
             }
         }
         return sb.toString()
+    }
+
+    private fun targetBaseline(target: Array<String>): String {
+        if (target[0] == AmapEdition.PKG_AMAP && target.size > 3
+                && AmapEdition.detect(this).edition == AmapEdition.Edition.PLAY) {
+            return target[3]
+        }
+        return target[2]
+    }
+
+    private fun matchesTargetVersion(target: Array<String>, inst: String): Boolean {
+        for (idx in 2 until target.size) {
+            val v = target[idx]
+            if (inst == v || inst.startsWith(v)) return true
+        }
+        return false
     }
 
     private fun installedVersion(pkg: String): String? {
@@ -4718,7 +4734,7 @@ class MainActivity : Activity() {
             val installed = installedVersion(target[0])
             val row = newCardRow(true)
             row.isClickable = false
-            row.addView(skin!!.rowText(target[1], "本机 " + (installed ?: "未安装") + " · 适配基线 " + target[2]), skin!!.matchWrap())
+            row.addView(skin!!.rowText(target[1], "本机 " + (installed ?: "未安装") + " · 适配基线 " + targetBaseline(target)), skin!!.matchWrap())
             versions.addView(row)
         }
         root.addView(versions, skin!!.matchWrap())

@@ -1,3 +1,33 @@
+## v2.4.0（versionCode 24000，2026-12-14）
+
+- **新版宿主全量适配**：适配高德地图国内版 `17.06.0.2020`（`170600`）、高德地图 Google Play 版 `17.06.0.2022`（`170301`）与百度地图 `22.3.0`（`1680`），同步维护腾讯地图 `11.8.1`。
+  - 高德 `17.06.0`（国内 + Play 统一适配）：新增 `libnavkit_geom.so` 国内 `17.06.0.2020`（`0x2061df0` / `0x19b40dc` / `0xf07364`）与 Play `17.06.0.2022`（`0x2061e20` / `0x19b40ec` / `0xf07374`）两套原生去 3D 建筑偏移；升级 `AmapUpdateBlock` 按公开参数类型动态匹配 `AppUpgradeController`（同时覆盖国内 `u/v/w/x` 与 Play `r/s/t` 混淆重排）；升级 `AmapEdition` 发行版检测以准确识别第 3 段为 `0` 的 Play `17.06.0.2022`（`versionCode 170301 < 170600`）；动态解析 `AjxRouteNaviBasePage.resume()` 与 `AjxDomTree.(String, String) -> View`（`g` → `i`）；扩展语音助手兼容分支至 `17.06.*`；移除已不存在的 `xquic` 预加载调用。所有 25 份地图样式资源在国内与 Play 间逐字节一致，国内版全部修复（底栏阴影、#65 车道线、定位与离线地图、Android 17 闪退、#72 次日闪退）在 Play 版同样统一生效。
+  - 百度 `22.3.0`：动态解析 `HomeMapOperatePresenter.onEventMainThread`（`fe.c` → `je.c`）与 `layout/aihome_poi_first_title` 资源 ID，全部钩子零 `miss`；原生 `libnavkit_style.so`（`map.sty` / `traffic.sty` / `reduct.sty`）已实机验证生效。
+- **高德底栏阴影与边角溢出修复**：将 `tab_bg_layer` 与选中焦点胶囊保持在 51dp 高度与对称 4.5dp 左右/上下同心内边距（25.5dp 圆角贴合 60dp/30dp 外胶囊），彻底消除隐藏入口后的边角/阴影溢出。
+- **高德地图放大车道线修复（#65）**：重构 `libnavkit_style.so` 的 `style_proto.h` / `label_assets.cpp`——新增 `reserveIds` 跨主/伴随表（`_sl_`）联合扫描，避免分配的私有样式 ID 与车道线等动态图层 ID 碰撞；仅在 `_s_` 主表开启 `asset_open` 重定向；并实现 `mask == SHOW`（全部显示）时不加载 `libnavkit_style.so`。
+- **高德定位精度、离线地图/导航与性能修复（#68）**：
+  - `AmapCruise` 改为仅在启用「强制关闭自动巡航」时才安装定位钩子并停止默认 1Hz 空转轮询。
+  - `subproc_lotuspool_off` / `subproc_job_off` 默认改为关闭（保留宿主离线/同步子进程）且不再 `stopSelf()`；`AppSlimmer` 保护 `location`、`amaplocation`、`offlinemap_lite`、`lspatch`、`hebi` 目录。
+  - 优化 `AmapFeed1521` HTTP 响应与 `AmapProtocolHooks` SP 过滤热路径，消除无关网络/SP 拦截开销。
+- **稳定性与启动崩溃修复（#72 / #74 / Android 17）**：
+  - 修复 Android 17 + LSPosed 启动闪退：不再于 `onModuleLoaded`（`<pre-initialized>`）阶段提前 `dlopen("libnavkit_style.so")`，改为在 `onPackageReady` 且实际需要过滤时按需加载。
+  - 修复免 root 内置版次日闪退（#72）：升级 `LspatchOriginGuard`，从真实外层 `/data/app/.../base.apk`（`/proc/self/maps` + `IPackageManager`）解析原包，跨进程文件锁 + ZIP 完整性校验 + `0444` 只读原子重建修复被截断/清零的 `cache/lspatch/origin/<crc>.apk`；同时在 `onModuleLoaded` 阶段清理 HyperOS/OEM `[DexPreload]` 在 LSPatch 解包前提前写入 `ApplicationLoaders.mLoaders` 的空 `PathClassLoader`，实现次日损坏/清缓存后当次启动零闪退自愈。
+- **三家免 root 内置版右上角原生入口视觉重构**：
+  - 统一重绘 `FloatingController.createEntryIcon` 为 2 轨镂空圆环线性图标（78% 光学占比、圆头等粗描边，彻底替代旧版小尺寸实心点图标），与各宿主原生态图标语言保持一致。
+  - **高德（国内 + Play）**：保留极简地图界面，入口位于右上角「+」下拉菜单末尾；文案由超宽英文 `Mapadkiller` 改为 4 字中文「净化设置」（与同级「发布笔记」「位置口令」齐宽），图标匹配原生 `24dp` 并自适应宿主文本色与 8dp 圆角按压态；改挂 `WidgetPopWindow.setData` 浅拷贝注入，消除 `amap.P00001.moremenu.show` 埋点泄漏，并保留空列表兜底。
+  - **百度**：文案由被压缩至 `7.5sp` 的英文 `Mapadkiller` 改为原生 2 字中文「净化」，完整保留宿主 `10dp` 字体/排版与 `21dp` 镂空图标，紧跟「图层」之后（index 1）常驻首屏免折叠；补齐巡航 `CruiseRightBarItemViewHolder` 动态绑定并跳过异步占位图闪烁与埋点上报。
+  - **腾讯**：按 `tool_bar.xml` 动态克隆同级按钮尺寸（`32×32dp` 槽位、`20×20dp` 图标、`24×0.5dp` 分隔线与上下对称 `6dp` 间距）并接入 `ToolBar.setNightMode(boolean)` 实时同步日夜色（日间 `#000000` / 夜间 `#FFFFFF`）与原生按压态；宿主按钮全隐藏时自动收起顶部分隔线。
+  - 修复百度免 root 内置版使用中频繁误掉登录态（#74，同步改善 #47 钱包链路）：新增 `BaiduSandboxKeepAlive`，修复 `:SandBoxProcess` 的 `serviceConnecting` 永不复位与死 Binder 不清理缺陷；并在 IPC 瞬时失败且本会话真实凭据（`sapiBackup`）有效时避免误判登出并自动重连（正常 IPC 严格透传宿主状态，绝不伪造登录态）；同时禁止在子进程挂载 `BaiduMineEntry` UI 钩子。
+- **百度地图搜索/地图/详情页推广清理与白屏修复（#73）**：
+  - 搜索下拉联想（`BaiduSearchAds`）：过滤「附近酒店 立即查看 >」「问一问AI >」（含 `\uXXXX` 转义动态卡、酒店卡及无 `uid` 推广项），保留全部真实地点联想并正常重算圆角。
+  - 地点地图页（`BaiduPoiMapAds`）：屏蔽「酒店限时大促·周边好房5折起」悬浮横幅（`talos_container`）、自动将「订周边酒店 / 特价房 限时抢!」大泡泡收敛为原生精简地点水滴、仅在单点详情上下文（含 `MapPoiItem.poiMarkers_` 嵌套子点与 `LContainerMapPresenter.showPoiOverlay` 异步图层）过滤附近紫标酒店推荐（保留选中地点自身、AOI 与出入口/停车场等子点，不影响主动搜索酒店），并拦截详情页浮标/弹窗广告。
+  - 地点详情页（`BaiduPoiAds`）：升级补丁至 `poi-detail-cards-v3`，完整注入 `app.js` 内多组 Vuex mutation 并同时匹配 `card_info.name` 与 `info.id`；新增清理 `ampicquerycard` / `recommendaicard`（AI 推荐）、`mediaslidenewcardv2`（横向攻略流）、`aicommentcard`（AI 总结，保留真实用户评论）、`hotelnearbyhotsale2` / `hotelbookingsuite`（附近酒店与酒景套餐推荐）、`detailpagebanner`（商户年付/借款横幅）；并通过符号链接直通 `running/web/cards/` 彻底修复首次进入详情页因异步卡片 404 导致的整页白屏（含安全防递归删除保护）。
+  - 修复 `NativeLabelAssets.refresh()` 跨进程守卫，确保百度主进程正确以 `host=baidu` 启动 `libnavkit_style.so`（`prepareBaidu configured=true`），子进程零误载入。
+- **免 root 内置版体积大幅优化 & 文档同步**：
+  - `repack_install_compat.py` 在保持标准无重叠 ZIP、16 KiB 对齐、v1/v2/v3 签名及 `assets/lspatch/origin.apk` 逐字节完整性的前提下，剔除已包含于 `origin.apk` 的外层重复宿主 `assets/*`、保留原包 `lib/*.so` 的 `DEFLATED` 压缩态并将 `origin.apk` 以 DEFLATE 打包：高德国内 `320.92 MB → 229.76 MB`（`-91.16 MB`）、高德 Play 分包合集 `209.53 MB`（`base.apk` `125.56 MB` + 3 splits）、百度 `374.07 MB → 318.02 MB`（`-56.05 MB`）、腾讯 `282.49 MB → 251.09 MB`（`-31.40 MB`）。
+  - 同步更新 `BUILD.md` 与 `app/native/README.md` 至 2.4.0 / `org.navkit.geoassist`。
+- **平台安全边界说明**：#71（OPPO 流体云需原厂系统签名校验）与 #47（微信支付在免 root 重签包上触发微信侧签名校验）属于外部系统/应用安全边界，无法在免 root 重签包绕过，建议优先使用 Root + LSPosed 模式或支付宝通道。
+
 ## v2.3.8（versionCode 23080，2026-12-02）
 
 - 适配高德国内版 `17.05.0.2005`（含协议、首页/我的页及 `libnavkit_geom.so` 原生去建筑物偏移），同步维护百度 `22.2.20` 与腾讯 `11.8.1`。

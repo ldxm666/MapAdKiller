@@ -2,7 +2,10 @@ param([Parameter(Mandatory=$true)][string]$BuildDirectory, [string]$Serial = "",
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $taskBuild = Join-Path $PSScriptRoot 'build'
-$sdkRoot = 'C:\Users\Administrator\AppData\Local\Android\Sdk'
+$sdkRoot = @($env:ANDROID_SDK_ROOT, $env:ANDROID_HOME, 'C:\Users\Administrator\AppData\Local\Android\Sdk', 'C:\AndroidSDK') |
+    Where-Object { $_ -and (Test-Path "$_\platforms\android-34\android.jar") } |
+    Select-Object -First 1
+if (-not $sdkRoot) { throw 'Android SDK not found' }
 $androidJar = Join-Path $sdkRoot 'platforms\android-34\android.jar'
 $jdkBin = 'D:\JDK\bin'
 $adbBin = 'D:\Tools\platform-tools\adb.exe'

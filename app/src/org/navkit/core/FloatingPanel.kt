@@ -2638,8 +2638,11 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         }
         if (isOpen()) close()
         toast(
-            if (!Vendor.baidu() && !Vendor.tmap()) "悬浮窗已关闭；点击右上角「+」→「Mapadkiller」可随时打开"
-            else "悬浮窗已关闭；点击右上角「Mapadkiller」可随时打开"
+            when {
+                Vendor.baidu() -> "悬浮窗已关闭；点击右上角工具栏「净化」可随时打开"
+                Vendor.tmap() -> "悬浮窗已关闭；点击右上角工具栏底部的净化图标可随时打开"
+                else -> "悬浮窗已关闭；点击右上角「+」→「净化设置」可随时打开"
+            }
         )
     }
 

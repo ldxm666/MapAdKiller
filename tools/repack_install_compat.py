@@ -2,13 +2,16 @@
 """Normalize compact LSPatch ZIPs using apksigner, preserving the host certificate.
 
 This does not claim to reproduce every OEM installer. It removes overlapping ZIP
-entry ranges and adds v1/v2/v3 signatures while checking every application payload.
+entry ranges, optionally prunes duplicate outer host assets already embedded in
+assets/lspatch/origin.apk and deflates origin.apk, aligns native libraries to
+16 KiB, and adds v1/v2/v3 signatures while verifying every kept payload.
 Passwords are read by apksigner from a caller-selected environment variable.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -23,6 +26,12 @@ import zipfile
 SIGNATURE = re.compile(r"META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$", re.I)
 BENIGN_V1_META_WARNING = re.compile(r"^WARNING: META-INF/[^\r\n]+ not protected by signature\.")
 ORIGIN = "assets/lspatch/origin.apk"
+LSPATCH_PREFIX = "assets/lspatch/"
+
+
+def is_redundant_outer_asset(name: str) -> bool:
+    """Host assets under assets/ outside assets/lspatch/ are loaded from origin.apk."""
+    return name.startswith("assets/") and not name.startswith(LSPATCH_PREFIX)
 
 
 def unexpected_apksigner_warnings(text: str) -> list[str]:
@@ -58,10 +67,12 @@ def digest(stream, length: int | None = None) -> str:
     while length is None or length:
         data = stream.read(1 << 20 if length is None else min(length, 1 << 20))
         if not data:
-            if length: raise ValueError("truncated entry")
+            if length:
+                raise ValueError("truncated entry")
             break
         result.update(data)
-        if length is not None: length -= len(data)
+        if length is not None:
+            length -= len(data)
     return result.hexdigest()
 
 
@@ -69,19 +80,57 @@ def offset(path: Path, entry: zipfile.ZipInfo) -> int:
     with path.open("rb") as stream:
         stream.seek(entry.header_offset)
         header = stream.read(30)
-    if len(header) != 30 or header[:4] != b"PK\x03\x04": raise ValueError("invalid local ZIP header")
+    if len(header) != 30 or header[:4] != b"PK\x03\x04":
+        raise ValueError("invalid local ZIP header")
     name, extra = struct.unpack_from("<HH", header, 26)
     return entry.header_offset + 30 + name + extra
+
+
+def _copy_bounded(src, dst, length: int) -> None:
+    remaining = length
+    while remaining:
+        chunk = src.read(min(1 << 20, remaining))
+        if not chunk:
+            raise ValueError("truncated entry while copying")
+        dst.write(chunk)
+        remaining -= len(chunk)
+
+
+def origin_member_names(source: Path, entry: zipfile.ZipInfo, tmp_dir: Path) -> set[str]:
+    """Read the entry list of assets/lspatch/origin.apk safely even in overlapping ZIPs."""
+    if entry.compress_type == zipfile.ZIP_STORED:
+        start = offset(source, entry)
+        tmp_origin = tmp_dir / "origin-probe.apk"
+        try:
+            with source.open("rb") as src, tmp_origin.open("wb") as dst:
+                src.seek(start)
+                _copy_bounded(src, dst, entry.file_size)
+            try:
+                with zipfile.ZipFile(tmp_origin) as oz:
+                    return set(oz.namelist())
+            except zipfile.BadZipFile:
+                return set()
+        finally:
+            tmp_origin.unlink(missing_ok=True)
+    with zipfile.ZipFile(source) as archive, archive.open(entry) as stream:
+        raw = stream.read()
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as oz:
+            return set(oz.namelist())
+    except zipfile.BadZipFile:
+        return set()
 
 
 def payloads(path: Path, *, standard: bool) -> dict[str, str]:
     result = {}
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
-        if len(names) != len(set(names)): raise ValueError("duplicate ZIP names")
+        if len(names) != len(set(names)):
+            raise ValueError("duplicate ZIP names")
         if standard:
             bad = archive.testzip()
-            if bad: raise ValueError(f"ZIP CRC failed: {bad}")
+            if bad:
+                raise ValueError(f"ZIP CRC failed: {bad}")
             intervals = sorted((offset(path, entry), offset(path, entry) + entry.compress_size)
                                for entry in archive.infolist() if entry.compress_size)
             if any(right > next_left for (_, right), (next_left, _) in zip(intervals, intervals[1:])):
@@ -89,15 +138,19 @@ def payloads(path: Path, *, standard: bool) -> dict[str, str]:
         for entry in archive.infolist():
             # The old Google Play source stamp is signer metadata, not app data.
             # apksigner removes it when the APK is signed by the LSPatch signer.
-            if entry.is_dir() or SIGNATURE.fullmatch(entry.filename) or entry.filename == "stamp-cert-sha256": continue
+            if entry.is_dir() or SIGNATURE.fullmatch(entry.filename) or entry.filename == "stamp-cert-sha256":
+                continue
             if entry.filename == "resources.arsc" and (entry.compress_type != zipfile.ZIP_STORED or offset(path, entry) % 4):
                 raise ValueError("resources.arsc must be uncompressed and 4-byte aligned")
             if entry.filename == ORIGIN and not standard:
-                if entry.compress_type != zipfile.ZIP_STORED: raise ValueError("unexpected compressed original")
+                if entry.compress_type != zipfile.ZIP_STORED:
+                    raise ValueError("unexpected compressed original")
                 with path.open("rb") as stream:
-                    stream.seek(offset(path, entry)); result[entry.filename] = digest(stream, entry.file_size)
+                    stream.seek(offset(path, entry))
+                    result[entry.filename] = digest(stream, entry.file_size)
             else:
-                with archive.open(entry) as stream: result[entry.filename] = digest(stream)
+                with archive.open(entry) as stream:
+                    result[entry.filename] = digest(stream)
     return result
 
 
@@ -138,34 +191,94 @@ def align_descriptor_flags(source: Path, destination: Path) -> int:
     return len(repairs)
 
 
+def build_slim_standard_zip(source: Path, destination: Path, tmp_dir: Path) -> set[str]:
+    """Rewrite a compact LSPatch APK into a clean non-overlapping slim ZIP.
+
+    - Prunes duplicate outer host assets (`assets/*` outside `assets/lspatch/*`)
+      ONLY when proven present inside `assets/lspatch/origin.apk`.
+    - Deflates `assets/lspatch/origin.apk` (level 6); LSPApplication and
+      LspatchOriginGuard both read it via ZipFile/ClassLoader InputStream and
+      never mmap it directly.
+    - Preserves `ZIP_STORED` for `resources.arsc`, all `.so` libraries (both
+      `lib/*` and `assets/lspatch/so/*`), `assets/lspatch/modules/*`, and any
+      originally stored resource entry.
+    """
+    pruned: set[str] = set()
+    with zipfile.ZipFile(source) as archive:
+        origin_info = archive.getinfo(ORIGIN)
+        origin_members = origin_member_names(source, origin_info, tmp_dir)
+        with zipfile.ZipFile(destination, "w", allowZip64=True) as out:
+            for entry in archive.infolist():
+                name = entry.filename
+                if entry.is_dir() or SIGNATURE.fullmatch(name) or name == "stamp-cert-sha256":
+                    continue
+                if is_redundant_outer_asset(name) and name in origin_members:
+                    pruned.add(name)
+                    continue
+                zi = zipfile.ZipInfo(name, date_time=entry.date_time)
+                if name == ORIGIN:
+                    zi.compress_type = zipfile.ZIP_DEFLATED
+                    start = offset(source, entry)
+                    with source.open("rb") as raw_src, out.open(zi, "w") as raw_dst:
+                        raw_src.seek(start)
+                        _copy_bounded(raw_src, raw_dst, entry.file_size)
+                else:
+                    # 仅强制 STORED：resources.arsc（Android 强制要求）与 assets/lspatch/so/*.so（LSPatch 运行时
+                    # 需直接从 APK 内 dlopen）。宿主 lib/*.so 若原包为 DEFLATED（extractNativeLibs=true）
+                    # 必须保持 DEFLATED，否则会白白膨胀 +80~100 MB；若原包本就是 STORED（extractNativeLibs=false），
+                    # 由 entry.compress_type == ZIP_STORED 自动保留并经 zipalign -P 16 完成 16 KiB 对齐。
+                    must_store = (
+                        name == "resources.arsc"
+                        or (name.startswith("assets/lspatch/so/") and name.endswith(".so"))
+                        or entry.compress_type == zipfile.ZIP_STORED
+                    )
+                    zi.compress_type = zipfile.ZIP_STORED if must_store else zipfile.ZIP_DEFLATED
+                    with archive.open(entry) as src_stream, out.open(zi, "w") as dst_stream:
+                        shutil.copyfileobj(src_stream, dst_stream, 1 << 20)
+    return pruned
+
+
 def repack(source: Path, destination: Path, *, java: Path, apksigner: Path, keystore: Path,
-           password_env: str = "NAVKIT_HOST_KS_PASS", zipalign: Path | None = None) -> dict:
+           password_env: str = "NAVKIT_HOST_KS_PASS", zipalign: Path | None = None,
+           slim_outer: bool = True) -> dict:
     source, destination = source.resolve(), destination.resolve()
-    if source == destination or destination.exists(): raise ValueError("output must be a new path distinct from input")
-    if not os.environ.get(password_env): raise ValueError(f"missing signing password environment variable: {password_env}")
+    if source == destination or destination.exists():
+        raise ValueError("output must be a new path distinct from input")
+    if not os.environ.get(password_env):
+        raise ValueError(f"missing signing password environment variable: {password_env}")
     zipalign_bin = resolve_zipalign(apksigner, zipalign)
     base = [java, "-jar", apksigner]
     before_certs = certificates(run(base + ["verify", "--print-certs", source]))
-    if not before_certs: raise ValueError("input has no verified signer")
+    if not before_certs:
+        raise ValueError("input has no verified signer")
     before = payloads(source, standard=False)
-    if ORIGIN not in before: raise ValueError("expected an integrated LSPatch base APK")
+    if ORIGIN not in before:
+        raise ValueError("expected an integrated LSPatch base APK")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="nk-compat-") as tmp:
         tmp_dir = Path(tmp)
-        normalized = tmp_dir / "normalized.apk"
         aligned = tmp_dir / "aligned.apk"
         output = tmp_dir / "compatible.apk"
-        prepared = tmp_dir / "descriptor-aligned.apk"
-        descriptor_repairs = align_descriptor_flags(source, prepared)
         sign_flags = ["--ks", keystore, "--ks-pass", f"env:{password_env}", "--key-pass", f"env:{password_env}",
                       "--min-sdk-version", "21",
                       "--alignment-preserved", "--lib-page-alignment", "16384",
                       "--v1-signing-enabled", "true", "--v2-signing-enabled", "true",
                       "--v3-signing-enabled", "true", "--v4-signing-enabled", "false"]
-        run(base + ["sign", *sign_flags, "--out", normalized, prepared if descriptor_repairs else source])
-        prepared.unlink(missing_ok=True)
-        run([zipalign_bin, "-P", "16", "-f", "4", normalized, aligned])
-        normalized.unlink(missing_ok=True)
+        pruned: set[str] = set()
+        descriptor_repairs = 0
+        if slim_outer:
+            slimmed = tmp_dir / "slimmed.apk"
+            pruned = build_slim_standard_zip(source, slimmed, tmp_dir)
+            run([zipalign_bin, "-P", "16", "-f", "4", slimmed, aligned])
+            slimmed.unlink(missing_ok=True)
+        else:
+            normalized = tmp_dir / "normalized.apk"
+            prepared = tmp_dir / "descriptor-aligned.apk"
+            descriptor_repairs = align_descriptor_flags(source, prepared)
+            run(base + ["sign", *sign_flags, "--out", normalized, prepared if descriptor_repairs else source])
+            prepared.unlink(missing_ok=True)
+            run([zipalign_bin, "-P", "16", "-f", "4", normalized, aligned])
+            normalized.unlink(missing_ok=True)
         run([zipalign_bin, "-c", "-P", "16", "4", aligned])
         run([zipalign_bin, "-c", "4", aligned])
         run(base + ["sign", *sign_flags, "--out", output, aligned])
@@ -175,15 +288,17 @@ def repack(source: Path, destination: Path, *, java: Path, apksigner: Path, keys
         if unexpected:
             raise ValueError(f"ZIP header warnings remain after compatibility normalization: {unexpected[:3]}")
         after_certs = certificates(verbose_text)
-        if after_certs != before_certs: raise ValueError("signing certificate changed; refusing incompatible update")
+        if after_certs != before_certs:
+            raise ValueError("signing certificate changed; refusing incompatible update")
         align_text = run([zipalign_bin, "-c", "-P", "16", "4", output]) + run([zipalign_bin, "-c", "4", output])
         if "WARNING" in align_text:
             raise ValueError("zipalign reported ZIP header mismatch warnings after compatibility normalization")
         after = payloads(output, standard=True)
-        if after != before:
-            missing = sorted(before.keys() - after.keys())
-            added = sorted(after.keys() - before.keys())
-            changed = sorted(k for k in before.keys() & after.keys() if before[k] != after[k])
+        expected = {k: v for k, v in before.items() if k not in pruned}
+        if after != expected:
+            missing = sorted(expected.keys() - after.keys())
+            added = sorted(after.keys() - expected.keys())
+            changed = sorted(k for k in expected.keys() & after.keys() if expected[k] != after[k])
             raise ValueError(f"application payload changed during ZIP normalization: missing={missing}, added={added}, changed={changed}")
         verified = []
         for sdk, scheme in ((23, "v1"), (24, "v2"), (28, "v3"), (35, "v3")):
@@ -194,9 +309,11 @@ def repack(source: Path, destination: Path, *, java: Path, apksigner: Path, keys
         # Exclusive creation prevents accidental overwrite even across concurrent calls.
         with output.open("rb") as src, destination.open("xb") as dst:
             shutil.copyfileobj(src, dst)
-    with destination.open("rb") as stream: sha = digest(stream)
+    with destination.open("rb") as stream:
+        sha = digest(stream)
     return {"file": destination.name, "size": destination.stat().st_size, "sha256": sha,
-            "signerSha256": before_certs, "payloadsPreserved": len(before),
+            "signerSha256": before_certs, "payloadsPreserved": len(after),
+            "prunedOuterAssets": len(pruned), "originCompressed": slim_outer,
             "standardZip": True, "pageAligned16k": True, "zipWarnings": 0,
             "descriptorFlagsRepaired": descriptor_repairs,
             "signatureChecks": verified, "oemRuntimeTested": False}
@@ -211,10 +328,14 @@ def main() -> None:
     parser.add_argument("--Zipalign", type=Path, default=None)
     parser.add_argument("--Keystore", type=Path, required=True)
     parser.add_argument("--PasswordEnv", default="NAVKIT_HOST_KS_PASS")
+    parser.add_argument("--NoSlimOuter", action="store_true",
+                        help="keep duplicate outer host assets and uncompressed origin.apk")
     args = parser.parse_args()
     result = repack(args.InputApk, args.OutputApk, java=args.Java, apksigner=args.ApksignerJar,
-                    keystore=args.Keystore, password_env=args.PasswordEnv, zipalign=args.Zipalign)
+                    keystore=args.Keystore, password_env=args.PasswordEnv, zipalign=args.Zipalign,
+                    slim_outer=not args.NoSlimOuter)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
-if __name__ == "__main__": main()
+if __name__ == "__main__":
+    main()

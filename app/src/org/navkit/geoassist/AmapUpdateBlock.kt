@@ -51,20 +51,49 @@ object AmapUpdateBlock {
             return
         }
 
-        // 按名挂 + 运行时形状校验，**不用精确签名**。
-        //
-        // 精确签名要用 Lcom/amap/bundle/appupgrade/e; 这个混淆类做参数类型，而这个类在
-        // Play 版（17.02.2.2014）里根本不存在 —— 走精确签名那条路会整条落空，功能静默失效。
-        // 两版的真实签名是：
-        //     国内 17.02.0.2010   w(Lcom/amap/bundle/appupgrade/e;ZZ)V    v(Z)V
-        //     Play 17.02.2.2014   w(ILjava/lang/String;Z)V               v(Lcom/…/c;ZZ)V
-        // 参数类型全变了，但 w 两边都是「3 参、返回 void」，v 是「1 参或 3 参、返回 void」。
-        // 形状校验正好卡这个：只有 void + 参数个数对得上才吞，其余一律 proceed。
-        val w = H.hookAll(controller, "w", "amap_update_block_w", suppress(3))
-        val v = H.hookAll(controller, "v", "amap_update_block_v", suppress(1, 3))
+        // 按公开参数类型动态匹配，不依赖跨构建重排的混淆方法名：
+        //   国内 17.06.0.2020：u(Z)V / v(AppUpgradeInfo,Z,File)V / w(AppUpgradeInfo,Z,Z)V / x(I,String,Z)V
+        //   Play 17.06.0.2022：r(Z)V / s(AppUpgradeInfo,Z,File)V / t(I,String,Z)V
+        //   旧版 17.02：w(e,Z,Z)V / v(Z)V（Play: w(I,String,Z)V / v(c,Z,Z)V）
+        val infoCls = H.cls(cl, "com.amap.bundle.appupgrade.AppUpgradeInfo")
+        val hookedNames = HashSet<String>()
+        var matched = 0
+        val singleBoolVoid = ArrayList<Method>()
+        for (m in controller.declaredMethods) {
+            if (m.returnType != Void.TYPE) continue
+            if (java.lang.reflect.Modifier.isStatic(m.modifiers)) continue
+            val ps = m.parameterTypes
+            val sigMatch = when (ps.size) {
+                1 -> if (ps[0] == java.lang.Boolean.TYPE) { singleBoolVoid.add(m); false } else false
+                3 -> (infoCls != null && ps[0] == infoCls && ps[1] == java.lang.Boolean.TYPE &&
+                        (ps[2] == java.lang.Boolean.TYPE || ps[2] == java.io.File::class.java)) ||
+                        (ps[0] == Integer.TYPE && ps[1] == String::class.java && ps[2] == java.lang.Boolean.TYPE)
+                else -> false
+            }
+            if (sigMatch && hookedNames.add(m.name + "/" + ps.size)) {
+                H.hookSig(controller, m.name, "amap_update_block_" + m.name + "_" + ps.size,
+                        suppress(ps.size), *ps)
+                matched++
+            }
+        }
+        if (singleBoolVoid.size == 1) {
+            val m = singleBoolVoid[0]
+            if (hookedNames.add(m.name + "/1")) {
+                H.hookSig(controller, m.name, "amap_update_block_bool_" + m.name,
+                        suppress(1), java.lang.Boolean.TYPE)
+                matched++
+            }
+        }
+        // 兼容 17.02 旧版（参数为混淆类型 com.amap.bundle.appupgrade.e / c）
+        var legacy = 0
+        if (matched == 0) {
+            legacy += H.hookAll(controller, "w", "amap_update_block_w", suppress(3))
+            legacy += H.hookAll(controller, "v", "amap_update_block_v", suppress(1, 3))
+        }
 
         H.log(Log.INFO, MainHook.TAG,
-                "event=update_block_install w=" + w + " v=" + v)
+                "event=update_block_install matched=" + matched + " legacy=" + legacy
+                        + " hooks=" + hookedNames.sorted().joinToString(","))
         probeCallback(cl)
     }
 

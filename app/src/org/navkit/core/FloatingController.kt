@@ -512,7 +512,7 @@ class FloatingController private constructor() {
                     + " space=" + layer.root.width + "x" + layer.root.height)
         }
 
-        /** Drawable rendering the three-slider tune icon natively inside host toolbars/menus. */
+        /** Drawable rendering a clean two-track hollow-ring tune outline icon matching host toolbars/menus. */
         @JvmStatic
         @JvmOverloads
         fun createEntryIcon(
@@ -522,12 +522,23 @@ class FloatingController private constructor() {
             accentColor: Int = color
         ): Drawable {
             val px = Math.max(1, UiKit.dp(context, sizeDp))
-            val lineStroke = UiKit.dpf(context, 1.8f)
-            val knobRadius = Math.max(UiKit.dpf(context, 1.9f), px * 0.085f)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            val minStroke = UiKit.dpf(context, 1.55f)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+            }
             return object : Drawable() {
+                private var drawableAlpha = 255
+
                 override fun getIntrinsicWidth(): Int = px
                 override fun getIntrinsicHeight(): Int = px
+
+                private fun tinted(argb: Int): Int {
+                    val baseA = (argb ushr 24) and 0xFF
+                    val a = (baseA * drawableAlpha + 127) / 255
+                    return (a shl 24) or (argb and 0x00FFFFFF)
+                }
 
                 override fun draw(canvas: Canvas) {
                     val b = bounds
@@ -535,33 +546,42 @@ class FloatingController private constructor() {
                     val h = b.height().toFloat()
                     if (w <= 0f || h <= 0f) return
 
+                    val side = Math.min(w, h)
                     val cx = b.left + w * 0.5f
                     val cy = b.top + h * 0.5f
-                    val halfW = w * 0.34f
-                    val ys = floatArrayOf(cy - h * 0.24f, cy, cy + h * 0.24f)
-                    val kx = floatArrayOf(
-                        cx - halfW * 0.42f,
-                        cx + halfW * 0.46f,
-                        cx - halfW * 0.08f
-                    )
+                    val stroke = Math.max(minStroke, side * 0.082f)
+                    val halfSpan = side * 0.39f
+                    val xLeft = cx - halfSpan
+                    val xRight = cx + halfSpan
+                    val r = side * 0.125f
+                    val yTop = cy - side * 0.19f
+                    val yBot = cy + side * 0.19f
+                    val kxTop = cx - side * 0.13f
+                    val kxBot = cx + side * 0.13f
 
-                    paint.style = Paint.Style.STROKE
-                    paint.strokeCap = Paint.Cap.ROUND
-                    paint.strokeWidth = lineStroke
-                    paint.color = color
-                    for (y in ys) {
-                        canvas.drawLine(cx - halfW, y, cx + halfW, y, paint)
-                    }
+                    paint.strokeWidth = stroke
 
-                    paint.style = Paint.Style.FILL
-                    paint.color = accentColor
-                    for (i in kx.indices) {
-                        canvas.drawCircle(kx[i], ys[i], knobRadius, paint)
-                    }
+                    // Top track segments split cleanly at the hollow ring
+                    paint.color = tinted(color)
+                    val topLeftEnd = kxTop - r
+                    if (topLeftEnd > xLeft) canvas.drawLine(xLeft, yTop, topLeftEnd, yTop, paint)
+                    val topRightStart = kxTop + r
+                    if (xRight > topRightStart) canvas.drawLine(topRightStart, yTop, xRight, yTop, paint)
+
+                    // Bottom track segments split cleanly at the hollow ring
+                    val botLeftEnd = kxBot - r
+                    if (botLeftEnd > xLeft) canvas.drawLine(xLeft, yBot, botLeftEnd, yBot, paint)
+                    val botRightStart = kxBot + r
+                    if (xRight > botRightStart) canvas.drawLine(botRightStart, yBot, xRight, yBot, paint)
+
+                    // Hollow rings in uniform outline stroke
+                    paint.color = tinted(accentColor)
+                    canvas.drawCircle(kxTop, yTop, r, paint)
+                    canvas.drawCircle(kxBot, yBot, r, paint)
                 }
 
                 override fun setAlpha(alpha: Int) {
-                    paint.alpha = alpha
+                    drawableAlpha = alpha.coerceIn(0, 255)
                     invalidateSelf()
                 }
 

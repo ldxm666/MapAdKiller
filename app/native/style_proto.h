@@ -190,11 +190,7 @@ inline bool points(const uint8_t *data,size_t size,Bytes &out,int &changed,uint3
     out.insert(out.end(),clonedDraws.begin(),clonedDraws.end());
     return true;
 }
-inline bool amap(const uint8_t *data,size_t size,Bytes &out,int &changed,int *fallbackDrawings=nullptr,uint32_t mask=1,const PoiCategories *categories=nullptr){
-    // Definition IDs are shared by all geometry groups, not only the point group.
-    // Reserve above every original ID so cloned point styles cannot replace roads,
-    // buildings, or another point's drawing with an unrelated existing definition.
-    uint32_t nextState=1,nextDraw=1;
+inline bool reserveIds(const uint8_t *data,size_t size,uint32_t &nextState,uint32_t &nextDraw){
     Proto reservation(data,size);Field original;
     while(reservation.next(original))if(original.key==1 && original.wire==2){
         Proto group(original.value,original.size);Field payload;
@@ -210,7 +206,24 @@ inline bool amap(const uint8_t *data,size_t size,Bytes &out,int &changed,int *fa
         }
         if(!group.valid)return false;
     }
-    if(!reservation.valid)return false;
+    return reservation.valid;
+}
+// Companion lane-marking overlay assets (style_X_Main*_sl_*.data) continue numbering
+// state IDs immediately after the base _s_ scene's max state ID (e.g. 3456 -> 3457..3493)
+// and share the draw ID namespace. Keep generous headroom above both the base scene and
+// any companion overlays so cloned hidden-POI styles never collide with lane markings.
+static constexpr uint32_t kLaneOverlayStateHeadroom = 4096u;
+static constexpr uint32_t kLaneOverlayDrawHeadroom  = 65536u;
+
+inline bool amap(const uint8_t *data,size_t size,Bytes &out,int &changed,int *fallbackDrawings=nullptr,uint32_t mask=1,const PoiCategories *categories=nullptr,uint32_t minNextState=0,uint32_t minNextDraw=0){
+    // Definition IDs are shared by all geometry groups AND companion _sl_ lane-style
+    // overlays loaded into the same style table. Reserve well above every original ID
+    // so cloned point styles cannot overwrite lane markings, roads, buildings, or
+    // another scene's drawings.
+    uint32_t nextState=1,nextDraw=1;
+    if(!reserveIds(data,size,nextState,nextDraw))return false;
+    nextState=std::max(nextState+kLaneOverlayStateHeadroom,minNextState);
+    nextDraw=std::max(nextDraw+kLaneOverlayDrawHeadroom,minNextDraw);
     Proto root(data,size);Field group;
     while(root.next(group)){
         if(group.key!=1 || group.wire!=2 || get(group.value,group.size,1,~uint64_t(0))!=0){copy(out,group);continue;}

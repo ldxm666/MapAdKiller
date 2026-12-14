@@ -6,8 +6,16 @@
 # 用法： pwsh -File app\build.ps1
 param([string]$SrcOverride = "")
 $ErrorActionPreference = "Stop"
-$Sdk   = "C:\Users\Administrator\AppData\Local\Android\Sdk"
-$Bt    = "$Sdk\build-tools\35.0.0"
+$Sdk = @($env:ANDROID_SDK_ROOT, $env:ANDROID_HOME,
+         "C:\Users\Administrator\AppData\Local\Android\Sdk", "C:\AndroidSDK") |
+       Where-Object { $_ -and (Test-Path "$_\platforms\android-34\android.jar") } |
+       Select-Object -First 1
+if (-not $Sdk) { throw "Android SDK with android-34 not found" }
+$Bt = if (Test-Path "$Sdk\build-tools\35.0.0\zipalign.exe") {
+    "$Sdk\build-tools\35.0.0"
+} else {
+    (Get-ChildItem "$Sdk\build-tools" -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
+}
 $Aj    = "$Sdk\platforms\android-34\android.jar"
 $Jdk   = "D:\JDK"
 $Javac = "$Jdk\bin\javac.exe"
@@ -17,7 +25,12 @@ $Keytool = "$Jdk\bin\keytool.exe"
 # 编译器来自 Gradle 8.9 发行版自带的 kotlin-compiler-embeddable（版本 1.9.23）。
 # 本机没有独立 kotlinc，也没有 gradle 命令 —— 直接用 java -cp 调 K2JVMCompiler。
 # 这套 jar 缺任何一个都会 NoClassDefFoundError（trove4j 尤其容易漏）。
-$KotlinLib = "$env:USERPROFILE\.gradle\wrapper\dists\gradle-8.9-bin\90cnw93cvbtalezasaz0blq0a\gradle-8.9\lib"
+$KotlinLib = @(
+    "$env:USERPROFILE\.gradle\wrapper\dists\gradle-8.9-bin\90cnw93cvbtalezasaz0blq0a\gradle-8.9\lib"
+) + @(Get-ChildItem "$env:USERPROFILE\.gradle\wrapper\dists\gradle-8.9-bin" -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName "gradle-8.9\lib" }) |
+    Where-Object { Test-Path (Join-Path $_ "kotlin-compiler-embeddable-1.9.23.jar") } |
+    Select-Object -First 1
+if (-not $KotlinLib) { throw "Kotlin 1.9.23 embeddable compiler not found under Gradle 8.9 cache" }
 $KotlinJars = @(
     "kotlin-compiler-embeddable-1.9.23.jar",
     "kotlin-stdlib-1.9.23.jar",

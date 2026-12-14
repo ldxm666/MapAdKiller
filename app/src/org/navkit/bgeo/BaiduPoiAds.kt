@@ -79,7 +79,7 @@ class BaiduPoiAds private constructor() {
     companion object {
 
         /** 本地 H5 模板的补丁 schema；动画/结构变了改这个值即可强制重建缓存。 */
-        private const val SCHEMA = "poi-detail-cards-v1"
+        private const val SCHEMA = "poi-detail-cards-v3"
         /** 单次复制的模板体积上限（实测 web 目录 5.8MB）。 */
         private const val MAX_BYTES = 48L * 1024 * 1024
         /** 模板目录特征：必须是 component3/runtime 下的详情模板。 */
@@ -112,16 +112,24 @@ class BaiduPoiAds private constructor() {
                 // 保留这个名字的理由：它在别的 POI 类型下可能真的渲染「你可能想搜」，而我们只验过
                 // 广场类一种。等 poi_tmpl_seen 证明「看错模板」之后，再决定去留 —— 现在删掉等于
                 // 丢掉一种可能性。
-                arrayOf(Spec.K_POI_GUESS, "querycard", "commonnearbyrecomm"),
-                arrayOf(Spec.K_POI_REC, "surroundingrecom"),
-                arrayOf(Spec.K_POI_CARDS, "mediafeedcard"),
+                // 22.3.0 真机实证（#73）：
+                //   ampicquerycard       = 「AI推荐·为你整理出以下行前实用信息 / 你可能想搜 + 问一问」
+                //   recommendaicard      = 景区类 POI「AI推荐·为你找到以下值得关注的热点内容 + 问一问」
+                //   aicommentcard        = 「AI总结」（commentareacard 为真实用户评论，保留）
+                //   mediaslidenewcardv2  = 「AI推荐」下方横向 UGC 攻略卡片流
+                //   hotelnearbyhotsale2  = 「✦ 附近酒店推荐」
+                //   hotelbookingsuite    = 「附近酒景套餐推荐 / 预售套餐」
+                //   detailpagebanner     = 底部「开通商户年付最高返300 / 借款」推广横幅
+                arrayOf(Spec.K_POI_GUESS, "querycard", "commonnearbyrecomm", "ampicquerycard", "recommendaicard", "aicommentcard"),
+                arrayOf(Spec.K_POI_REC, "surroundingrecom", "hotelnearbyhotsale2", "hotelbookingsuite"),
+                arrayOf(Spec.K_POI_CARDS, "mediafeedcard", "mediaslidenewcardv2"),
                 arrayOf(Spec.K_POI_HOUSE, "houseabout", "housebasenew"),
                 arrayOf(Spec.K_POI_ESTATE, "houseaboutheat"),
                 arrayOf(Spec.K_POI_LIFE, "cityservice"),
                 // 运营/推广位：带「广告」角标的热门服务推荐、商户招募、流量包、好车推荐、同类好店，
-                // 以及住宅小区页的三个房产导流块（价格卡 / 购房群 / 咨询顾问）。
+                // 底部商户年付/金融横幅（detailpagebanner），以及住宅小区页的房产导流块。
                 arrayOf(Spec.K_POI_MISC, "adcpccard", "businesssettled", "liuliangbaozhuanshu",
-                        "nearbycarsale", "meglocalrelated",
+                        "nearbycarsale", "meglocalrelated", "detailpagebanner",
                         "housephoneeventbus", "goldhousenewlayout", "housewechat", "houseconsultant",
                         // 「周边配套」（地图 + 交通/医院/餐饮/购物/学校 tab）：用户明确要求去掉。
                         "housenearby",
@@ -420,7 +428,7 @@ class BaiduPoiAds private constructor() {
             val cached = PREPARED[key]
             if (cached != null) {
                 val dir = File(cached)
-                val bad = check(dir, key, fingerprint)
+                val bad = check(dir, key, fingerprint, web)
                 if (bad == null) {
                     logCache(true, "memory", key)
                     LIVE.add(dir.absolutePath)
@@ -436,7 +444,7 @@ class BaiduPoiAds private constructor() {
             }
             val base = File(app.cacheDir, "nkpoi").canonicalFile
             val out = File(base, key.substring(0, 32))
-            val bad = check(out, key, fingerprint)
+            val bad = check(out, key, fingerprint, web)
             if (bad == null) {
                 PREPARED[key] = out.absolutePath
                 LIVE.add(out.absolutePath)
@@ -453,14 +461,26 @@ class BaiduPoiAds private constructor() {
             }
 
             mkdirs(base)
+            // 确保原模板的 cards/ 目录已存在，供缓存副本符号链接直通。
+            // 首次打开详情页时 component3 尚未下完 cards/*.umd.min.js；若静态复制空目录，
+            // 100ms 后宿主把卡片下到原 web/cards/ 里，WebView 从缓存副本读 cards/ 会 404 → 整页白屏！
+            val webCards = File(web, "cards")
+            if (!webCards.exists()) webCards.mkdirs()
             val temp = File(base, key.substring(0, 32) + "-" + android.os.Process.myPid()
                     + "-" + System.nanoTime())
             var published = false
             try {
                 mkdirs(temp)
-                val copied = copyTree(web, temp, 0L)
+                var copied = copyTree(web, temp, 0L, web)
                 if (copied > MAX_BYTES) throw IOException("Template too large")
-                verifyCopy(web, temp)                       // 逐文件核对长度，半截副本当场发现
+                verifyCopy(web, temp, web)                  // 逐文件核对长度，半截副本当场发现
+                val linkedCards = linkCardsDir(webCards, File(temp, "cards"))
+                if (!linkedCards && webCards.isDirectory) {
+                    val dstCards = File(temp, "cards")
+                    mkdirs(dstCards)
+                    copied = copyTree(webCards, dstCards, copied, null)
+                    verifyCopy(webCards, dstCards, null)
+                }
                 val copiedApp = File(temp, "js/" + appJs.name)
                 val original = read(copiedApp)
                 val patched = patch(original, names, renderedChannel())
@@ -479,7 +499,7 @@ class BaiduPoiAds private constructor() {
                 PREPARED[key] = out.absolutePath
                 LIVE.add(out.absolutePath)
                 H.log("event=poi_ad_prepare template=" + web.name + " bytes=" + copied
-                        + " cards=" + names.size + " key=" + key.substring(0, 12))
+                        + " cards=" + names.size + " link=" + linkedCards + " key=" + key.substring(0, 12))
             } finally {
                 if (!published) deleteTree(temp)            // 失败不留垃圾，也不留半成品
             }
@@ -487,12 +507,36 @@ class BaiduPoiAds private constructor() {
             return out
         }
 
+        private fun linkCardsDir(webCards: File, dstCards: File): Boolean {
+            return try {
+                android.system.Os.symlink(webCards.canonicalPath, dstCards.absolutePath)
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        private fun isSymlink(file: File): Boolean {
+            return try {
+                val st = android.system.Os.lstat(file.path)
+                android.system.OsConstants.S_ISLNK(st.st_mode)
+            } catch (_: Throwable) {
+                try {
+                    val parent = file.parentFile
+                    val resolved = if (parent == null) file else File(parent.canonicalFile, file.name)
+                    resolved.canonicalFile != resolved.absoluteFile
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+        }
+
         /**
          * 校验一份缓存目录是否**可用**。
          *
          * @return {@code null} 表示可用；否则返回不可用的原因（进日志）
          */
-        private fun check(dir: File?, key: String, fingerprint: String): String? {
+        private fun check(dir: File?, key: String, fingerprint: String, web: File): String? {
             if (dir == null || !dir.isDirectory) return "no_dir"
             val ok = File(dir, ".mc-ok")
             if (!ok.isFile) return "no_marker"
@@ -507,6 +551,17 @@ class BaiduPoiAds private constructor() {
             if (key != lines[1].trim()) return "key"
             // 模板内容变了 ⇒ 这份副本是按旧模板打的，注入点可能对不上 ⇒ 必须重建
             if (fingerprint != lines[2].trim()) return "stale_template"
+            val cards = File(dir, "cards")
+            if (!cards.isDirectory) return "no_cards_dir"
+            if (isSymlink(cards)) {
+                try {
+                    val webCards = File(web, "cards")
+                    if (!webCards.exists()) webCards.mkdirs()
+                    if (cards.canonicalFile != webCards.canonicalFile) return "cards_link_target"
+                } catch (_: Throwable) {
+                    return "cards_link_broken"
+                }
+            }
             val appJs = findAppJs(dir)
             if (appJs == null) return "no_appjs"
             try {
@@ -524,13 +579,14 @@ class BaiduPoiAds private constructor() {
          * runtime 目录，我们恰好赶上它写到一半，于是复制出一份缺文件的目录、还写上了
          * `.mc-ok`。这一步让那种情况当场失败并降级到原模板，而不是发布出去。
          */
-        private fun verifyCopy(source: File, target: File) {
+        private fun verifyCopy(source: File, target: File, skipCardsRoot: File?) {
             val children = source.listFiles() ?: throw IOException("Cannot list source")
             for (child in children) {
+                if (skipCardsRoot != null && source == skipCardsRoot && "cards" == child.name) continue
                 val copy = File(target, child.name)
                 if (child.isDirectory) {
                     if (!copy.isDirectory) throw IOException("Missing dir " + child.name)
-                    verifyCopy(child, copy)
+                    verifyCopy(child, copy, skipCardsRoot)
                 } else if (child.isFile) {
                     if (!copy.isFile || copy.length() != child.length()) {
                         throw IOException("Short copy " + child.name)
@@ -594,6 +650,8 @@ class BaiduPoiAds private constructor() {
             val children = dir.listFiles()
             if (children == null) return
             for (child in children) {
+                // cards/ 通过符号链接直通原目录，服务端热更卡片时不触发整份缓存重建
+                if (dir == root && "cards" == child.name) continue
                 val rel = child.absolutePath.substring(root.absolutePath.length)
                 if (child.isDirectory) collect(root, child, out)
                 else if (child.isFile) out.add(rel + "|" + child.length())
@@ -641,6 +699,12 @@ class BaiduPoiAds private constructor() {
 
         private fun deleteTree(file: File?) {
             if (file == null) return
+            // 符号链接绝对不能递归（否则会删掉宿主原 running/web/cards/ 里的文件），仅删链接本身！
+            if (isSymlink(file)) {
+                //noinspection ResultOfMethodCallIgnored
+                file.delete()
+                return
+            }
             val children = file.listFiles()
             if (children != null) for (child in children) deleteTree(child)
             //noinspection ResultOfMethodCallIgnored
@@ -685,15 +749,17 @@ class BaiduPoiAds private constructor() {
             digest.update(0.toByte())
         }
 
-        /** 递归复制（只复制普通文件与目录，符号链接跳过）。返回累计字节数。 */
-        private fun copyTree(source: File, target: File, total: Long): Long {
+        /** 递归复制（只复制普通文件与目录，符号链接与顶层 cards 跳过）。返回累计字节数。 */
+        private fun copyTree(source: File, target: File, total: Long, skipCardsRoot: File?): Long {
             var acc = total
             val children = source.listFiles() ?: throw IOException("Cannot list " + source.name)
             for (child in children) {
+                if (skipCardsRoot != null && source == skipCardsRoot && "cards" == child.name) continue
+                if (isSymlink(child)) continue
                 val destination = File(target, child.name)
                 if (child.isDirectory) {
                     mkdirs(destination)
-                    acc = copyTree(child, destination, acc)
+                    acc = copyTree(child, destination, acc, skipCardsRoot)
                 } else if (child.isFile) {
                     acc += child.length()
                     if (acc > MAX_BYTES) throw IOException("Template too large")
@@ -797,11 +863,13 @@ class BaiduPoiAds private constructor() {
                     .append(";}catch(e){}};")
             out.append("window.__mcFN=function(l){try{")
             out.append("if(!l||!l.length)return l;var o=[];")
-            out.append("var take=function(c,flat){var n=(c&&c.card_info&&c.card_info.name)||'';")
+            out.append("var take=function(c,flat){var n1=(c&&c.card_info&&c.card_info.name)||'';")
+            out.append("var n2=(c&&c.info&&c.info.id)||'';var n=n1||n2;")
             // __mcG/__mcF 记录「检查过」（过滤前），__mcR 记录「留下了」（过滤后）。
             // 三者的差集才是「我们漏了什么」的精确来源 —— 详见 docs/POI-CARD-READBACK.md。
-            out.append("if(n)(flat?window.__mcF:window.__mcG)[n]=1;")
-            out.append("var k=!window.__mcB[n];if(k&&n)window.__mcR[n]=1;return k;};")
+            out.append("if(n1)(flat?window.__mcF:window.__mcG)[n1]=1;")
+            out.append("if(n2&&n2!==n1)(flat?window.__mcF:window.__mcG)[n2]=1;")
+            out.append("var k=!(window.__mcB[n1]||window.__mcB[n2]);if(k&&n)window.__mcR[n]=1;return k;};")
             out.append("for(var i=0;i<l.length;i++){var g=l[i];if(!g)continue;var cs=g.groupCards;")
             out.append("if(cs&&cs.length){var k=[];for(var j=0;j<cs.length;j++){if(take(cs[j],false))k.push(cs[j]);}")
             out.append("if(!k.length)continue;")           // 整组被摘空 ⇒ 连组壳一起丢掉，不留白
@@ -819,30 +887,43 @@ class BaiduPoiAds private constructor() {
          * 压缩产物每次发版都会把 {@code r}/{@code o} 换个字母。
          */
         private fun inject(source: String, method: String, vararg props: String): String {
-            val index = source.indexOf(method + ":function(")
-            if (index < 0) return source
-            val end = source.indexOf(';', index)          // "var a=t||{},n=a.tabs,...;"
-            if (end < 0 || end - index > 400) return source
-            val decl = source.substring(index, end)
-            val calls = StringBuilder()
-            for (prop in props) {
-                val at = decl.indexOf(prop)
-                if (at < 0) continue
-                // 声明形如 "var a=t||{},n=a.tabs,r=a.groupDataList,o=a.cards"：
-                // prop 左边是接收者（a.），真正的目标变量在最近一个 '=' 的左边。
-                val eq = decl.lastIndexOf('=', at)
-                if (eq < 1) continue
-                var start = eq - 1
-                while (start >= 0 && isIdent(decl[start])) start--
-                val variable = decl.substring(start + 1, eq)
-                if (variable.isEmpty() || !Character.isJavaIdentifierStart(variable[0])) continue
-                if (calls.indexOf(variable + "=window.__mcFN(") >= 0) continue
-                if (calls.length > 0) calls.append(',')
-                calls.append(variable).append("=window.__mcFN(").append(variable).append(')')
+            val needle = method + ":function("
+            var out = source
+            var from = 0
+            while (from < out.length) {
+                val index = out.indexOf(needle, from)
+                if (index < 0) break
+                val end = out.indexOf(';', index)          // "var a=t||{},n=a.tabs,...;"
+                if (end < 0 || end - index > 400) {
+                    from = index + needle.length
+                    continue
+                }
+                val decl = out.substring(index, end)
+                val calls = StringBuilder()
+                for (prop in props) {
+                    val at = decl.indexOf(prop)
+                    if (at < 0) continue
+                    // 声明形如 "var a=t||{},n=a.tabs,r=a.groupDataList,o=a.cards"：
+                    // prop 左边是接收者（a.），真正的目标变量在最近一个 '=' 的左边。
+                    val eq = decl.lastIndexOf('=', at)
+                    if (eq < 1) continue
+                    var start = eq - 1
+                    while (start >= 0 && isIdent(decl[start])) start--
+                    val variable = decl.substring(start + 1, eq)
+                    if (variable.isEmpty() || !Character.isJavaIdentifierStart(variable[0])) continue
+                    if (calls.indexOf(variable + "=window.__mcFN(") >= 0) continue
+                    if (calls.length > 0) calls.append(',')
+                    calls.append(variable).append("=window.__mcFN(").append(variable).append(')')
+                }
+                if (calls.length == 0) {
+                    from = end + 1
+                    continue
+                }
+                val hook = ";try{" + calls + ";window.__mcStr();}catch(x){}"
+                out = out.substring(0, end) + hook + out.substring(end)
+                from = end + hook.length + 1
             }
-            if (calls.length == 0) return source
-            val hook = ";try{" + calls + ";window.__mcStr();}catch(x){}"
-            return source.substring(0, end) + hook + source.substring(end)
+            return out
         }
 
         private fun isIdent(c: Char): Boolean {

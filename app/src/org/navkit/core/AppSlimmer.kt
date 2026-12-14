@@ -33,7 +33,8 @@ object AppSlimmer {
         "baseline", "vmap", "vmp", "offlinemap", "offline", "mapdata",
         "3dmodel", "navi", "route", "favorite", "fav", "account",
         "login", "token", "cookie", "content.db", "style_",
-        "map_assets", "res", "ajx", "talos", "kuikly"
+        "map_assets", "res", "ajx", "talos", "kuikly",
+        "lspatch", "hebi", "location", "amaplocation", "offlinemap_lite"
     )
 
     private val SAFE_CACHE_DIRS = arrayOf(

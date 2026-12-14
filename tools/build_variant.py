@@ -139,6 +139,7 @@ FLOATING_REQUIRED = (
     b"Lorg/navkit/core/PaymentUiPolicy;",
     b"Lorg/navkit/core/AppSlimmer;",
     b"Lorg/navkit/core/ConfigBackup;",
+    b"Lorg/navkit/core/LspatchOriginGuard;",
 )
 
 # ---- the vendor allow-list, checked in the compiled DEX ---------------------
@@ -356,6 +357,8 @@ TARGETS = {
             b"Lorg/navkit/bgeo/BaiduHomeReselect;",
             b"Lorg/navkit/bgeo/BaiduPower;",
             b"Lorg/navkit/bgeo/BaiduPoiLayer;",
+            b"Lorg/navkit/bgeo/BaiduPoiMapAds;",
+            b"Lorg/navkit/bgeo/BaiduSandboxKeepAlive;",
             b"Lorg/navkit/bgeo/BaiduPayment;",
             # 百度侧唯一的配置后端。它没了 ⇒ 面板每个开关都只能退回远端通道 ⇒
             # 服务没绑上就是"只读"，这正是 2.2.8 用户报的那一条。
@@ -944,9 +947,15 @@ def main() -> int:
     ap.add_argument("--Javac", type=Path, default=Path(os.environ.get("JAVA_HOME", "")) / "bin" / "javac")
     ap.add_argument("--Jar", type=Path, default=Path(os.environ.get("JAVA_HOME", "")) / "bin" / "jar")
     ap.add_argument("--AndroidSdk", type=Path,
-                    default=Path(os.environ.get("ANDROID_SDK_ROOT")
-                                 or os.environ.get("ANDROID_HOME")
-                                 or Path(os.environ.get("LOCALAPPDATA", "")) / "Android" / "Sdk"))
+                    default=next(
+                        (p for p in (
+                            Path(os.environ["ANDROID_SDK_ROOT"]) if os.environ.get("ANDROID_SDK_ROOT") else None,
+                            Path(os.environ["ANDROID_HOME"]) if os.environ.get("ANDROID_HOME") else None,
+                            Path(os.environ.get("LOCALAPPDATA", "")) / "Android" / "Sdk",
+                            Path(r"C:\AndroidSDK"),
+                        ) if p is not None and p.is_dir()),
+                        Path(os.environ.get("LOCALAPPDATA", "")) / "Android" / "Sdk",
+                    ))
     ap.add_argument("--BuildToolsVersion", default="35.0.0", help="validated production toolchain (default: 35.0.0)")
     ap.add_argument("--LspatchJar", type=Path)
     ap.add_argument("--CacheDirectory", type=Path)
@@ -1318,12 +1327,17 @@ def verify(apk: Path, original: Path, module: Path, bypass: int,
         if cfg.get("sigBypassLevel") != bypass:
             raise ValueError("signature bypass mismatch")
         entry = z.getinfo(ORIGINAL_ENTRY)
-        if entry.compress_type != zipfile.ZIP_STORED or entry.file_size != entry.compress_size:
-            raise ValueError("nested original must be STORED")
-        with apk.open("rb") as src:
-            src.seek(local_data_offset(apk, entry))
-            if stream_sha256(src, entry.file_size) != sha256(original):
-                raise ValueError("original host APK not preserved byte-for-byte")
+        if entry.compress_type == zipfile.ZIP_STORED and entry.file_size == entry.compress_size:
+            with apk.open("rb") as src:
+                src.seek(local_data_offset(apk, entry))
+                orig_sha = stream_sha256(src, entry.file_size)
+        elif check_compat and entry.compress_type == zipfile.ZIP_DEFLATED:
+            with z.open(entry) as src:
+                orig_sha = stream_sha256(src, entry.file_size)
+        else:
+            raise ValueError(f"unsupported nested original compression: method={entry.compress_type}")
+        if orig_sha != sha256(original):
+            raise ValueError("original host APK not preserved byte-for-byte")
         mods = [x for x in z.namelist() if x.startswith("assets/lspatch/modules/")]
         if mods != [MODULE_ENTRY]:
             raise ValueError(f"unexpected embedded modules: {mods}")

@@ -22,6 +22,7 @@ class BaiduSearchAds private constructor() {
         @JvmStatic
         fun install(loader: ClassLoader) {
             installRankingList(loader)
+            installSugPromoFilter(loader)
             val version = org.navkit.core.Compatibility.packageInfo(loader, MainHook.PKG_BMAP)
             // 22.0.0 (1650) 起生效。旧写法是 `versionCode == 1650`，等于 22.0.40 /
             // 22.0.50 / 22.1.0 整段被跳过 —— 搜索框那一栏的推广就是这么漏出来的
@@ -135,6 +136,142 @@ class BaiduSearchAds private constructor() {
                     return output
                 }
             })
+        }
+
+        private val SUG_PROMO_KEYS = arrayOf(
+            "问一问AI", "问一问", "立即查看", "附近酒店", "特价房", "订酒店",
+            "aimode", "ai_chat", "ai_ask", "ai_guide", "aiguide", "ask_ai",
+            "hotel", "游玩攻略", "最佳路线", "帮我介绍"
+        )
+
+        /**
+         * 搜索下拉联想列表推广/AI行清理（#73）：
+         * 过滤掉「xx附近酒店 立即查看 >」与「问一问AI >」动态卡及酒店预订卡（type=20），
+         * 在 {@code PoiSugPresenter.addSugListBackground(List)} 之前原地摘除，
+         * 保留全部真实地点联想并让宿主自动重算圆角。
+         */
+        @JvmStatic
+        private fun installSugPromoFilter(loader: ClassLoader) {
+            val sugPresenter = H.cls(loader, "com.baidu.baidumaps.poi.newpoi.home.uicomponent.sug.PoiSugPresenter")
+            val uiModel = H.cls(loader, "com.baidu.baidumaps.poi.newpoi.home.uicomponent.sug.PoiSugUIModel")
+            val baseModel = H.cls(loader, "com.baidu.baidumaps.poi.model.PoiSugModel")
+            val poiElement = H.cls(loader, "com.baidu.entity.pb.SusvrResponse\$PoiElement")
+            if (sugPresenter == null || uiModel == null || baseModel == null) return
+
+            val typeField: Field? = try {
+                baseModel.getDeclaredField("type").apply { isAccessible = true }
+            } catch (_: Throwable) { null }
+            val itemField: Field? = try {
+                baseModel.getDeclaredField("item").apply { isAccessible = true }
+            } catch (_: Throwable) { null }
+            val titleField: Field? = try {
+                baseModel.getDeclaredField("title").apply { isAccessible = true }
+            } catch (_: Throwable) { null }
+            val isHotelM = try {
+                uiModel.getMethod("isHotelInCard")
+            } catch (_: Throwable) { null }
+            val dynamicDataM = try {
+                poiElement?.getMethod("getDynamicCardData")
+            } catch (_: Throwable) { null }
+            val uidM = try {
+                poiElement?.getMethod("getUid")
+            } catch (_: Throwable) { null }
+            val toBytesM = try {
+                poiElement?.getMethod("toByteArray")
+            } catch (_: Throwable) { null }
+            if (typeField == null) return
+
+            val logs = AtomicInteger()
+            BaiduHooks.hook(sugPresenter, "addSugListBackground", "baidu_sug_promo_filter",
+                object : XposedInterface.Hooker {
+                    override fun intercept(chain: XposedInterface.Chain): Any? {
+                        val raw = chain.getArg(0)
+                        if (raw is MutableList<*> && raw.isNotEmpty()) {
+                            var dropped = 0
+                            try {
+                                val it = raw.iterator()
+                                while (it.hasNext()) {
+                                    val row = it.next() ?: continue
+                                    if (isSugPromo(row, typeField, itemField, titleField, isHotelM, dynamicDataM, uidM, toBytesM)) {
+                                        it.remove()
+                                        dropped++
+                                    }
+                                }
+                            } catch (_: Throwable) {}
+                            if (dropped > 0 && logs.getAndIncrement() < 8) {
+                                H.log("event=baidu_sug_promo_drop dropped=$dropped kept=${raw.size}")
+                            }
+                        }
+                        return chain.proceed()
+                    }
+                }, java.util.List::class.java)
+        }
+
+        private fun unescapeUnicode(raw: String): String {
+            if (raw.indexOf("\\u") < 0) return raw
+            val sb = StringBuilder(raw.length)
+            var i = 0
+            val n = raw.length
+            while (i < n) {
+                if (i + 5 < n && raw[i] == '\\' && raw[i + 1] == 'u') {
+                    val hex = raw.substring(i + 2, i + 6)
+                    val code = hex.toIntOrNull(16)
+                    if (code != null) {
+                        sb.append(code.toChar())
+                        i += 6
+                        continue
+                    }
+                }
+                sb.append(raw[i])
+                i++
+            }
+            return sb.toString()
+        }
+
+        private fun matchesSugPromo(text: String?): Boolean {
+            if (text.isNullOrEmpty()) return false
+            val decoded = unescapeUnicode(text)
+            for (k in SUG_PROMO_KEYS) {
+                if (decoded.indexOf(k) >= 0) return true
+            }
+            return false
+        }
+
+        private fun isSugPromo(
+            row: Any,
+            typeField: Field,
+            itemField: Field?,
+            titleField: Field?,
+            isHotelM: java.lang.reflect.Method?,
+            dynamicDataM: java.lang.reflect.Method?,
+            uidM: java.lang.reflect.Method?,
+            toBytesM: java.lang.reflect.Method?
+        ): Boolean {
+            val t = try { typeField.getInt(row) } catch (_: Throwable) { -1 }
+            if (t == 20) return true
+            if (isHotelM != null && row.javaClass.name.endsWith("PoiSugUIModel")) {
+                val hotel = try { isHotelM.invoke(row) as? Boolean ?: false } catch (_: Throwable) { false }
+                if (hotel) return true
+            }
+            val item = if (itemField != null) try { itemField.get(row) } catch (_: Throwable) { null } else null
+            if (item != null) {
+                val dyn = if (dynamicDataM != null) try { dynamicDataM.invoke(item) as? String } catch (_: Throwable) { null } else null
+                if (!dyn.isNullOrEmpty()) {
+                    // 动态渲染卡片（不依赖硬编码 elementType，同时兼容 JSON \uXXXX 转义）
+                    if (matchesSugPromo(dyn)) return true
+                }
+                val uid = if (uidM != null) try { uidM.invoke(item) as? String } catch (_: Throwable) { null } else null
+                // 无真实 POI uid 的动态/AI/推广建议项，检查序列化体及标题
+                if (uid.isNullOrEmpty() && t != 5 && t != 6 && t != 7 && t != 15 && t != 19) {
+                    val title = if (titleField != null) try { titleField.get(row) as? String } catch (_: Throwable) { null } else null
+                    if (matchesSugPromo(title)) return true
+                    val bytes = if (toBytesM != null) try { toBytesM.invoke(item) as? ByteArray } catch (_: Throwable) { null } else null
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        if (matchesSugPromo(String(bytes, java.nio.charset.StandardCharsets.UTF_8))) return true
+                    }
+                }
+            }
+            return false
         }
 
         @Throws(IllegalAccessException::class)

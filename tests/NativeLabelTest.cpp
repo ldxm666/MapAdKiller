@@ -106,6 +106,29 @@ static void tests(){
     check(!poiCatalogue(conflicting.data(),conflicting.size(),untouched),"ambiguous subkey catalogue fails open");
     check(poiCategory(0x14f00000)==(1u<<5) && poiCategory(0x14d00000)==(1u<<7),"verified alternate business families covered");
     check(poiCategory(0x14800000)==0 && poiCategory(0x15000000)==0,"unverified and geographic families preserved");
+    // Issue #65 regression: companion lane-marking overlay (_sl_) continues state IDs right
+    // after the base scene (e.g. 1101..1140) and draw IDs shortly after (10200..10300).
+    // Cloned hidden-POI IDs must never collide with companion _sl_ IDs even without explicit floors,
+    // and must also honor explicit companion ceilings when supplied.
+    {
+        Bytes laneOverlay,laneGroup;
+        message(laneGroup,2,state(1101,10200));message(laneGroup,2,state(1140,10300));
+        message(laneGroup,5,draw(10200));message(laneGroup,5,draw(10300));
+        message(laneOverlay,1,group(8,laneGroup));
+        uint32_t slMinState=1,slMinDraw=1;
+        check(reserveIds(laneOverlay.data(),laneOverlay.size(),slMinState,slMinDraw),"companion _sl_ bounds parse");
+        check(slMinState==1141 && slMinDraw==10301,"companion _sl_ exact next IDs extracted");
+        Bytes scene=fixture(),sceneOut;int sceneChanged=0;
+        check(amap(scene.data(),scene.size(),sceneOut,sceneChanged),"scene with headroom transforms");
+        auto pts=child(child(sceneOut,1),3);
+        auto clonedSt=value(child(pts,2,1),1),clonedDr=value(child(pts,5,1),1);
+        check(clonedSt>=1101+kLaneOverlayStateHeadroom && clonedSt>1140,"cloned state ID leaves headroom past companion _sl_ lane states");
+        check(clonedDr>=10101+kLaneOverlayDrawHeadroom && clonedDr>10300,"cloned draw ID leaves headroom past companion _sl_ lane draws");
+        sceneOut.clear();sceneChanged=0;
+        check(amap(scene.data(),scene.size(),sceneOut,sceneChanged,nullptr,1,nullptr,9000,350000),"explicit companion ceilings honored");
+        pts=child(child(sceneOut,1),3);
+        check(value(child(pts,2,1),1)>=9000 && value(child(pts,5,1),1)>=350000,"cloned IDs respect explicit companion floors");
+    }
     std::printf("NativeLabelTest OK assertions=%d\n",assertions);
 }
 static Bytes read(const char *path){std::ifstream f(path,std::ios::binary);check(bool(f),"input opens");return Bytes(std::istreambuf_iterator<char>(f),{});}

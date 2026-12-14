@@ -26,21 +26,42 @@ object TmapMapIcons {
         val base = H.cls(cl, BASE)
         H.hookAll(base, "showViews", "tmap_mapicons_show", after)
         H.hookAll(base, "setToolBarElementVisible", "tmap_mapicons_layout", after)
-        H.hookSig(H.cls(cl, TOOLBAR), "setVisible", "tmap_mapicons_bar",
+        val barCls = H.cls(cl, TOOLBAR)
+        H.hookSig(barCls, "setVisible", "tmap_mapicons_bar",
             object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
-                    if (Cfg.visible(Spec.K_MAP_ICONS)) return chain.proceed()
+                    val selfBar = chain.getThisObject() as? View
+                    if (Cfg.visible(Spec.K_MAP_ICONS)) {
+                        val r = chain.proceed()
+                        if (selfBar != null) TmapEntry.bindToolBar(selfBar)
+                        return r
+                    }
                     val target = chain.getArg(0) as? View ?: return chain.proceed()
                     val requested = chain.getArg(1) as? Int ?: return chain.proceed()
-                    val baseView = baseOf(chain.getThisObject() as? View) ?: return chain.proceed()
-                    if (keepToolBarForEntry(baseView, target))
-                        return chain.proceed()
+                    val baseView = baseOf(selfBar) ?: return chain.proceed()
+                    if (keepToolBarForEntry(baseView, target)) {
+                        val r = chain.proceed()
+                        if (selfBar != null) TmapEntry.bindToolBar(selfBar)
+                        return r
+                    }
                     if (H.call(baseView, "isHomePage") != true)
                         return chain.proceed()
                     hidden[target] = requested
-                    return chain.proceed(arrayOf<Any?>(target, View.GONE))
+                    val r = chain.proceed(arrayOf<Any?>(target, View.GONE))
+                    if (selfBar != null) TmapEntry.bindToolBar(selfBar)
+                    return r
                 }
             }, View::class.java, Integer.TYPE)
+        H.hookSig(barCls, "setNightMode", "tmap_toolbar_night",
+            object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    val result = chain.proceed()
+                    val bar = chain.getThisObject() as? View
+                    val night = chain.getArg(0) as? Boolean
+                    if (bar != null) TmapEntry.bindToolBar(bar, night)
+                    return result
+                }
+            }, java.lang.Boolean.TYPE)
     }
 
     private fun baseOf(start: View?): View? {
@@ -73,18 +94,19 @@ object TmapMapIcons {
                 if (resolved != null) slots[i] = WeakReference(resolved)
             }
         }
-        slots[0]?.get()?.let { TmapEntry.bindToolBar(it) }
         val hide = !Cfg.visible(Spec.K_MAP_ICONS) && H.call(base, "isHomePage") == true
-        if (!hide && hidden.isEmpty()) return
-        for (ref in slots) {
-            val view = ref?.get() ?: continue
-            if (hide && !keepToolBarForEntry(base, view)) {
-                if (view.visibility != View.GONE) {
-                    if (!hidden.containsKey(view)) hidden[view] = view.visibility
-                    view.visibility = View.GONE
-                }
-            } else restore(view)
+        if (hide || hidden.isNotEmpty()) {
+            for (ref in slots) {
+                val view = ref?.get() ?: continue
+                if (hide && !keepToolBarForEntry(base, view)) {
+                    if (view.visibility != View.GONE) {
+                        if (!hidden.containsKey(view)) hidden[view] = view.visibility
+                        view.visibility = View.GONE
+                    }
+                } else restore(view)
+            }
         }
+        slots[0]?.get()?.let { TmapEntry.bindToolBar(it) }
     }
 
     private fun restore(view: View) {

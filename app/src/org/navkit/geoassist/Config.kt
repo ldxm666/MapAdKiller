@@ -320,6 +320,9 @@ object Config {
                     refreshFlags()
                     if (key == K_AMAP_FPS_ON || key == K_AMAP_FPS_TARGET || key == null) AmapFpsCap.invalidate()
                     if (key == null || key == K_AMAP_FPS_ON || key == K_AMAP_BUILDING_ON) MainHook.ensureAmapExperimentalHooks()
+                    if (key == null || key == K_MAP_POI || key.startsWith("map_poi_")) {
+                        try { org.navkit.core.NativeLabelAssets.refresh() } catch (_: Throwable) {}
+                    }
                     if (key == K_NAVI_INFO_PERCENT || key == null) AmapNaviScale.refresh()
                     AmapTabLayout.refresh(key)
                     AmapNativeHome.onConfigChanged(key)
@@ -469,6 +472,9 @@ object Config {
         refreshFlags()
         if (key == null || key == K_AMAP_FPS_ON || key == K_AMAP_FPS_TARGET) AmapFpsCap.invalidate()
         if (key == null || key == K_AMAP_FPS_ON || key == K_AMAP_BUILDING_ON) MainHook.ensureAmapExperimentalHooks()
+        if (key == null || key == K_MAP_POI || key.startsWith("map_poi_")) {
+            try { org.navkit.core.NativeLabelAssets.refresh() } catch (_: Throwable) {}
+        }
         AmapTabLayout.refresh(key)
         if (key == null || key == K_NAVI_INFO_PERCENT) AmapNaviScale.refresh()
         AmapNativeHome.onConfigChanged(key)
@@ -494,7 +500,9 @@ object Config {
         // 实验特性默认关。放在这里而不是只在读取点判断，是因为面板画开关走的也是
         // visible() —— 少了这一行，开关会显示"开"而实现其实一条 hook 都没装。
         // 激进 ACCS 长连接拦截默认关闭：开启会切断手车互联 / 多设备互联 / 家人地图 / 部分语音通道。
-        if (K_PUSH_KILL_OFF == key || K_PUSH_HARD_OFF == key) return false
+        // LotusPool 云控调度池与 WorkManager 周期任务默认关闭拦截（放行）：避免干扰定位云控配置更新与离线地图后台续传。
+        if (K_PUSH_KILL_OFF == key || K_PUSH_HARD_OFF == key
+                || K_SUBPROC_LOTUSPOOL_OFF == key || K_SUBPROC_JOB_OFF == key) return false
         if (K_AMAP_FPS_ON == key || K_AMAP_BUILDING_ON == key || K_VOICE_CLASSIC == key) return false
         if (K_DEBUG_LOG == key || K_TOOLS_ALLOWLIST == key || K_MAP_POI == key
                 || K_TOOL_COLOR_ICON == key || K_PLACE_RECOMMEND == key) return false

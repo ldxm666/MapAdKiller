@@ -1,8 +1,22 @@
 from pathlib import Path
-import subprocess, tempfile, concurrent.futures, sys
+import os, subprocess, tempfile, concurrent.futures, sys
 
 ROOT=Path(__file__).resolve().parent
-NDK=Path(r'C:\Users\Administrator\AppData\Local\Android\Sdk\ndk\26.3.11579264')
+def _find_ndk():
+    candidates = [
+        os.environ.get('ANDROID_NDK_HOME'),
+        os.environ.get('ANDROID_NDK_ROOT'),
+        r'C:\Users\Administrator\AppData\Local\Android\Sdk\ndk\26.3.11579264',
+        r'D:\android-ndk-r27d',
+    ]
+    for root in (Path(r'C:\AndroidSDK\ndk'), Path(r'C:\Users\Administrator\AppData\Local\Android\Sdk\ndk')):
+        if root.is_dir():
+            candidates.extend(sorted((str(p) for p in root.iterdir() if p.is_dir()), reverse=True))
+    for c in candidates:
+        if c and (Path(c)/'toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe').is_file():
+            return Path(c)
+    raise RuntimeError('Android NDK not found; set ANDROID_NDK_HOME')
+NDK=_find_ndk()
 BIN=NDK/'toolchains/llvm/prebuilt/windows-x86_64/bin'
 work=Path(tempfile.mkdtemp(prefix='navkit-native-'))
 vendor=ROOT/'vendor/zstd/lib'

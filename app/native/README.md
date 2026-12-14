@@ -6,8 +6,8 @@
 
 | 源码 | 产物 | 构建 | 用途 |
 |---|---|---|---|
-| `label_assets.cpp` + `vendor/zstd` | `libs/<4 个 abi>/libmapclean_labels.so` | `python app/native/build.py` | 改写 `map_assets/style_*X_Main` 样式 protobuf，只去兴趣点（高德/百度地图标注）。走框架的 `native_init` 内联钩子 |
-| `amap_buildings.c` | `libs/arm64-v8a/libamapbldpatch.so` | `python app/native/build_buildings.py` | 高德去建筑物。**不使用**框架钩子，只是一个带 constructor 的普通 .so，由 Java 侧 `System.load` 后自己 mprotect 改虚表 |
+| `label_assets.cpp` + `vendor/zstd` | `libs/<4 个 abi>/libnavkit_style.so` | `python app/native/build.py` | 改写 `map_assets/style_*X_Main`（`_s_` 主表）样式 protobuf，只去兴趣点并保留道路/地名/放大车道线（#65）；百度则重定向 `map.sty` 等 STY 文件。走框架的 `native_init` 内联钩子 |
+| `amap_buildings.c` | `libs/arm64-v8a/libnavkit_geom.so` | `python app/native/build_buildings.py` | 高德去建筑物。**不使用**框架钩子，只是一个带 constructor 的普通 .so，由 Java 侧 `System.load` 后自己 mprotect 改虚表 |
 
 ---
 
@@ -65,11 +65,11 @@ python elf_scan.py dis libamapr.so <vtable[4]> 8
 
 三处常量改完，同步改 `amap_buildings.c` 顶部：
 
-| 常量 | 含义 | 17.02.0.2010 |
-|---|---|---|
-| `VT_SLOT_PROCESS` | `&vtable[4]` | `0x1f40868` |
-| `FN_PROCESS` | 该槽原本指向的函数 | `0x18b17e0` |
-| `GADGET_ZERO_RET` | `mov x0,xzr; ret` 小工具 | `0xe84148` |
+| 常量 | 含义 | 17.02.0.2010 | 17.05.0.2005 | 17.06.0.2020 (国内) | 17.06.0.2022 (Play) |
+|---|---|---|---|---|---|
+| `VT_SLOT_PROCESS` | `&vtable[4]` | `0x1f40868` | `0x1fcc0f0` | `0x2061df0` | `0x2061e20` |
+| `FN_PROCESS` | 该槽原本指向的函数 | `0x18b17e0` | `0x192b9e0` | `0x19b40dc` | `0x19b40ec` |
+| `GADGET_ZERO_RET` | `mov x0,xzr; ret` 小工具 | `0xe84148` | `0xed2568` | `0xf07364` | `0xf07374` |
 
 另外两处**必须一并核对**（`FN_PROCESS_PROLOGUE` / `GADGET_WORDS`）：
 它们是槽里那个函数的前 4 条指令、以及 gadget 的 2 条指令，写死在源码里当第二重指纹。

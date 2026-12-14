@@ -1,9 +1,11 @@
 package org.navkit.core
 
+import android.content.res.Configuration
 import android.util.Log
-import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.RelativeLayout
 import android.widget.TextView
@@ -14,8 +16,9 @@ import java.lang.reflect.Modifier
 
 /**
  * 百度内置版的<b>右上角胶囊原生入口</b>：
- * 直接向原生 `RightBarDataManager` 列表末尾追加一条 `Mapadkiller` 项，
- * 在首页及巡航右上角胶囊的 `RightBarItemViewHolder` 中渲染自适应图标与点击响应。
+ * 直接向原生 `RightBarDataManager` 列表末尾追加一条 2 字短标签（「净化」）项，
+ * 沿用宿主原生的 `10dp` 字体、颜色、间距与 `26×23dp` 图标槽，同时兼容首页与巡航右栏 ViewHolder，
+ * 且跳过宿主异步占位图与埋点上报，呈现零闪烁、无违和的原生交互。
  *
  * <h3>跨变体约束</h3>
  * 本类位于 `org.navkit.core`，会编译进高德/腾讯变体中；因此所有百度类名必须以点分隔字符串动态加载，
@@ -46,9 +49,10 @@ class BaiduMineEntry private constructor() {
             "com.baidu.baidumaps.aihome.cruise.rightbar.CruiseRightBarItemViewHolder"
 
         private const val ENTRY_ID = "mapadkiller"
-        private const val ENTRY_TITLE = "Mapadkiller"
+        private const val ENTRY_TITLE = "净化"
+        private const val ICON_SIZE_DP = 21f
         private const val CUSTOM_ICON_TAG = "navkit_baidu_icon"
-        private const val TAG_ORIG_TEXT_SIZE = 0x4E4B5453 // "NKTS"
+        private const val TAG_CUSTOM_IMAGE_BOUND = 0x4E4B4249 // "NKBI"
 
         @JvmStatic
         fun install(module: XposedModule?, pkg: String?, cl: ClassLoader?) {
@@ -87,7 +91,7 @@ class BaiduMineEntry private constructor() {
 
                 Log.i(
                     TAG,
-                    "event=baidu_right_entry_installed hooks=$n dataMgr=${dataMgrCls != null} homeHolder=${homeHolderCls != null}"
+                    "event=baidu_right_entry_installed hooks=$n dataMgr=${dataMgrCls != null} homeHolder=${homeHolderCls != null} cruiseHolder=${cruiseHolderCls != null}"
                 )
             } catch (t: Throwable) {
                 Log.w(TAG, "event=baidu_right_entry_error err=" + t.javaClass.simpleName, t)
@@ -130,7 +134,9 @@ class BaiduMineEntry private constructor() {
                     writeField(model, "icon", "")
                     writeField(model, "nightIcon", "")
                     writeField(model, "onlyShowAtHome", false)
-                    list.add(model)
+                    // 紧跟「图层」之后（index 1），避免百度右侧栏在 4+ 项折叠时把入口藏进「v」折叠区
+                    val insertIdx = if (list.isNotEmpty()) 1 else 0
+                    list.add(insertIdx, model)
                 } catch (t: Throwable) {
                     Log.w(TAG, "event=baidu_right_data_append_err err=" + t.javaClass.simpleName)
                 }
@@ -140,75 +146,183 @@ class BaiduMineEntry private constructor() {
 
         private val HOLDER_UPDATE: XposedInterface.Hooker = object : XposedInterface.Hooker {
             override fun intercept(chain: XposedInterface.Chain): Any? {
-                val result = chain.proceed()
-                try {
-                    val holder = chain.thisObject ?: return result
-                    val model = chain.args.firstOrNull() ?: return result
-                    val id = readField(model, "id") as? String
-                    val textView = readField(holder, "text") as? TextView
-                    val imageContainer = readField(holder, "image") as? ViewGroup
+                val holder = chain.thisObject
+                val model = chain.args.firstOrNull()
+                val id = if (model != null) readField(model, "id") as? String else null
 
-                    if (id == ENTRY_ID) {
-                        if (textView != null) {
-                            if (textView.getTag(TAG_ORIG_TEXT_SIZE) == null) {
-                                textView.setTag(TAG_ORIG_TEXT_SIZE, java.lang.Float.valueOf(textView.textSize))
-                            }
-                            textView.text = ENTRY_TITLE
-                            textView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 7.5f)
-                            textView.maxLines = 1
-                            textView.setPadding(0, 0, 0, 0)
-                        }
-                        val tint = textView?.currentTextColor ?: 0xFF222222.toInt()
-                        if (imageContainer != null) {
-                            imageContainer.background = null
-                            imageContainer.visibility = View.VISIBLE
-                            var customIcon: ImageView? = null
-                            for (i in 0 until imageContainer.childCount) {
-                                val child = imageContainer.getChildAt(i)
-                                if (child.tag == CUSTOM_ICON_TAG && child is ImageView) {
-                                    customIcon = child
-                                } else {
-                                    child.visibility = View.GONE
-                                }
-                            }
-                            if (customIcon == null) {
-                                customIcon = ImageView(imageContainer.context).apply {
-                                    tag = CUSTOM_ICON_TAG
-                                    scaleType = ImageView.ScaleType.CENTER_INSIDE
-                                }
-                                val lp = RelativeLayout.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT
-                                ).apply {
-                                    addRule(RelativeLayout.CENTER_IN_PARENT)
-                                }
-                                imageContainer.addView(customIcon, lp)
-                            }
-                            customIcon.visibility = View.VISIBLE
-                            customIcon.scaleType = ImageView.ScaleType.CENTER_INSIDE
-                            customIcon.setImageDrawable(
-                                FloatingController.createEntryIcon(imageContainer.context, 22f, tint, tint)
-                            )
-                        }
-                    } else {
-                        if (textView != null) {
-                            val orig = textView.getTag(TAG_ORIG_TEXT_SIZE) as? Float
-                            if (orig != null) {
-                                textView.setTextSize(TypedValue.COMPLEX_UNIT_PX, orig)
-                                textView.setTag(TAG_ORIG_TEXT_SIZE, null)
-                            }
-                        }
-                        if (imageContainer != null) {
-                            for (i in 0 until imageContainer.childCount) {
-                                val child = imageContainer.getChildAt(i)
-                                child.visibility = if (child.tag == CUSTOM_ICON_TAG) View.GONE else View.VISIBLE
-                            }
+                if (holder != null && id == ENTRY_ID) {
+                    try {
+                        bindCustomHolder(holder)
+                        return null
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "event=baidu_right_bind_err err=" + t.javaClass.simpleName)
+                    }
+                }
+
+                // 复用回收的 ViewHolder 渲染百度原生项前，先还原我们隐藏/替换过的视图状态
+                if (holder != null) {
+                    try {
+                        restoreNativeHolder(holder)
+                    } catch (_: Throwable) {
+                    }
+                }
+                return chain.proceed()
+            }
+        }
+
+        private fun bindCustomHolder(holder: Any) {
+            val textView = resolveTextView(holder)
+            val imageView = resolveImageView(holder)
+            val itemView = readField(holder, "itemView") as? View
+            val favImage = invokeNoArg(holder, "getFavImage") as? View
+                ?: readField(holder, "favImage") as? View
+            val animView = invokeNoArg(holder, "getAnimView") as? View
+                ?: readField(holder, "animView") as? View
+            val redPoint = invokeNoArg(holder, "getRedPoint") as? View
+                ?: readField(holder, "redPoint") as? View
+
+            favImage?.visibility = View.GONE
+            animView?.visibility = View.GONE
+            redPoint?.visibility = View.GONE
+
+            // 严格保持宿主原生 TextView 的 10dp 字号、字重、颜色与排版，只设置 2 字中文「净化」
+            if (textView != null) {
+                textView.text = ENTRY_TITLE
+                textView.visibility = View.VISIBLE
+            }
+            itemView?.tag = ENTRY_TITLE
+            itemView?.contentDescription = "Mapadkiller 净化设置"
+
+            val ctx = imageView?.context ?: textView?.context ?: itemView?.context ?: return
+            val dark = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+            val fallbackTint = if (dark) 0xFFE8ECF2.toInt() else 0xFF333333.toInt()
+            val tint = textView?.currentTextColor ?: fallbackTint
+            val drawable = FloatingController.createEntryIcon(ctx, ICON_SIZE_DP, tint, tint)
+
+            when (imageView) {
+                is ViewGroup -> {
+                    imageView.background = null
+                    imageView.visibility = View.VISIBLE
+                    var customIcon: ImageView? = null
+                    for (i in 0 until imageView.childCount) {
+                        val child = imageView.getChildAt(i)
+                        if (child.tag == CUSTOM_ICON_TAG && child is ImageView) {
+                            customIcon = child
+                        } else {
+                            child.visibility = View.GONE
                         }
                     }
-                } catch (_: Throwable) {
+                    if (customIcon == null) {
+                        customIcon = ImageView(ctx).apply {
+                            tag = CUSTOM_ICON_TAG
+                            scaleType = ImageView.ScaleType.CENTER_INSIDE
+                        }
+                        val lp: ViewGroup.LayoutParams = when (imageView) {
+                            is RelativeLayout -> RelativeLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            ).apply {
+                                addRule(RelativeLayout.CENTER_IN_PARENT)
+                            }
+                            is FrameLayout -> FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                Gravity.CENTER
+                            )
+                            else -> ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        }
+                        imageView.addView(customIcon, lp)
+                    }
+                    customIcon.visibility = View.VISIBLE
+                    customIcon.setImageDrawable(drawable)
                 }
-                return result
+                is ImageView -> {
+                    imageView.visibility = View.VISIBLE
+                    imageView.scaleType = ImageView.ScaleType.CENTER_INSIDE
+                    imageView.setImageDrawable(drawable)
+                    imageView.setTag(TAG_CUSTOM_IMAGE_BOUND, java.lang.Boolean.TRUE)
+                }
             }
+        }
+
+        private fun restoreNativeHolder(holder: Any) {
+            val imageView = resolveImageView(holder)
+            when (imageView) {
+                is ViewGroup -> {
+                    for (i in 0 until imageView.childCount) {
+                        val child = imageView.getChildAt(i)
+                        child.visibility = if (child.tag == CUSTOM_ICON_TAG) View.GONE else View.VISIBLE
+                    }
+                }
+                is ImageView -> {
+                    if (imageView.getTag(TAG_CUSTOM_IMAGE_BOUND) == java.lang.Boolean.TRUE) {
+                        imageView.scaleType = ImageView.ScaleType.FIT_XY
+                        imageView.setImageDrawable(null)
+                        imageView.setTag(TAG_CUSTOM_IMAGE_BOUND, null)
+                    }
+                }
+            }
+        }
+
+        private fun resolveTextView(holder: Any): TextView? {
+            val viaGetter = invokeNoArg(holder, "getText") as? TextView
+            if (viaGetter != null) return viaGetter
+            val viaName = readField(holder, "text") as? TextView
+            if (viaName != null) return viaName
+            return readFieldByType(holder, TextView::class.java)
+        }
+
+        private fun resolveImageView(holder: Any): View? {
+            val viaGetter = invokeNoArg(holder, "getImage") as? View
+            if (viaGetter != null) return viaGetter
+            val viaName = readField(holder, "image") as? View
+            if (viaName != null) return viaName
+            return readFieldByType(holder, ImageView::class.java)
+        }
+
+        private fun invokeNoArg(target: Any, methodName: String): Any? {
+            var cls: Class<*>? = target.javaClass
+            while (cls != null && cls !== Any::class.java) {
+                try {
+                    val m = cls.getDeclaredMethod(methodName)
+                    m.isAccessible = true
+                    return m.invoke(target)
+                } catch (_: NoSuchMethodException) {
+                    cls = cls.superclass
+                } catch (_: Throwable) {
+                    return null
+                }
+            }
+            return null
+        }
+
+        private fun <T> readFieldByType(target: Any, wanted: Class<T>): T? {
+            var cls: Class<*>? = target.javaClass
+            while (cls != null && cls !== Any::class.java) {
+                val fields = try {
+                    cls.declaredFields
+                } catch (_: Throwable) {
+                    null
+                }
+                if (fields != null) {
+                    for (f in fields) {
+                        if (Modifier.isStatic(f.modifiers)) continue
+                        if (!wanted.isAssignableFrom(f.type)) continue
+                        try {
+                            f.isAccessible = true
+                            val v = f.get(target)
+                            if (wanted.isInstance(v)) return wanted.cast(v)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+                cls = cls.superclass
+            }
+            return null
         }
 
         private val HOLDER_CLICK: XposedInterface.Hooker = object : XposedInterface.Hooker {

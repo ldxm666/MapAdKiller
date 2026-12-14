@@ -107,6 +107,7 @@ class NativeLabelAssets private constructor() {
         @JvmStatic
         fun start(process: String, libraryDir: String?) {
             if (HOST != process && "com.baidu.BaiduMap" != process) return
+            startedProcess = process
             if (libraryDir != null && libraryDir.length > 0) nativeDirectory = libraryDir
             if (HOST == process) arm(true)
         }
@@ -121,6 +122,10 @@ class NativeLabelAssets private constructor() {
          */
         @JvmStatic
         fun refresh() {
+            // Only the AMap main process uses configure(1, mask); Baidu uses prepareBaidu().
+            // Calling arm() inside Baidu or subprocesses would lock libnavkit_style.so into
+            // host=amap and break Baidu's configureBaidu() file-mapping hook.
+            if (HOST != startedProcess) return
             arm(false)
         }
 
@@ -136,6 +141,14 @@ class NativeLabelAssets private constructor() {
             val mask = if (Vendor.baidu()) {
                 if (BaiduPanel.mapPoiVisible()) SHOW else HIDE
             } else AmapPanel.mapPoiHiddenMask()
+            // Avoid dlopen / inline-hook overhead altogether when no AMap POI hiding is requested.
+            // If the user later enables POI filtering in the panel, refresh() re-enters here and
+            // loads the library lazily.
+            if (!loaded && mask == SHOW) {
+                appliedMask = SHOW
+                Log.i(TAG, "label filter skipped: mask=0 (native library not loaded)")
+                return
+            }
             // Loading is best-effort and separate on purpose: configure() must still run when the
             // library is already mapped, and a failed load must not be allowed to skip arming.
             load()
@@ -333,6 +346,9 @@ class NativeLabelAssets private constructor() {
             }
             return null
         }
+
+        @Volatile
+        private var startedProcess: String? = null
 
         @Volatile
         private var nativeDirectory: String? = null

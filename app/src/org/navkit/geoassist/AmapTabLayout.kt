@@ -105,15 +105,7 @@ object AmapTabLayout {
             "d", "amap_tab_focus_edges", object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     val image = H.getObjectField(chain.getThisObject(), "d")
-                    if (image is View) {
-                        val lp = image.layoutParams
-                        if (lp is ViewGroup.MarginLayoutParams) {
-                            lp.leftMargin = 0
-                            lp.rightMargin = 0
-                            lp.topMargin = 0
-                            lp.bottomMargin = 0
-                        }
-                    }
+                    if (image is View) applyFocusInset(image)
                     return null
                 }
             })
@@ -125,12 +117,74 @@ object AmapTabLayout {
                     val background: View? = if (id == 0) null else view.findViewById(id)
                     if (background != null) {
                         val lp: ViewGroup.LayoutParams = background.layoutParams
-                        lp.width = ViewGroup.LayoutParams.MATCH_PARENT
-                        lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                        val inset = dp2px(view, TAB_FOCUS_INSET_DP)
+                        val hostH = View.MeasureSpec.getSize(chain.getArg(1) as Int)
+                        val defaultH = dp2px(view, TAB_BG_HEIGHT_DP)
+                        val targetH = if (hostH > inset * 2) Math.min(defaultH, hostH - inset * 2) else defaultH
+                        var changed = false
+                        if (lp.width != ViewGroup.LayoutParams.MATCH_PARENT) {
+                            lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                            changed = true
+                        }
+                        // Keep the native 51dp pill height inside the 60dp outer capsule (4.5dp
+                        // vertical inset) so its 25.5dp radius stays concentric with the 30dp
+                        // outer capsule and never overflows the rounded corners.
+                        if (lp.height != targetH) {
+                            lp.height = targetH
+                            changed = true
+                        }
+                        if (changed) background.layoutParams = lp
+                        if (background is ViewGroup) {
+                            for (i in 0 until background.childCount) {
+                                applyFocusInset(background.getChildAt(i), targetH)
+                            }
+                        }
                     }
                     return chain.proceed()
                 }
             }, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+    }
+
+    private const val TAB_BG_HEIGHT_DP = 51f
+    private const val TAB_FOCUS_INSET_DP = 4.5f
+
+    private fun dp2px(view: View, dp: Float): Int {
+        val density = view.resources?.displayMetrics?.density ?: 1f
+        return Math.round(dp * density)
+    }
+
+    /**
+     * Keep the selected focus pill concentrically inset inside the 60dp outer capsule
+     * (4.5dp on left/right matching the 4.5dp top/bottom inset from the 51dp bg layer),
+     * preventing negative host margins or zero-margin 25.5dp corners from spilling outside
+     * the 30dp outer capsule edge when tabs are hidden.
+     */
+    private fun applyFocusInset(image: View, targetHeightPx: Int = 0) {
+        val inset = dp2px(image, TAB_FOCUS_INSET_DP)
+        val lp = image.layoutParams
+        if (lp is ViewGroup.MarginLayoutParams) {
+            val needUpdate = lp.width != ViewGroup.LayoutParams.MATCH_PARENT
+                    || lp.height != ViewGroup.LayoutParams.MATCH_PARENT
+                    || lp.marginStart != inset || lp.marginEnd != inset
+                    || lp.leftMargin != inset || lp.rightMargin != inset
+                    || lp.topMargin != 0 || lp.bottomMargin != 0
+            if (needUpdate) {
+                lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                lp.setMargins(inset, 0, inset, 0)
+                lp.marginStart = inset
+                lp.marginEnd = inset
+                image.layoutParams = lp
+            }
+        }
+        val bg = image.background
+        if (bg is android.graphics.drawable.GradientDrawable) {
+            val h = if (targetHeightPx > 0) targetHeightPx else dp2px(image, TAB_BG_HEIGHT_DP)
+            val radius = h / 2f
+            if (Math.abs(bg.cornerRadius - radius) > 0.5f) {
+                bg.cornerRadius = radius
+            }
+        }
     }
 
     private fun tabId(tab: Any?): String {

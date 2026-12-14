@@ -427,14 +427,14 @@ class Spec private constructor() {
                         Cat(CAT_TOOLS, "首页工具", "打开 = 显示，关闭 = 从首页工具宫格去除；保留原有点击功能。", tools.requireNoNulls()),
                         Cat(CAT_SEARCH, "搜索区", "搜索框下方那排快捷入口（打开 = 显示，关闭 = 去除）。", arrayOf<Row>(
                                 Row(K_SEARCH_CHIPS, "显示搜索框快捷入口", "关闭后搜索框下面那排（美食 / 加油站 / 景点 / 厕所 / 酒店…）整体去除。", true))),
-                        Cat(CAT_POI, "地点详情页", "长按地图 / 点开地点后的详情页推广位（打开 = 显示，关闭 = 去除）。改动后需彻底关闭再打开百度。", arrayOf<Row>(
-                                Row(K_POI_GUESS, "猜你想搜", "搜索框下面那一整块：圆角词条 + 「问一问」。", false),
-                                Row(K_POI_REC, "周边推荐", "带分类 tab（推荐 / 美食 / 休闲娱乐…）的双列大图卡片，含「查看更多」。", false),
-                                Row(K_POI_CARDS, "底部推荐附近", "页面最下方那条推荐信息流连它的分类 tab 一起去除。", false),
+                        Cat(CAT_POI, "地点详情页", "长按地图 / 点开地点后的详情页与地图推广位（打开 = 显示，关闭 = 去除）。改动后需彻底关闭再打开百度。", arrayOf<Row>(
+                                Row(K_POI_GUESS, "AI推荐 / AI总结 / 猜你想搜", "详情页「AI推荐」「AI总结」、猜你想搜圆角词条与「问一问」。", false),
+                                Row(K_POI_REC, "周边推荐 / 附近酒店", "附近酒店推荐卡、地图紫标酒店推荐及带分类 tab 的双列推荐。", false),
+                                Row(K_POI_CARDS, "攻略流 / 底部推荐附近", "AI推荐下方横向攻略笔记流与底部推荐附近信息流。", false),
                                 Row(K_POI_HOUSE, "在线房源", "带「咨询 / 电话」的房源卡片流和底部「查看全部 ›」。", false),
                                 Row(K_POI_ESTATE, "周边小区 / 周边新楼盘", "两个 tab 连切换条整块去除（不留空 tab）。", false),
                                 Row(K_POI_LIFE, "社区生活", "保洁清洗 / 家电维修 这一排两列入口卡。", false),
-                                Row(K_POI_MISC, "其它运营 / 推广位", "带「广告」角标的热门服务推荐、商户招募、流量包、好车推荐、同类好店。", false))),
+                                Row(K_POI_MISC, "地图促销横幅 / 气泡 / 其它推广", "酒店限时大促横幅、订周边酒店气泡、商户年付/借款横幅、广告浮标及运营推广位。", false))),
                         Cat(CAT_ROUTE, "路线页", "地铁 / 公交方案详情页上的浮层与推荐位（打开 = 显示，关闭 = 去除）。改动后需彻底关闭再打开百度。", arrayOf<Row>(
                                 Row(K_ROUTE_WIDGET, "地图浮层挂件", "地图左下角的「低碳能量」气泡和「一键穿越」浮标。", false),
                                 Row(K_ROUTE_AD, "横幅广告", "路线详情中间插入的广告横幅（右下角带「广告」角标那条）。", false),
@@ -450,7 +450,7 @@ class Spec private constructor() {
                                 Row(K_MINE_GRID, "顶部图标宫格", null, false),
                                 Row(K_MINE_SIGN, "右上角签到按钮", "「签到 / 领现金」红色胶囊按钮。", false))),
                         Cat(CAT_BAR, "底栏", "打开 = 显示该标签，关闭 = 去除隐藏（剩余入口均分）。", bar.requireNoNulls()),
-                        Cat(CAT_DIAG, "特殊功能", "百度 22.2.20 适配；所有扩展控制、后台省电、应用瘦身与诊断统一在此。后台项：打开 = 允许运行，关闭 = 拦截省电，改动后需强停重开百度。", arrayOf<Row>(
+                        Cat(CAT_DIAG, "特殊功能", "百度 22.3.0 适配；所有扩展控制、后台省电、应用瘦身与诊断统一在此。后台项：打开 = 允许运行，关闭 = 拦截省电，改动后需强停重开百度。", arrayOf<Row>(
                                 Row(Cfg.K_PUSH_HARD_OFF, "推送长连接（硬档）", "打开 = 允许推送长连接；关闭 = 彻底拦截以省电。", false, true),
                                 Row(Cfg.K_PUSH_OFF, "推送消息处理", "打开 = 正常收发推送；关闭 = 拦截推送消息。", false, true),
                                 Row(Cfg.K_PUSH_KILL_OFF, "推送通道服务（激进档）", "打开 = 保留服务；关闭 = 通道服务起来即退出。", false, true),

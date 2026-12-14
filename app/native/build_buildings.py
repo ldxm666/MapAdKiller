@@ -31,12 +31,27 @@ Kept separate from build.py (the zstd/label-assets build) because that one compi
 files through a thread pool; this is a single translation unit.
 """
 from pathlib import Path
+import os
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / "amap_buildings.c"
-NDK = Path(r"C:\Users\Administrator\AppData\Local\Android\Sdk\ndk\26.3.11579264")
+def _find_ndk() -> Path:
+    candidates = [
+        os.environ.get("ANDROID_NDK_HOME"),
+        os.environ.get("ANDROID_NDK_ROOT"),
+        r"C:\Users\Administrator\AppData\Local\Android\Sdk\ndk\26.3.11579264",
+        r"D:\android-ndk-r27d",
+    ]
+    for root in (Path(r"C:\AndroidSDK\ndk"), Path(r"C:\Users\Administrator\AppData\Local\Android\Sdk\ndk")):
+        if root.is_dir():
+            candidates.extend(sorted((str(p) for p in root.iterdir() if p.is_dir()), reverse=True))
+    for c in candidates:
+        if c and (Path(c) / "toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe").is_file():
+            return Path(c)
+    return Path(r"C:\Users\Administrator\AppData\Local\Android\Sdk\ndk\26.3.11579264")
+NDK = _find_ndk()
 BIN = NDK / "toolchains/llvm/prebuilt/windows-x86_64/bin"
 OUTPUT = ROOT.parent / "libs" / "arm64-v8a" / "libnavkit_geom.so"
 

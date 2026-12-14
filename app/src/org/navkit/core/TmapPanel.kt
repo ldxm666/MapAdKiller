@@ -40,7 +40,7 @@ class TmapPanel private constructor() {
                     items.add(
                         PanelTypes.Item(
                             FloatingConfig.K_FLOAT_ENABLED, "悬浮窗入口（悬浮球）",
-                            "打开显示可拖动悬浮球；关闭后彻底移除悬浮层，可随时点击地图右上角工具栏中的「Mapadkiller」重新打开本面板。"
+                            "打开显示可拖动悬浮球；关闭后彻底移除悬浮层，可随时点击地图右上角工具栏底部的净化图标重新打开本面板。"
                         )
                     )
                 }

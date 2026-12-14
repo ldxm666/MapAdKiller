@@ -167,6 +167,8 @@ class AmapCruise private constructor() {
 
         @Volatile
         private var started = false
+        private val locationHookInstalled = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val tickScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
 
         private var speedOkSince = 0L
         private var lastEnterAt = 0L
@@ -299,10 +301,12 @@ class AmapCruise private constructor() {
                                     " force=" + (if (p == null) "-" else p.getBoolean(Config.K_CFG_FORCE_LOCAL, false))
                         } catch (ignored: Throwable) {
                         }
-                        H.log(Log.INFO, MainHook.TAG, "event=cruise_driver installed enabled=" + Config.cruiseAuto() +
-                                " tries=" + tries + diag)
-                        installLocationHook()
-                        handler!!.postDelayed(TICK, TICK_MS)
+                        val enabled = Config.cruiseAuto()
+                        val forcedOnce = Config.cruiseForceOnce()
+                        H.log(Log.INFO, MainHook.TAG, "event=cruise_driver installed enabled=" + enabled +
+                                " lazy=" + (!enabled && !forcedOnce) + " tries=" + tries + diag)
+                        if (enabled) ensureLocationHook()
+                        if (enabled || forcedOnce) scheduleTick()
                         return
                     }
                 } catch (ignored: Throwable) {
@@ -317,25 +321,58 @@ class AmapCruise private constructor() {
 
         private val TICK: Runnable = object : Runnable {
             override fun run() {
+                tickScheduled.set(false)
                 try {
                     tick()
                 } catch (ignored: Throwable) {
                 }
                 try {
-                    if (started) handler!!.postDelayed(this, TICK_MS)
+                    if (started && (Config.cruiseAuto() || Config.cruiseForceOnce())) scheduleTick()
                 } catch (ignored: Throwable) {
                 }
             }
         }
 
+        private fun ensureLocationHook() {
+            if (hostLoader == null) return
+            if (locationHookInstalled.compareAndSet(false, true)) {
+                installLocationHook()
+            }
+        }
+
+        private fun scheduleTick() {
+            val h = handler ?: return
+            if (tickScheduled.compareAndSet(false, true)) {
+                h.postDelayed(TICK, TICK_MS)
+            }
+        }
+
+        private fun stopTick() {
+            handler?.removeCallbacks(TICK)
+            tickScheduled.set(false)
+        }
+
         @JvmStatic
         fun onConfigChanged(key: String?) {
-            if (key != null && key != Config.K_CRUISE_FORCE_OFF && key != Config.K_CRUISE_AUTO) return
+            if (key != null && key != Config.K_CRUISE_FORCE_OFF && key != Config.K_CRUISE_AUTO
+                    && key != Config.K_CRUISE_FORCE_ONCE) return
             // Invalidate delayed automatic retries before the main-thread reset can run.
             if (enterAutomatic) enterSeq = sequenceCounter.incrementAndGet()
             val h = handler
-            if (h == null || android.os.Looper.myLooper() == h.looper) cancelAutomatic()
-            else h.post { cancelAutomatic() }
+            val action = Runnable {
+                if (Config.cruiseForceOnce()) {
+                    forceOnce()
+                }
+                if (Config.cruiseAuto()) {
+                    ensureLocationHook()
+                    scheduleTick()
+                } else {
+                    stopTick()
+                    cancelAutomatic()
+                }
+            }
+            if (h == null || android.os.Looper.myLooper() == h.looper) action.run()
+            else h.post(action)
         }
 
         private fun cancelPending() {

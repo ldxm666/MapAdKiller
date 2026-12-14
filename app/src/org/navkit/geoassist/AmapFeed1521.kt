@@ -79,9 +79,11 @@ object AmapFeed1521 {
         H.hookSig(resp, "getResponseBodyString", "amap_feed1521_body", object : XposedInterface.Hooker {
             override fun intercept(chain: XposedInterface.Chain): Any? {
                 val r = chain.proceed()
-                if (r !is String) return r
+                if (r !is String || r.length < 64) return r
+                val debug = Config.debugLog()
+                if (!debug && r.indexOf("cardList") < 0) return r
                 try {
-                    val out = process("http", urlOf(chain.getThisObject()), r)
+                    val out = process("http", urlOf(chain.getThisObject()), r, debug)
                     return out ?: r
                 } catch (ignored: Throwable) {
                     return r
@@ -125,11 +127,12 @@ object AmapFeed1521 {
     /**
      * @return 改写后的 body；不需要改写返回 null（调用方原样透传）。
      */
-    private fun process(src: String, url: String?, body: String?): String? {
+    private fun process(src: String, url: String?, body: String?, debug: Boolean = Config.debugLog()): String? {
         if (body == null || body.length < 64) return null
-        sweep(src, url, body)
+        if (debug) sweep(src, url, body)
+        if (body.indexOf("cardList") < 0) return null
         val isFeed = isFeedUrl(url) || body.indexOf("mapBizList") >= 0
-        if (!isFeed || body.indexOf("cardList") < 0) return null
+        if (!isFeed) return null
         try {
             val root = org.json.JSONObject(body)
             val data = root.optJSONObject("data") ?: return null

@@ -54,13 +54,46 @@ object AmapNaviScale {
                 return result
             }
         }, context)
-        H.hookSig(page, "resume", "amap_navi_scale_resume", object : XposedInterface.Hooker {
-            override fun intercept(chain: XposedInterface.Chain): Any? {
-                val result = chain.proceed()
-                refresh()
-                return result
+        val resumeOwner = findMethodOwner(page, "resume")
+        if (resumeOwner != null) {
+            H.hookSig(resumeOwner, "resume", "amap_navi_scale_resume", object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    val result = chain.proceed()
+                    if (page.isInstance(chain.getThisObject())) refresh()
+                    return result
+                }
+            })
+        }
+    }
+
+    private fun findMethodOwner(start: Class<*>, name: String, vararg params: Class<*>): Class<*>? {
+        var cur: Class<*>? = start
+        while (cur != null && cur != Any::class.java) {
+            try {
+                cur.getDeclaredMethod(name, *params)
+                return cur
+            } catch (_: NoSuchMethodException) {
             }
-        })
+            cur = cur.superclass
+        }
+        return null
+    }
+
+    private fun resolveDomLookup(treeClass: Class<*>): java.lang.reflect.Method {
+        try {
+            val g = treeClass.getMethod("g", String::class.java, String::class.java)
+            if (View::class.java.isAssignableFrom(g.returnType)) return g
+        } catch (_: Throwable) {
+        }
+        for (m in treeClass.declaredMethods) {
+            val ps = m.parameterTypes
+            if (ps.size == 2 && ps[0] == String::class.java && ps[1] == String::class.java
+                    && View::class.java.isAssignableFrom(m.returnType)) {
+                m.isAccessible = true
+                return m
+            }
+        }
+        return treeClass.getMethod("g", String::class.java, String::class.java)
     }
 
     @JvmStatic
@@ -130,7 +163,7 @@ object AmapNaviScale {
     private class Host(root: View, tree: Any) : ViewTreeObserver.OnGlobalLayoutListener, View.OnAttachStateChangeListener {
         private val root = WeakReference(root)
         private val tree = WeakReference(tree)
-        private val lookup = tree.javaClass.getMethod("g", String::class.java, String::class.java)
+        private val lookup = resolveDomLookup(tree.javaClass)
         private var original: Original? = null
         private val clips = WeakHashMap<ViewGroup, Clip>()
         private var pending = false

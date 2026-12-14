@@ -287,9 +287,9 @@ object AmapSubprocess {
             override fun intercept(chain: XposedInterface.Chain): Any? {
                 try {
                     val self = chain.getThisObject()
-                    // 同一个实例只 stop 一次：周期回调不会变成 binder 死循环。
+                    // 只短路并返还 START_NOT_STICKY，不主动 stopSelf()：避免在 :locationservice
+                    // 触发 onDestroy 清理与 stopServiceToken binder 往返（同 AmapJob.idleService 教训）。
                     if (self != null && IDLE_STOPPED.put(self, java.lang.Boolean.TRUE) == null) {
-                        (self as? Service)?.stopSelf()
                         H.log(Log.INFO, MainHook.TAG, "event=subproc_service_idle service=" + label)
                     }
                 } catch (ignored: Throwable) {

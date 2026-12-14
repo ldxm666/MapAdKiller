@@ -177,37 +177,54 @@ object AmapProtocolHooks {
                 val getItem = storage.getMethod("getItemSync", String::class.java, String::class.java)
                 H.hookSig(storage, "getItemASYNC", "amap_tool_async", object : XposedInterface.Hooker {
                     override fun intercept(chain: XposedInterface.Chain): Any? {
-                        if (chain.getArg(2) == null) return chain.proceed()
-                        val value: Any?
-                        try {
-                            value = getItem.invoke(chain.getThisObject(), chain.getArg(0), chain.getArg(1))
-                        } catch (e: Exception) {
-                            diagnose("tool_async_read", e)
-                            return chain.proceed()
-                        }
-                        val ns = chain.getArg(0) as? String
+                        val cb = chain.getArg(2) ?: return chain.proceed()
+                        val ns = chain.getArg(0) as? String ?: return chain.proceed()
                         val key = chain.getArg(1) as? String
-                        if ("mine_space" == ns && value is String) {
-                            val filtered = try {
-                                AmapData.mineStorage(key, value, AmapData.CURRENT)
+                        if ("mine_space" == ns || "toolbox" == ns) {
+                            // getItemSync already applies mineStorage / homeToolStorage once.
+                            val value = try {
+                                getItem.invoke(chain.getThisObject(), ns, key)
                             } catch (e: Exception) {
-                                diagnose("mine_async", e)
-                                value
+                                diagnose("tool_async_read", e)
+                                return chain.proceed()
                             }
                             try {
-                                callbackMethod.invoke(chain.getArg(2), arrayOf<Any?>(arrayOf<Any?>(filtered)))
+                                callbackMethod.invoke(cb, arrayOf<Any?>(arrayOf<Any?>(value)))
                             } catch (e: InvocationTargetException) {
                                 throw e.cause!!
                             }
                             return null
                         }
-                        if ("toolbox" != ns && (value !is String || !value.contains("\"mapBizList\"") || !value.contains("\"cardList\""))) return chain.proceed()
-                        try {
-                            callbackMethod.invoke(chain.getArg(2), arrayOf<Any?>(arrayOf<Any?>(value)))
-                        } catch (e: InvocationTargetException) {
-                            throw e.cause!!
-                        }
-                        return null
+                        if (!mayHoldHomeCards(ns)) return chain.proceed()
+                        val proxy = Proxy.newProxyInstance(cl, arrayOf<Class<*>>(callback), object : InvocationHandler {
+                            override fun invoke(self: Any?, method: Method, args: Array<Any?>?): Any? {
+                                var a = args
+                                if ("callback" == method.name && a != null && a.size == 1 && a[0] is Array<*>) {
+                                    @Suppress("UNCHECKED_CAST")
+                                    val inner = a[0] as Array<Any?>
+                                    if (inner.size == 1 && inner[0] is String) {
+                                        val raw = inner[0] as String
+                                        val filtered = try {
+                                            AmapCardRules.cached(raw, AmapData.CURRENT)
+                                        } catch (e: Exception) {
+                                            diagnose("card_async", e)
+                                            raw
+                                        }
+                                        if (filtered !== raw) {
+                                            a = arrayOf<Any?>(arrayOf<Any?>(filtered))
+                                        }
+                                    }
+                                }
+                                try {
+                                    return method.invoke(cb, *(a ?: emptyArray<Any?>()))
+                                } catch (e: InvocationTargetException) {
+                                    throw e.cause!!
+                                }
+                            }
+                        })
+                        val nextArgs = chain.getArgs().toTypedArray()
+                        nextArgs[2] = proxy
+                        return chain.proceed(nextArgs)
                     }
                 }, String::class.java, String::class.java, callback)
             } catch (e: Exception) {
@@ -232,6 +249,24 @@ object AmapProtocolHooks {
                 }
             }
         })
+    }
+
+    /**
+     * Only wrap async localStorage callbacks for namespaces that could hold cached home cards
+     * (`mapBizList` + `cardList`). Skip offline/location/navi/route/search/account storage so
+     * those hot paths incur zero reflection or callback proxy overhead.
+     */
+    private fun mayHoldHomeCards(ns: String): Boolean {
+        val low = ns.lowercase(java.util.Locale.ROOT)
+        if (low.contains("offline") || low.contains("loc") || low.contains("navi")
+                || low.contains("route") || low.contains("search") || low.contains("account")
+                || low.contains("login") || low.contains("taxi") || low.contains("vui")
+                || low.contains("tts") || low.contains("pay") || low.contains("accs")
+                || low.contains("push") || low.contains("track") || low.contains("log")
+                || low.contains("skin") || low.contains("voice") || low.contains("car")) {
+            return false
+        }
+        return true
     }
 
     private fun installResponses(cl: ClassLoader) {
