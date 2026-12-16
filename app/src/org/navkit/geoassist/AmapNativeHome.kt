@@ -14,7 +14,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import io.github.libxposed.api.XposedInterface
 
-/** Compact homepage keeps the native toolbar and never creates the recommendation canvas. */
+/**
+ * Compact homepage keeps the native toolbar on top while letting the QS AJX host run
+ * headless (invisible, non-interactive) underneath so Amap 17.06+ still initializes
+ * mapHomeLayer / immersiveRender / HD lane-level map rendering.
+ */
 class AmapNativeHome private constructor() {
 
     companion object {
@@ -26,6 +30,10 @@ class AmapNativeHome private constructor() {
 
         @Volatile
         private var compactSupported = false
+        @Volatile
+        private var headlessCanvasLogged = false
+        @Volatile
+        private var keepToolboxLogged = false
 
         /* ---- live refresh ----------------------------------------------------------------
          * A Chain can only be proceeded once, so anything that has to run again later needs a real
@@ -180,17 +188,70 @@ class AmapNativeHome private constructor() {
                     val context = chain.getArg(0)
                     val delegate = chain.getArg(1)
                     if (self != null && context != null && delegate != null) {
+                        quickService = java.lang.ref.WeakReference(self)
                         canvasSource = CanvasSource(java.lang.ref.WeakReference(self), load,
                                 java.lang.ref.WeakReference(context), java.lang.ref.WeakReference(delegate),
                                 load.parameterTypes.size == 3 && chain.getArg(2) == true)
                         canvasSignature = feedSignature()
                     }
-                    if (compact()) return null
+                    // 2.4.0.2: Never block loadAjxQs() — in Amap 17.06+, QuickServiceRedesign.page.js
+                    // initializes mapHomeLayer / immersiveRender / HD lane-level map rendering.
+                    // Returning null here caused missing HD lanes (thin 2D green/red roads).
+                    // Keep the AJX host running headless (INVISIBLE + alpha=0f) behind mSplashToolboxPanel
+                    // in compact mode, while preventing qs_render_over from detaching mSplashToolboxPanel.
                     val result = chain.proceed()
-                    AmapHomeTools.schedule(result)
+                    if (compact()) {
+                        if (result is View) hideCompactAjxView(result)
+                        if (self != null) {
+                            enforceCompactHost(self)
+                            self.post { if (compact()) enforceCompactHost(self) }
+                        }
+                        if (!headlessCanvasLogged) {
+                            headlessCanvasLogged = true
+                            H.log("event=amap_compact_ajx_headless loaded=" + (result is View))
+                        }
+                    } else {
+                        if (result is View) showAjxView(result)
+                        AmapHomeTools.schedule(result)
+                    }
                     return result
                 }
             }, *load.parameterTypes)
+            for (containerName in arrayOf(
+                    "com.autonavi.bundle.amaphome.components.quickservice.QSScrollContainerV2",
+                    "com.autonavi.bundle.amaphome.components.quickservice.QSScrollContainer")) {
+                val containerCls = H.cls(cl, containerName) ?: continue
+                if (H.method(containerCls, "removeQuickCardView", View::class.java) == null) continue
+                H.hookSig(containerCls, "removeQuickCardView", "amap_compact_keep_toolbox", object : XposedInterface.Hooker {
+                    override fun intercept(chain: XposedInterface.Chain): Any? {
+                        val target = chain.getArg(0) as? View
+                        if (compact() && shouldKeepToolboxView(target)) {
+                            quickService.get()?.let { host ->
+                                enforceCompactAjx(host)
+                                host.post { if (compact()) enforceCompactHost(host) }
+                            }
+                            if (!keepToolboxLogged) {
+                                keepToolboxLogged = true
+                                H.log("event=amap_compact_keep_toolbox kept=" + target?.javaClass?.simpleName)
+                            }
+                            return null
+                        }
+                        return chain.proceed()
+                    }
+                }, View::class.java)
+            }
+            if (v3Class != null && H.method(v3Class, "onQsRenderOver") != null) {
+                H.hookSig(v3Class, "onQsRenderOver", "amap_compact_v3_render_over", object : XposedInterface.Hooker {
+                    override fun intercept(chain: XposedInterface.Chain): Any? {
+                        if (compact()) {
+                            quickService.get()?.let { host -> enforceCompactAjx(host) }
+                            return null
+                        }
+                        return chain.proceed()
+                    }
+                })
+            }
+            installSlideContainerGuards(cl)
             // ── AI 预载（永不加载：compact 时连 LLM 会话都不建）───────────────────────────
             // 17.00.0.2005 挂的是 `xc5.preloadAIData()`；17.01.0.2012 该方法**从 xc5 移走**，
             // 落到 IQSNetworkDataProvider 的唯一实现类 `l95` 上。
@@ -493,6 +554,7 @@ class AmapNativeHome private constructor() {
                     val self = chain.getThisObject()
                     if (compact() && self is View) {
                         sizes.remove(self)
+                        enforceCompactAjx(self)
                         resize(self)
                     }
                     return result
@@ -509,6 +571,7 @@ class AmapNativeHome private constructor() {
                         if (Config.debugLog()) H.log("amap_compact_state from=" + chain.getArg(1) + " to=" + next)
                         if (panel is View) panel.visibility =
                                 if ("COLLAPSED" == next || "HIDDEN" == next || "HIDDEN_EMPTY" == next) View.INVISIBLE else View.VISIBLE
+                        enforceCompactAjx(self)
                         // Check the settled pixel position too. Stable QS bounds do not mean
                         // an interrupted drag/extra native anchor actually returned to our anchor.
                         if (next == "ANCHORED" || next == "EXPANDED" || next == "COLLAPSED") rebound(self)
@@ -2500,10 +2563,102 @@ class AmapNativeHome private constructor() {
                 if (attached.add(view)) view.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
                     override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int,
                                                 ol: Int, ot: Int, orr: Int, ob: Int) {
-                        if (compact()) resize(v)
+                        if (compact()) {
+                            enforceCompactAjx(v)
+                            resize(v)
+                        }
                     }
                 })
             }
+        }
+
+        private fun installSlideContainerGuards(cl: ClassLoader) {
+            val mod = H.cls(cl, "com.autonavi.bundle.uitemplate.ajx.ModuleSlideContainer") ?: return
+            val voidGuard = object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? =
+                        if (isCompactHomeSlideModule(chain.getThisObject())) null else chain.proceed()
+            }
+            if (H.method(mod, "setSlidableState", java.lang.Float.TYPE, java.lang.Float.TYPE, java.lang.Float.TYPE) != null) {
+                H.hookSig(mod, "setSlidableState", "amap_compact_slide_state", voidGuard,
+                        java.lang.Float.TYPE, java.lang.Float.TYPE, java.lang.Float.TYPE)
+            }
+            if (H.method(mod, "setContainerMinHeight", Integer.TYPE) != null) {
+                H.hookSig(mod, "setContainerMinHeight", "amap_compact_slide_min", voidGuard, Integer.TYPE)
+            }
+            if (H.method(mod, "setContainerAdditionalHeightForMinState", Integer.TYPE) != null) {
+                H.hookSig(mod, "setContainerAdditionalHeightForMinState", "amap_compact_slide_add",
+                        object : XposedInterface.Hooker {
+                            override fun intercept(chain: XposedInterface.Chain): Any? =
+                                    if (isCompactHomeSlideModule(chain.getThisObject())) -1 else chain.proceed()
+                        }, Integer.TYPE)
+            }
+            if (H.method(mod, "resetContainerHeightForMinState") != null) {
+                H.hookSig(mod, "resetContainerHeightForMinState", "amap_compact_slide_reset", voidGuard)
+            }
+            if (H.method(mod, "setContainerMoveAnimation", JSONObject::class.java) != null) {
+                H.hookSig(mod, "setContainerMoveAnimation", "amap_compact_slide_anim", voidGuard, JSONObject::class.java)
+            }
+            if (H.method(mod, "setAJXContentHeight", java.lang.Float.TYPE) != null) {
+                H.hookSig(mod, "setAJXContentHeight", "amap_compact_slide_ajx_h", voidGuard, java.lang.Float.TYPE)
+            }
+            if (H.method(mod, "showCloseBtn", java.lang.Boolean.TYPE) != null) {
+                H.hookSig(mod, "showCloseBtn", "amap_compact_slide_close", voidGuard, java.lang.Boolean.TYPE)
+            }
+            if (H.method(mod, "showSlideArrow", java.lang.Boolean.TYPE) != null) {
+                H.hookSig(mod, "showSlideArrow", "amap_compact_slide_arrow", voidGuard, java.lang.Boolean.TYPE)
+            }
+        }
+
+        @JvmStatic
+        fun hideCompactAjxView(ajx: View) {
+            if (ajx.visibility != View.INVISIBLE) ajx.visibility = View.INVISIBLE
+            if (ajx.alpha != 0f) ajx.alpha = 0f
+        }
+
+        @JvmStatic
+        fun showAjxView(ajx: View) {
+            if (ajx.visibility != View.VISIBLE) ajx.visibility = View.VISIBLE
+            if (ajx.alpha != 1f) ajx.alpha = 1f
+        }
+
+        private fun enforceCompactAjx(self: View) {
+            val ajx = H.getObjectField(self, "mQsAjxView") as? View ?: return
+            hideCompactAjxView(ajx)
+        }
+
+        private fun enforceCompactHost(self: View) {
+            enforceCompactAjx(self)
+            val panel = H.getObjectField(self, "mSplashToolboxPanel") as? View
+            if (panel != null) {
+                prepareCompactPanel(self, panel)
+                val state = try { self.javaClass.getMethod("getPanelState").invoke(self)?.toString() } catch (_: Throwable) { null }
+                when (state) {
+                    "COLLAPSED", "HIDDEN", "HIDDEN_EMPTY" ->
+                        if (panel.visibility != View.INVISIBLE) panel.visibility = View.INVISIBLE
+                    "ANCHORED", "EXPANDED" ->
+                        if (panel.visibility != View.VISIBLE) panel.visibility = View.VISIBLE
+                }
+            }
+            resize(self)
+        }
+
+        @JvmStatic
+        fun shouldKeepToolboxView(target: View?): Boolean {
+            if (target == null) return false
+            if (panelRef?.get() === target) return true
+            val qs = quickService.get()
+            if (qs != null && H.getObjectField(qs, "mSplashToolboxPanel") === target) return true
+            val name = target.javaClass.name
+            return name.endsWith("ToolboxPanelV3") || name.endsWith("ToolboxPanelV2")
+        }
+
+        @JvmStatic
+        fun isCompactHomeSlideModule(module: Any?): Boolean {
+            if (!compact() || module == null) return false
+            val container = H.getObjectField(module, "mSlideContainer") as? View ?: return false
+            val qs = quickService.get()
+            return (qs != null && container === qs) ||
+                    container.javaClass.name == "com.autonavi.bundle.amaphome.lite.NewQuickServiceView"
         }
 
         /** Native qs_render_over removes the splash toolbox after AJX takes over.
@@ -2551,16 +2706,27 @@ class AmapNativeHome private constructor() {
                     return
                 }
                 val state = type.getMethod("getPanelState").invoke(view)
+                val nowCompact = compact()
+                val existingAjx = H.getObjectField(view, "mQsAjxView") as? View
+                val existingPanel = H.getObjectField(view, "mSplashToolboxPanel") as? View
+                if (nowCompact && existingAjx != null && existingPanel != null && existingPanel.parent != null) {
+                    enforceCompactHost(view)
+                    refresh()
+                    view.requestLayout()
+                    H.log("event=home_cards_refresh state=$state compact=true mode=keep_headless")
+                    return
+                }
                 type.getMethod("removeQuickServiceListener").invoke(view)
                 type.getMethod("releaseAjxQs").invoke(view)
                 sizes.remove(view)
-                if (!compact()) {
-                    val args = if (source.load.parameterTypes.size == 3) arrayOf(page, delegate, source.guide) else arrayOf(page, delegate)
+                val args = if (source.load.parameterTypes.size == 3) arrayOf(page, delegate, source.guide) else arrayOf(page, delegate)
+                if (!nowCompact) {
                     source.load.invoke(view, *args)
                 } else {
                     val native = built
                     if (native == null || !restoreNativePanel(view, native.theme, native.mode, state))
                         H.log("event=home_native_tools_restore_missing")
+                    source.load.invoke(view, *args)
                 }
                 val reset = type.declaredMethods.firstOrNull { it.name == "resetQSHeights" && it.parameterTypes.size == 1 && it.parameterTypes[0].isInstance(page) }
                 reset?.isAccessible = true

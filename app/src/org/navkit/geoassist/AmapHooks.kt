@@ -23,6 +23,9 @@ object AmapHooks {
             H.log(android.util.Log.WARN, MainHook.TAG, "event=splash_gate_fail", t)
         }
         AmapProtocolHooks.compatible(cl)
+        // 高德伪登录态 + 强制登录/风控处置旁路（v2.4.0.2，默认开启，均可面板关闭）。
+        // 需要尽早挂：首页/我的页/Tab 配置与账号状态在启动阶段就会被读取。
+        feature("fake_login") { AmapFakeLogin.install(cl) }
         // 高德官方「自动进入巡航」恢复：把那个没人调的布防入口强制成 true。
         // 布防成功后进入判定（20km/h×10s）、退出、前台判定全交给官方自己。
         feature("cruise_official") { AmapCruiseOfficial.install(cl) }

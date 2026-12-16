@@ -168,6 +168,23 @@ public final class AmapHomeGeometryTest {
         values.put(Config.K_FEED_WEATHER,false);Config.invalidate(Config.K_FEED_WEATHER);
         FrameLayout foreign=new FrameLayout(c);foreign.addView(qs.mSplashToolboxPanel);
         check(!(Boolean)restore.invoke(AmapNativeHome.Companion,qs,"native-theme",2,qs.state)&&qs.mSplashToolboxPanel.getParent()==foreign&&qs.initializations==initialized,"a panel owned by another container is not stolen");
+        // 2.4.0.2 headless AJX host guards: compact mode hides mQsAjxView without detaching
+        // mSplashToolboxPanel, and scopes ModuleSlideContainer height guards strictly to home QS.
+        View fakeAjx=new View(c);
+        AmapNativeHome.hideCompactAjxView(fakeAjx);
+        check(fakeAjx.getVisibility()==View.INVISIBLE&&fakeAjx.getAlpha()==0f,"headless AJX stays invisible and transparent in compact mode");
+        AmapNativeHome.showAjxView(fakeAjx);
+        check(fakeAjx.getVisibility()==View.VISIBLE&&fakeAjx.getAlpha()==1f,"non-compact AJX restores full visibility and alpha");
+        check(AmapNativeHome.shouldKeepToolboxView(qs.mSplashToolboxPanel),"compact guard protects mSplashToolboxPanel from qs_render_over removal");
+        check(!AmapNativeHome.shouldKeepToolboxView(fakeAjx),"compact guard allows releaseAjxQs to remove mQsAjxView");
+        class FakeSlideModule { @SuppressWarnings("unused") final View mSlideContainer; FakeSlideModule(View v){mSlideContainer=v;} }
+        FakeSlideModule homeMod=new FakeSlideModule(qs);
+        FakeSlideModule otherMod=new FakeSlideModule(new FrameLayout(c));
+        check(AmapNativeHome.isCompactHomeSlideModule(homeMod),"compact slide guard matches home QS container");
+        check(!AmapNativeHome.isCompactHomeSlideModule(otherMod),"compact slide guard ignores non-home slide containers");
+        values.put(Config.K_FEED_WEATHER,true);Config.invalidate(Config.K_FEED_WEATHER);
+        check(!AmapNativeHome.isCompactHomeSlideModule(homeMod),"non-compact mode releases slide container guard");
+        values.put(Config.K_FEED_WEATHER,false);Config.invalidate(Config.K_FEED_WEATHER);
         System.out.println("AmapHomeGeometryTest: "+checks+" assertions passed");
     }
 }

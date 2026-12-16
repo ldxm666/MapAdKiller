@@ -285,6 +285,28 @@ class AmapPanel private constructor() {
             for (sec in base) out.add(sec)
             out.add(
                 arrayOf<Any?>(
+                    "账号与风控", arrayOf(
+                        PanelTypes.Item(
+                            Config.K_AMAP_FAKE_LOGIN,
+                            "高德伪登录态（免登录）",
+                            "默认开启：未登录时向高德注入稳定的本地伪账号身份（isLogin/uid/会话/「游客」资料），" +
+                                    "解除「我的页 → 登录引导页」与依赖登录状态的入口限制，并屏蔽登录页/预登录页拦截。" +
+                                    "已登录真实账号时原样透传，不影响真实登录。关闭即恢复高德原生登录判断（即时生效）。" +
+                                    "服务端校验真实账号凭证的功能（订单、云同步等）不在此开关范围内。"
+                        ),
+                        PanelTypes.Item(
+                            Config.K_AMAP_FC_BYPASS,
+                            "屏蔽风控处置与强制登录弹窗",
+                            "默认开启：旁路阿里安全 FC 响应动作（LOGIN / DENY / WUA 等风控处置）与 x-amap-dspc / 461 " +
+                                    "处置响应，并屏蔽强制登录面板兜底（AccountProvider.login），" +
+                                    "避免服务端风控触发强制登录、验证弹窗或请求拦截（3001）。" +
+                                    "关闭即恢复高德原生风控链路（即时生效）。"
+                        ),
+                    )
+                )
+            )
+            out.add(
+                arrayOf<Any?>(
                     "应用瘦身与入口", concat(
                         arrayOf(
                             PanelTypes.Item(

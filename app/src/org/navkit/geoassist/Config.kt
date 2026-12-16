@@ -282,6 +282,12 @@ object Config {
     const val K_AMAP_FPS_ON = "amap_fps_on"
     const val K_AMAP_FPS_TARGET = "amap_fps_target"
     const val K_AMAP_BUILDING_ON = "amap_building_on"
+    // ── 伪登录态 / 风控处置旁路（2.4.0.2 新增，默认开启，面板可关闭）────────────
+    // 语义为正：true = 功能开启；两键均不在 defaultVisible() 中列出，走兜底 true。
+    // amap_fake_login：未登录时伪造本地登录态 + 抑制登录页入口/预登录页拦截（已登录真实账号时透传真实值）。
+    // amap_fc_bypass  ：旁路阿里安全 FC 响应处理（LOGIN/DENY 等动作）与 DSPC 处置响应（461 / x-amap-dspc）。
+    const val K_AMAP_FAKE_LOGIN = "amap_fake_login"
+    const val K_AMAP_FC_BYPASS = "amap_fc_bypass"
     const val K_VOICE_CLASSIC = "voice_classic"
     const val K_LIGHT_RUNTIME = "light_runtime"
     // The map's default page is kept; removing it invalidates navigation return targets.

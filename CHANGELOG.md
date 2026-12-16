@@ -1,3 +1,19 @@
+## v2.4.0.2（versionCode 24002，2026-12-16）
+
+- **高德「伪登录态」开关与防风控处置（两者均默认开启，可在面板关闭）**：
+  - 新增 `AmapFakeLogin`：开启伪登录态且真实未登录时，在账号引擎 `AccountServiceEngineWrapper` → SDK `AccountService` → Bundle `AccountService` 三层兜底 `isLogin=true`，并以设备稳定推导的 10 位纯数字伪 UID / 伪造 sessionid / 用户信息 JSON（昵称「游客」）补齐 `getUid` / `getSessionId` / `getUserInfo`（真实退出后残留的半截账号数据强制整份替换）；真实已登录账号原样透传，不影响真实登录。伪登录态与 `HomeTabInitConfigMineV2.a(Z)I` 联动，运行中退出登录后首页底栏也显示「我的」。
+  - 解除高德本地登录门控：`MapHomeService.startMinePage` 的我的页登录引导页（`MinePageGuideSplash`）、首页 Tab 登录判断、`BootBizDataPreloaderImpl.isLogin` 等依赖 `IAccountService.isLogin()` 的入口在伪登录态开启时按已登录处理。
+  - 抑制登录入口（仅伪登录态开启时）：`AccountService.openLogin*` / `openQuickLoginPage` / `openThirdPartyBind*` 等 14 个登录/绑定页重载直接空实现；`PreLoginInterceptor.onInterceptStartPage` 不再拦截服务端下发的预登录页面。
+  - 修复伪登录态下地图选点/逆地理编码加载失败：AOS 请求公共参数里的 `uid` 来自 `NetworkContextImpl` 的公共参数提供者（Play `Lks` / 国内版 `Lxs`，字段类型动态反射定位）→ `IAccountService.getUID()`，伪 UID 被服务端拒收时 `ws/mapapi/geo/reversecode/` 逆地理编码失败，页面显示「网络好像开小差了」；新增 `fake_login_network_uid` Hook 只在「真实未登录 + 伪登录态开启」时返回 null，让公共参数省略 `uid`（与真实未登录一致），真实登录照常透传真实 UID。实测 Play 与国内版「常去地点 → 地图选点」均正常显示地址和 POI 列表，拖动地图重新逆地理编码正常。另经实测确认：搜索点击 POI 的「地点详情」页在 Play / 国内版伪登录态下均显示「未找到信息」，属服务端登录校验边界（伪登录开/关、防风控开/关组合均一致），非本次回归，详见 `docs/边界说明-2.4.0.2-伪登录态.md`。
+  - 旁路风控处置与强制登录（默认开启，对应「屏蔽风控处置与强制登录弹窗」）：`com.amap.bundle.network.fcp.FCProcessor.processResponse` 直接返回 0（跳过阿里安全 FC 的 `LOGIN` / `DENY` / `WUA` 等响应动作与 3001 拦截），`DisposalDSPCInterceptor.onDSPCResponseIntercepted` 返回 false（跳过 `x-amap-dspc` / HTTP 461 处置），`AccountProvider.login` 兜底 `onComplete(false)`（不再拉起登录面板）。
+  - 面板「特殊功能 → 账号与风控」两个开关：`高德伪登录态（免登录）`（`amap_fake_login`，**默认开启**，面板可关、即时生效）与 `屏蔽风控处置与强制登录弹窗`（`amap_fc_bypass`，**默认开启**、即时生效）。
+  - 验证用调试属性：`adb shell setprop debug.nk.fake_login_force 1` 可强制返回伪身份（仅测试，默认关闭）。
+  - 新增 `AmapFakeLoginTest` 回归组（10 项断言）：伪造 UID 的稳定性/纯数字格式、两个配置键默认值语义（两键默认开、面板可关）。
+- **专项修复高德地图 17.06 精简首页缺失车道级底图/车道线问题（国内版 17.06.0.2020 + Play 版 17.06.0.2022）**：
+  - 根因定位：`AmapNativeHome` 在精简首页模式（关闭天气/推荐/打车卡，即 `compact() == true`）下直接拦截 `NewQuickServiceView.loadAjxQs` 返回 `null`，导致 `QuickServiceRedesign.page.js` 未启动；高德 17.06 将 `mapHomeLayer` / `immersiveRender` 与车道级底图渲染初始化收敛在该页面生命周期内，拦截后放大路口退化为细 2D 绿红双线、缺失车道线/宽沥青路面/斑马线。
+  - 修复方案：`compact() == true` 时放行 `loadAjxQs` 在后台无头加载（强制 `mQsAjxView` `INVISIBLE` + `alpha=0f`，不绘制、不拦截点击），同时拦截 `QSScrollContainerV2.removeQuickCardView` 与 `ToolboxPanelV3.onQsRenderOver` 防止 `qs_render_over` 拆掉原生精简工具栏，并仅对首页 `NewQuickServiceView` 对应的 `ModuleSlideContainer` 屏蔽高度/动画覆盖方法；同时保留 `preloadAIData` 拦截与无卡片/无收起透底图标的极简首页观感，并在 `refreshCanvas` 中支持卡片开关热切换后继续保持车道级底图。
+- **高德 3D 模式旋转排查结论**：在纯官方零 Hook 基线、`compact=false` 与 `compact=true` 及用户完整配置（含去标注、去 3D 建筑）上实机验证，模块全部钩子均不干预地图旋转手势或角度锁；无法旋转源自高德自身「设置 → 通用 → 锁定地图旋转」（CloudSync `"201"` / `SharedPreferences.lockMapAngle`）处于开启状态，关闭后 3D 旋转立即恢复正常。
+
 ## v2.4.0（versionCode 24000，2026-12-14）
 
 - **新版宿主全量适配**：适配高德地图国内版 `17.06.0.2020`（`170600`）、高德地图 Google Play 版 `17.06.0.2022`（`170301`）与百度地图 `22.3.0`（`1680`），同步维护腾讯地图 `11.8.1`。

@@ -31,6 +31,7 @@ $testClasses = @(
     'org.navkit.geoassist.AmapToolOrderBackupTest',
     'org.navkit.geoassist.AmapHomeGeometryTest',
     'org.navkit.geoassist.AmapStartupTest',
+    'org.navkit.geoassist.AmapFakeLoginTest',
     'org.navkit.geoassist.AmapPoiCategoryTest',
     'org.navkit.tgeo.TmapStateRecoveryTest',
     'org.navkit.tgeo.TmapHomeBannerTest',
