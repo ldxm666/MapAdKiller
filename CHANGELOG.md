@@ -1,3 +1,12 @@
+## v2.4.0.3（versionCode 24003，2026-12-17）
+
+- **高德伪登录态改为默认关闭**：`amap_fake_login` 不再走 `defaultVisible` 兜底 true，面板「账号与风控」默认显示关闭（用户手动开启仍即时生效）；`amap_fc_bypass` 保持默认开启。
+- **修复真实登录时云同步失效 / 「设置家、单位」重启丢失**：根源是 2.4.0.2 默认开启伪登录态后，`AmapFakeLogin` 的 `realEngineLogin` 只由 `engine.isLogin` 写入，SDK/Bundle/Boot 的 `isLogin` 仅在为 null 时赋值；一旦同进程「退出→登录」或冷启动预载把缓存置 false，即使真实已登录，`getUID/getUserInfo/getSessionId` 仍返回伪身份，`fake_login_network_uid` 又清空所有请求的公共参数 `uid`，导致 GirfSync（家/单位/收藏，SyncManager 类型 101）以伪账号/匿名身份同步失败，设置提示成功但重启丢失。修复：① SDK/Bundle/Boot `isLogin` 只做正向自愈（`if (real) realEngineLogin = true`）；② `fake_login_network_uid` 只在 `uid == fakeUid()` 时返回 null，绝不误清真实 UID；③ 默认关闭伪登录态，真实账号登录不再被伪造身份覆盖。
+- **首页顶部消息蓝条（签到红包等）去除**：新增 `AmapMsgTip`，hook `MapHomeMsgDispatchServiceImpl$MainMapMsgBoxDispatcher.showTips(AmapMessage)`，按 `isADMsg()` / `type=type_activity` / `actionUri` 含 `amap_blue_bar` 识别活动广告消息并拦截（紧急/系统提示放行，不污染消息盒状态）；新增开关 `home_msg_bar`（「首页顶部消息蓝条」，语义 true=显示，默认 false=去除，归入首页卡片组）。
+- **修复插件公告 / 最新公告弹窗过大（#75）**：`Announce.showDialog` 改用窗口真实 bounds + 系统栏 insets 的安全区计算宽度与边距；标题/正文/meta/详情按钮放进 `ScrollView`，主按钮固定在滚动区外，内容超过可用高度时给滚动区定高；`Skin` 新增 `fontCap`，公告弹窗把有效字体缩放到最多 1.15×，不再压到状态栏/导航栏或把「知道了」顶出屏幕。
+- **修复导出配置 `配置类型错误：float_ball_size`**：`ConfigBackup` 增加 `FLOAT_KEYS`（`float_ball_size/alpha/panel_width/panel_alpha`），`encode/decode` 对数值键接受 Int/Long/Float/Double/数字字符串并规范化为 Int（带范围与整数校验），`CfgStore.readInt` 同步兼容旧版 Float/Long 存量值；新增 `ConfigBackupTest` 覆盖。
+- **#76 夜间模式说明**：审计确认模块不存在任何主题/夜间模式/地图样式 Hook；2.4.0.2 已把精简首页的 `NewQuickServiceView.loadAjxQs` 从「proceed 前返回 null」改为「放行 + 无头加载」，恢复高德页面生命周期初始化，请升级 2.4.0.3 后复测搜索结果页底图夜间样式。
+
 ## v2.4.0.2（versionCode 24002，2026-12-16）
 
 - **高德「伪登录态」开关与防风控处置（两者均默认开启，可在面板关闭）**：

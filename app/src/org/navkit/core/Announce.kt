@@ -16,8 +16,11 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
+import android.view.WindowInsets
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 
 import org.json.JSONObject
@@ -842,27 +845,37 @@ class Announce private constructor() {
         private fun showDialog(activity: Activity, msg: Msg): Boolean {
             try {
                 val skin = Skin(activity, isNight(activity))
+                // 大字体（fontScale 1.25+）下标题/正文按比例放大后极易把按钮顶出屏幕，
+                // 弹窗内把有效字号上限压到 1.15×，正文区域再配合 ScrollView。
+                skin.fontCap = 1.15f
+                val host = overlayHost(activity) ?: return false
+                val safe = safeBounds(activity, host)
+
                 val box = LinearLayout(activity)
                 box.orientation = LinearLayout.VERTICAL
                 box.background = skin.glassFor(box, Skin.R_CARD.toFloat())
                 box.setPadding(skin.dp(Skin.S5.toFloat()), skin.dp(Skin.S5.toFloat()),
                         skin.dp(Skin.S5.toFloat()), skin.dp(Skin.S4.toFloat()))
 
+                // 标题 / 正文 / meta / 查看详情放进可滚动区，保证长正文总能滚到末尾。
+                val content = LinearLayout(activity)
+                content.orientation = LinearLayout.VERTICAL
+
                 val prefix = if ("force" == msg.level) "【重要】"
                 else if ("warn" == msg.level) "⚠ " else ""
                 val title = skin.text(prefix + msg.title, Skin.T_TITLE, Skin.BOLD, skin.text)
-                box.addView(title, skin.matchWrap())
+                content.addView(title, skin.matchWrap())
 
                 val body = skin.text(msg.body, 14f, Skin.REGULAR, skin.text2)
                 body.setLineSpacing(skin.dp(3f).toFloat(), 1.18f)
                 val bodyLp = skin.matchWrap()
                 bodyLp.topMargin = skin.dp(Skin.S3.toFloat())
-                box.addView(body, bodyLp)
+                content.addView(body, bodyLp)
 
                 val meta = skin.text(metaLine(msg), Skin.T_LABEL, Skin.REGULAR, skin.text3)
                 val metaLp = skin.matchWrap()
                 metaLp.topMargin = skin.dp(Skin.S3.toFloat())
-                box.addView(meta, metaLp)
+                content.addView(meta, metaLp)
 
                 val url = if (allowed(msg.url)) msg.url else null
                 val hideRef = arrayOfNulls<Runnable>(1)
@@ -878,9 +891,18 @@ class Announce private constructor() {
                     })
                     val dlp = skin.matchWrap()
                     dlp.topMargin = skin.dp(Skin.S5.toFloat())
-                    box.addView(detail, dlp)
+                    content.addView(detail, dlp)
                 }
 
+                val scroll = ScrollView(activity)
+                scroll.isVerticalScrollBarEnabled = true
+                scroll.isScrollbarFadingEnabled = true
+                scroll.addView(content, FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                box.addView(scroll, LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+                // 主按钮固定在滚动区外：正文再长也永远可见、可点。
                 val okButton = skin.primaryButton("知道了")
                 okButton.setOnClickListener(object : View.OnClickListener {
                     override fun onClick(v: View) {
@@ -892,8 +914,6 @@ class Announce private constructor() {
                 okLp.topMargin = skin.dp((if (url != null) Skin.S3 else Skin.S5).toFloat())
                 box.addView(okButton, okLp)
 
-                val host = overlayHost(activity) ?: return false
-
                 val overlay = FrameLayout(activity)
                 // 遮罩自己持有 drawable 引用：入场/退场要和卡片一起做 alpha
                 val dim = ColorDrawable(0xFF000000.toInt())   // 不透明黑，靠 alpha 动画到 45%（ColorDrawable 的 setAlpha 会和颜色 alpha 相乘）
@@ -901,11 +921,15 @@ class Announce private constructor() {
                 overlay.background = dim
                 overlay.isClickable = true
 
-                val widthPx = activity.resources.displayMetrics.widthPixels
-                val cardLp = FrameLayout.LayoutParams(
-                        Math.min(widthPx - skin.dp(Skin.S7.toFloat()) * 2, skin.dp(340f)),
-                        FrameLayout.LayoutParams.WRAP_CONTENT)
+                val padSide = skin.dp(16f)
+                val cardW = Math.max(1, Math.min(safe[4] - padSide * 2, skin.dp(360f)))
+                val maxCardH = Math.max(skin.dp(160f), safe[5] - skin.dp(16f))
+                val cardLp = FrameLayout.LayoutParams(cardW, FrameLayout.LayoutParams.WRAP_CONTENT)
                 cardLp.gravity = Gravity.CENTER
+                cardLp.topMargin = safe[1] + skin.dp(8f)
+                cardLp.bottomMargin = safe[3] + skin.dp(8f)
+                cardLp.leftMargin = safe[0]
+                cardLp.rightMargin = safe[2]
                 overlay.addView(box, cardLp)
 
                 val done = booleanArrayOf(false)
@@ -981,6 +1005,19 @@ class Announce private constructor() {
                 host.addView(overlay, ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                 overlay.requestFocus()
+                // 短公告保持紧凑；内容超过卡片可用高度时把滚动区定到剩余高度。
+                overlay.post(Runnable {
+                    try {
+                        val fixed = box.paddingTop + box.paddingBottom +
+                                okButton.height + okLp.topMargin
+                        val avail = Math.max(skin.dp(96f), maxCardH - fixed)
+                        if (content.height > avail) {
+                            scroll.layoutParams = LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT, avail)
+                        }
+                    } catch (ignored: Throwable) {
+                    }
+                })
                 playIn(box, dim)        // 入场：0.94→1 + 淡入，和退场同一套曲线
                 return true
             } catch (t: Throwable) {
@@ -1062,6 +1099,54 @@ class Announce private constructor() {
             } catch (ignored: Throwable) {
             }
             return null
+        }
+
+        /**
+         * 弹窗可用的安全区：[左, 上, 右, 下, 安全宽, 安全高]（px）。
+         * 优先用窗口真实 bounds + 系统栏/刘海 insets，拿不到再退回 decor/displayMetrics，
+         * 不再直接信宿主 Activity 的 displayMetrics（高德/百度会自行改资源配置）。
+         */
+        private fun safeBounds(activity: Activity, host: View): IntArray {
+            var w = 0
+            var h = 0
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    val wm = activity.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+                    val b = wm?.currentWindowMetrics?.bounds
+                    if (b != null) {
+                        w = b.width()
+                        h = b.height()
+                    }
+                }
+            } catch (ignored: Throwable) {
+            }
+            if (w <= 0 || h <= 0) {
+                w = if (host.width > 0) host.width else activity.resources.displayMetrics.widthPixels
+                h = if (host.height > 0) host.height else activity.resources.displayMetrics.heightPixels
+            }
+            var l = 0
+            var t = 0
+            var r = 0
+            var bm = 0
+            try {
+                val ins = if (android.os.Build.VERSION.SDK_INT >= 23) host.rootWindowInsets else null
+                if (ins != null) {
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        val i = ins.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                        l = i.left
+                        t = i.top
+                        r = i.right
+                        bm = i.bottom
+                    } else {
+                        @Suppress("DEPRECATION") l = ins.systemWindowInsetLeft
+                        @Suppress("DEPRECATION") t = ins.systemWindowInsetTop
+                        @Suppress("DEPRECATION") r = ins.systemWindowInsetRight
+                        @Suppress("DEPRECATION") bm = ins.systemWindowInsetBottom
+                    }
+                }
+            } catch (ignored: Throwable) {
+            }
+            return intArrayOf(l, t, r, bm, Math.max(1, w - l - r), Math.max(1, h - t - bm))
         }
 
         /** 时间 / 版本小字。id 是秒级 unix 时间戳；不在合理区间就只写等级与版本。 */

@@ -24,7 +24,7 @@ public final class AmapFakeLoginTest {
         check(digits, "fake uid stays numeric for host code that parses it");
         check(Config.K_AMAP_FAKE_LOGIN.equals("amap_fake_login"), "fake-login key name");
         check(Config.K_AMAP_FC_BYPASS.equals("amap_fc_bypass"), "fc-bypass key name");
-        check(Config.defaultVisible(Config.K_AMAP_FAKE_LOGIN), "fake-login defaults on (panel switch)");
+        check(!Config.defaultVisible(Config.K_AMAP_FAKE_LOGIN), "fake-login defaults off (user opt-in)");
         check(Config.defaultVisible(Config.K_AMAP_FC_BYPASS), "fc-bypass defaults on");
         String uid = AmapFakeLogin.fakeUid();
         check(uid != null && uid.length() == 10, "runtime fake uid is available");

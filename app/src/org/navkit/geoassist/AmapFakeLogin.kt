@@ -26,7 +26,7 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * <h3>做法</h3>
  * <ol>
- *   <li><b>伪登录态</b>（开关 [Config.K_AMAP_FAKE_LOGIN]，默认开，面板可关）：只在「真实未登录」时生效。
+ *   <li><b>伪登录态</b>（开关 [Config.K_AMAP_FAKE_LOGIN]，默认关闭，面板可开）：只在「真实未登录」时生效。
  *       在账号 SDK 引擎（`AccountServiceEngineWrapper`）→ SDK（`AccountService`）→ Bundle
  *       （`com.autonavi.bundle.account.model.AccountService`）三层都做兜底：`isLogin()` 返回 true，
  *       空 uid / 空 sessionid / 空 userinfo 用稳定的本地伪身份补齐。真实登录时原样透传，不动真账号。</li>
@@ -151,7 +151,9 @@ object AmapFakeLogin {
         H.hookSig(c, "isLogin", "fake_login_sdk_islogin", object : XposedInterface.Hooker {
             override fun intercept(chain: XposedInterface.Chain): Any? {
                 val real = chain.proceed() as? Boolean ?: false
-                if (realEngineLogin == null) realEngineLogin = real
+                // 只允许正向自愈：sdk/bundle/boot 的 true 可以纠正陈旧的 false，
+                // 反之不行（false 只由账号引擎 engine.isLogin 作为权威源写入）。
+                if (real) realEngineLogin = true
                 if (forceFake) return true
                 if (real) return true
                 if (!fakeOn()) return false
@@ -187,7 +189,7 @@ object AmapFakeLogin {
         H.hookSig(c, "isLogin", "fake_login_bundle_islogin", object : XposedInterface.Hooker {
             override fun intercept(chain: XposedInterface.Chain): Any? {
                 val real = chain.proceed() as? Boolean ?: false
-                if (realEngineLogin == null) realEngineLogin = real
+                if (real) realEngineLogin = true
                 if (forceFake) return true
                 if (real) return true
                 if (!fakeOn()) return false
@@ -221,7 +223,7 @@ object AmapFakeLogin {
         H.hookSig(c, "isLogin", "fake_login_boot_islogin", object : XposedInterface.Hooker {
             override fun intercept(chain: XposedInterface.Chain): Any? {
                 val real = chain.proceed() as? Boolean ?: false
-                if (realEngineLogin == null) realEngineLogin = real
+                if (real) realEngineLogin = true
                 if (forceFake) return true
                 if (real) return true
                 if (!fakeOn()) return false
@@ -282,11 +284,14 @@ object AmapFakeLogin {
             }
             H.hookSig(target, "getUid", "fake_login_network_uid", object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
-                    if (forceFake || (fakeOn() && realEngineLogin == false)) {
+                    // 只剔除「伪 UID」本身：绝不因为 realEngineLogin 缓存陈旧就清掉真实账号的 uid
+                    // （否则云同步/收藏/家单位会以匿名请求发送，真实登录也不同步）。
+                    val uid = chain.proceed() as? String
+                    if (forceFake || (fakeOn() && uid != null && uid == fakeUid())) {
                         note("net_uid", "fake_login_network_uid_cleared")
                         return null
                     }
-                    return chain.proceed()
+                    return uid
                 }
             })
         } catch (t: Throwable) {

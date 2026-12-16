@@ -145,6 +145,32 @@ public final class ConfigBackupTest {
         check(Boolean.FALSE.equals(extRestored.read(ConfigBackup.BAIDU).get("tool_地铁图")), "dynamic Baidu tool key preserved");
         check(Boolean.FALSE.equals(extRestored.read(ConfigBackup.TMAP).get("ui_bottom_bar")), "Tencent bottom bar preserved");
         check(Boolean.TRUE.equals(extRestored.read(ConfigBackup.TMAP).get("tool_bus")), "dynamic Tencent tool key preserved");
+
+        // Legacy float metrics (float_ball_size stored as Float) must export/import as Int
+        // instead of aborting with 「配置类型错误：float_ball_size」.
+        Map<String, Set<String>> metricSchema = new LinkedHashMap<>();
+        metricSchema.put(ConfigBackup.AMAP, new LinkedHashSet<>(Arrays.asList(
+                FloatingConfig.K_FLOAT_BALL_SIZE, FloatingConfig.K_FLOAT_BALL_ALPHA,
+                FloatingConfig.K_FLOAT_PANEL_WIDTH, FloatingConfig.K_FLOAT_PANEL_ALPHA, "amap_fps_on")));
+        Memory legacyMetrics = new Memory();
+        legacyMetrics.put(ConfigBackup.AMAP, FloatingConfig.K_FLOAT_BALL_SIZE, 52.0f);
+        legacyMetrics.put(ConfigBackup.AMAP, FloatingConfig.K_FLOAT_BALL_ALPHA, 80L);
+        legacyMetrics.put(ConfigBackup.AMAP, FloatingConfig.K_FLOAT_PANEL_ALPHA, 100);
+        legacyMetrics.put(ConfigBackup.AMAP, "amap_fps_on", true);
+        JSONObject metricJson = ConfigBackup.encode(legacyMetrics, metricSchema, "fixture");
+        check(metricJson.getJSONObject("groups").getJSONObject(ConfigBackup.AMAP).getInt(FloatingConfig.K_FLOAT_BALL_SIZE) == 52,
+                "legacy Float orb size exported as Int");
+        Memory metricTarget = new Memory();
+        ConfigBackup.apply(metricTarget, ConfigBackup.decode(metricJson, metricSchema));
+        check(Integer.valueOf(52).equals(metricTarget.read(ConfigBackup.AMAP).get(FloatingConfig.K_FLOAT_BALL_SIZE)),
+                "legacy Float orb size imports back as Int");
+        JSONObject decimalJson = new JSONObject().put("_ver", 2).put("groups", new JSONObject().put(ConfigBackup.AMAP,
+                new JSONObject().put(FloatingConfig.K_FLOAT_BALL_SIZE, 60.0).put(FloatingConfig.K_FLOAT_BALL_ALPHA, "70")));
+        Memory decimalTarget = new Memory();
+        ConfigBackup.apply(decimalTarget, ConfigBackup.decode(decimalJson, metricSchema));
+        check(Integer.valueOf(60).equals(decimalTarget.read(ConfigBackup.AMAP).get(FloatingConfig.K_FLOAT_BALL_SIZE))
+                        && Integer.valueOf(70).equals(decimalTarget.read(ConfigBackup.AMAP).get(FloatingConfig.K_FLOAT_BALL_ALPHA)),
+                "decimal/string numeric metric values normalise to Int");
         System.out.println("PASS " + assertions + " backup assertions");
     }
 }

@@ -86,6 +86,15 @@ class Skin(private val context: Context, @JvmField val dark: Boolean) {
 
     private var frostTile: Bitmap? = null
 
+    /**
+     * Optional cap for the effective font scale used by [text] (e.g. dialogs).
+     * When the system font scale is larger than this value the text size is
+     * computed from `scaledDensity / fontScale * fontCap` so large-font devices
+     * cannot push a dialog's controls off screen. Left at MAX_VALUE elsewhere.
+     */
+    @JvmField
+    var fontCap: Float = Float.MAX_VALUE
+
 
     /** Base tint painted over the blurred backdrop inside every glass pane. */
     fun glassTint(): Int = surface
@@ -138,7 +147,15 @@ class Skin(private val context: Context, @JvmField val dark: Boolean) {
     fun text(value: String, sp: Float, face: Typeface, color: Int): TextView {
         val v = TextView(context)
         v.text = value
-        v.setTextSize(sp)
+        val dm = context.resources.displayMetrics
+        val fs = context.resources.configuration.fontScale
+        if (fontCap < fs) {
+            val density = if (fs > 0f) dm.scaledDensity / fs else dm.density
+            v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
+                    sp * density * Math.max(0.85f, fontCap))
+        } else {
+            v.setTextSize(sp)
+        }
         v.setTypeface(face)
         v.setTextColor(color)
         v.setIncludeFontPadding(false)

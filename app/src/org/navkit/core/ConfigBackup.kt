@@ -44,6 +44,36 @@ class ConfigBackup private constructor() {
             "cruise_drive_sec"
         ))
 
+        /**
+         * Slider metrics stored through [FloatingConfig] (an int channel today). Legacy
+         * installs can still hold the same key as a Float/Long in SharedPreferences, which
+         * used to make export abort with 「配置类型错误：float_ball_size」. Treat all
+         * numeric preference groups as numeric and normalise to Int on the way in / out.
+         */
+        @JvmField
+        val FLOAT_KEYS: Set<String> = LinkedHashSet(listOf(
+            FloatingConfig.K_FLOAT_BALL_SIZE,
+            FloatingConfig.K_FLOAT_BALL_ALPHA,
+            FloatingConfig.K_FLOAT_PANEL_WIDTH,
+            FloatingConfig.K_FLOAT_PANEL_ALPHA
+        ))
+
+        @JvmStatic
+        fun isNumericKey(key: String): Boolean = INT_KEYS.contains(key) || FLOAT_KEYS.contains(key)
+
+        private fun coerceInt(value: Any?): Int? = when (value) {
+            is Int -> value
+            is Long -> if (value >= Int.MIN_VALUE && value <= Int.MAX_VALUE) value.toInt() else null
+            is Short -> value.toInt()
+            is Byte -> value.toInt()
+            is Float -> if (value.isFinite() && value % 1f == 0f &&
+                    value >= Int.MIN_VALUE.toFloat() && value <= Int.MAX_VALUE.toFloat()) value.toInt() else null
+            is Double -> if (value.isFinite() && value % 1.0 == 0.0 &&
+                    value >= Int.MIN_VALUE.toDouble() && value <= Int.MAX_VALUE.toDouble()) value.toInt() else null
+            is String -> value.trim().toIntOrNull()
+            else -> null
+        }
+
         @JvmStatic
         fun encode(store: Store, schema: Map<String, Set<String>>, app: String?): JSONObject {
             val groups = JSONObject()
@@ -56,8 +86,12 @@ class ConfigBackup private constructor() {
                         FeedCardConfig.enabled(stored) else raw
                     if (value is Set<*> && LEARNED == key) values.put(key, JSONArray(value))
                     else if (value is String && key == ToolOrderCodec.KEY) values.put(key, ToolOrderCodec.encode(ToolOrderCodec.decode(value)))
-                    else if (value is Int && INT_KEYS.contains(key)) values.put(key, value)
                     else if (value == null || value is Boolean) values.put(key, if (value == null) JSONObject.NULL else value)
+                    else if (isNumericKey(key)) {
+                        val number = coerceInt(value)
+                            ?: throw IllegalArgumentException("配置类型错误：" + key)
+                        values.put(key, number)
+                    }
                     else throw IllegalArgumentException("配置类型错误：" + key)
                 }
                 if (group.key == BAIDU || group.key == TMAP) {
@@ -114,8 +148,10 @@ class ConfigBackup private constructor() {
                     value = roots
                 } else if (value is String && key == ToolOrderCodec.KEY) {
                     value = ToolOrderCodec.encode(ToolOrderCodec.decode(value))
-                } else if (INT_KEYS.contains(key)) {
-                    if (value !is Int) throw IllegalArgumentException("数值类型错误：" + key)
+                } else if (isNumericKey(key)) {
+                    val number = coerceInt(value)
+                        ?: throw IllegalArgumentException("数值类型错误：" + key)
+                    value = number
                 } else if (value !is Boolean) throw IllegalArgumentException("开关类型错误：" + key)
                 result[key] = value
             }

@@ -153,6 +153,8 @@ object Config {
     const val K_MY_VOICE_CAR = "my_voice_car"
     const val K_MY_HEADER_MSG = "my_header_msg"
     const val K_MAP_PROMO = "map_promo"
+    /** 首页顶部蓝色消息条（msg_tip 挂件，如「请查收：[你的签到红包]」活动推广）。true=显示保留，默认 false=去除。 */
+    const val K_HOME_MSG_BAR = "home_msg_bar"
     const val K_MAP_POI = "map_poi"
     /**
      * 外部导航跳转 URI 归一化（只补缺失参数，绝不覆盖已有值）。默认 true。
@@ -419,6 +421,7 @@ object Config {
         hot(K_TAXI_CARD)
         // 地图挂件 / 我的页卡片
         hot(K_MAP_PROMO)
+        hot(K_HOME_MSG_BAR)
         hot(K_HOME_CHIPS)
         hot(K_MY_ORDER_ROW)
         hot(K_MY_SERVICE_ROW)
@@ -510,6 +513,9 @@ object Config {
         if (K_PUSH_KILL_OFF == key || K_PUSH_HARD_OFF == key
                 || K_SUBPROC_LOTUSPOOL_OFF == key || K_SUBPROC_JOB_OFF == key) return false
         if (K_AMAP_FPS_ON == key || K_AMAP_BUILDING_ON == key || K_VOICE_CLASSIC == key) return false
+        // 高德伪登录态默认关闭：需要用户主动开启（避免默认伪造账号身份影响真实登录/云同步）。
+        // 风控旁路 K_AMAP_FC_BYPASS 仍默认开启，不在这一行。
+        if (K_AMAP_FAKE_LOGIN == key || K_HOME_MSG_BAR == key) return false
         if (K_DEBUG_LOG == key || K_TOOLS_ALLOWLIST == key || K_MAP_POI == key
                 || K_TOOL_COLOR_ICON == key || K_PLACE_RECOMMEND == key) return false
         if (key == K_TAXI_ACTIVITY || key == K_TAXI_COUPON || key == K_TAXI_AD

@@ -4,7 +4,7 @@
 
 **高德、百度、腾讯地图的广告精简与界面定制。**
 
-[![Version](https://img.shields.io/badge/version-2.4.0.2-2ea44f?style=flat-square)](https://github.com/ldxm666/MapAdKiller/releases/tag/v2.4.0.2)
+[![Version](https://img.shields.io/badge/version-2.4.0.3-2ea44f?style=flat-square)](https://github.com/ldxm666/MapAdKiller/releases/tag/v2.4.0.3)
 [![libxposed](https://img.shields.io/badge/libxposed-API%20102-0969da?style=flat-square)](https://github.com/libxposed/api)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
 [![Telegram 交流群](https://img.shields.io/badge/Telegram-交流群-26A5E4?style=flat-square)](https://t.me/MapAdkiller)
@@ -14,7 +14,17 @@
 
 ## 当前版本
 
-**2.4.0.2 · versionCode 24002 · 2026-12-16**。新增高德「伪登录态」开关与「屏蔽风控处置与强制登录弹窗」（均默认开启，可在面板关闭）：未登录时注入稳定本地伪账号身份、解除我的页登录引导/登录入口/预登录页拦截；旁路阿里安全 FC 风控动作与 DSPC 处置响应并屏蔽强制登录面板，避免反复点击触发风控；真实已登录账号原样透传。同时包含 2.4.0.2 高德 17.06 车道级底图修复与 2.4.0 全部适配。支持免 root 内置版和现代 Xposed 模块版，各地图单独配置，可备份与恢复。
+**2.4.0.3 · versionCode 24003 · 2026-12-17**。高德伪登录态改为**默认关闭**（防风控处置仍默认开启）；修复真实账号登录时云同步失效与「设置家/单位」重启丢失；新增「首页顶部消息蓝条」开关默认去除签到红包等活动消息条；修复插件公告/最新公告弹窗在大字体小屏上过大、导出配置在旧版浮点数值下失败等问题。同时包含 2.4.0.2 的伪登录态/防风控/车道级底图修复与 2.4.0 全部适配。支持免 root 内置版和现代 Xposed 模块版，各地图单独配置，可备份与恢复。
+
+## 2.4.0.3 更新重点
+
+- **高德伪登录态改为默认关闭**：面板「特殊功能 → 账号与风控 → 高德伪登录态（免登录）」默认关闭，需要时手动开启；「屏蔽风控处置与强制登录弹窗」仍默认开启。
+- **修复真实账号登录时云同步失效/「设置家、单位」重启丢失**：修正伪登录态开启时「真实已登录」被陈旧的未登录状态覆盖的问题，并且网络公共参数只剔除伪 UID、不再误清真实 UID；真实登录后家/单位/收藏等云同步恢复正常，重启保留。
+- **首页顶部消息蓝条可去除（签到红包等）**：新增「首页顶部消息蓝条」开关（默认去除），拦截高德首页顶部蓝色活动消息条（如「请查收：[你的签到红包]」）；紧急/系统提示保留，打开开关可恢复显示。
+- **修复插件公告 / 最新公告弹窗过大（#75）**：弹窗改为窗口安全区布局 + 正文可滚动 + 按钮固定可见，并限制大字体缩放，Android 11 / 480dpi / 字体 1.25 等设备不再被裁掉按钮或压到状态栏、导航栏。
+- **修复导出配置失败（`配置类型错误：float_ball_size`）**：兼容旧版把悬浮窗数值存成 Float/Long 的配置，导出/导入统一按整数处理。
+- **夜间模式说明（#76）**：模块没有任何主题/夜间模式相关 Hook；2.4.0.2 起精简首页已恢复高德自身页面生命周期（无头加载 QuickService），请升级后复测搜索结果页底图夜间样式，若仍白底请附高德「外观 → 日夜模式」设置与复现路径。
+
 
 | 地图 | 包名 | 本轮适配基线 |
 | --- | --- | --- |
@@ -25,7 +35,7 @@
 
 其它地图版本不保证锚点一致。模块最低 Android 8.0，并需要支持 API 102 的框架；内置版使用 LSPatch，需要 Android 9.0 或更高版本，且不能低于宿主自身要求。
 
-## 2.4.0.2 更新重点
+## 2.4.0.2 更新重点（历史版本）
 
 - **高德伪登录态（面板开关，默认开启、可关闭）**：面板「特殊功能 → 账号与风控」提供「高德伪登录态（免登录）」开关，默认开启、可随时关闭。开启后未登录时让高德认为已登录（稳定本地伪 UID / 会话 / 「游客」资料），「我的」页不再跳登录引导页并显示「游客」，首页底栏显示「我的」，依赖登录状态的本地入口按已登录放行，并屏蔽 `openLogin*` 登录入口与 `PreLoginInterceptor` 预登录页拦截；已登录真实账号时完全透传，不受影响。注意：伪登录态只解除本地登录门控，服务端仍按未登录处理——需要真实账号凭证的功能不可用（如搜索点击 POI 的「地点详情」页会显示「未找到信息」，订单、云同步等同样不可用）；实测可用范围与边界见 [边界说明](docs/边界说明-2.4.0.2-伪登录态.md)。
 - **防风控处置与强制登录弹窗（默认开启）**：「屏蔽风控处置与强制登录弹窗」默认开启，旁路阿里安全 FC 响应动作（LOGIN / DENY / WUA 等，避免网络层强制拉起登录面板与 3001 拦截）和 App Integrity DSPC 处置响应（`x-amap-dspc` / HTTP 461），并屏蔽 `AccountProvider.login` 强制登录面板兜底，避免频繁点击触发风控。
@@ -104,20 +114,20 @@
 
 ## 下载
 
-完整安装包、官方原版对照包与源码统一从 [主仓库 v2.4.0.2](https://github.com/ldxm666/MapAdKiller/releases/tag/v2.4.0.2) 下载，模块仓库另提供 [模块版 24002-2.4.0.2](https://github.com/Xposed-Modules-Repo/io.github.ldxm666.mapadkiller/releases/tag/24002-2.4.0.2)。
+完整安装包、官方原版对照包与源码统一从 [主仓库 v2.4.0.3](https://github.com/ldxm666/MapAdKiller/releases/tag/v2.4.0.3) 下载，模块仓库另提供 [模块版 24003-2.4.0.3](https://github.com/Xposed-Modules-Repo/io.github.ldxm666.mapadkiller/releases/tag/24003-2.4.0.3)。
 
 | 文件 | 安装方式 |
 | --- | --- |
-| `Mapadkiller-lsp-v2.4.0.2.apk` | 模块版：配合 LSPosed / 支持现代 API 102 的框架，三家地图共用 |
-| `Amap-2.4.0.2-nonroot-embedded.apk` | 免 root 内置版：高德国内版单 APK（基于 17.06.0.2020） |
-| `Amap-Play-2.4.0.2-nonroot-embedded.apks` | 免 root 内置版：高德 Google Play 分包合集（基于 17.06.0.2022，可用 MT 管理器/SAI 直接装，或解压后 `adb install-multiple`） |
+| `Mapadkiller-lsp-v2.4.0.3.apk` | 模块版：配合 LSPosed / 支持现代 API 102 的框架，三家地图共用 |
+| `Amap-2.4.0.3-nonroot-embedded.apk` | 免 root 内置版：高德国内版单 APK（基于 17.06.0.2020） |
+| `Amap-Play-2.4.0.3-nonroot-embedded.apks` | 免 root 内置版：高德 Google Play 分包合集（基于 17.06.0.2022，可用 MT 管理器/SAI 直接装，或解压后 `adb install-multiple`） |
 | `Baidu-2.4.0-nonroot-embedded.apk` | 免 root 内置版：百度地图单 APK（基于 22.3.0，未改动沿用 2.4.0） |
 | `Tencent-2.4.0-nonroot-embedded.apk` | 免 root 内置版：腾讯地图单 APK（基于 11.8.1，未改动沿用 2.4.0） |
 | `amap-17.06.0.2020-official.apk` | 原版官方未修改安装包：高德国内版 17.06.0.2020（供模块版搭配或核对） |
 | `amap-play-17.06.0.2022-official.apks` | 原版官方未修改分包合集：高德 Play 版 17.06.0.2022（供模块版搭配或核对） |
 | `baidu-22.3.0-official.apk` | 原版官方未修改安装包：百度地图 22.3.0（供模块版搭配或核对） |
 | `tencent-11.8.1-official.apk` | 原版官方未修改安装包：腾讯地图 11.8.1（供模块版搭配或核对） |
-| `MapAdKiller-2.4.0.2-source.zip` | 源码及编译依赖，不含签名私钥和地图原始 APK |
+| `MapAdKiller-2.4.0.3-source.zip` | 源码及编译依赖，不含签名私钥和地图原始 APK |
 | `SHA256SUMS.txt` | 下载文件 SHA-256 校验值 |
 
 **模块版与内置版选择一种。** 模块 APK 约 5.4 MiB；内置版包含完整宿主，体积明显更大。模块依赖框架注入，不重新签名官方地图；内置版是重新签名的地图安装包，不需要框架。不要对内置地图重复启用外部模块。
@@ -126,7 +136,7 @@
 
 ### 模块版
 
-1. 安装 `Mapadkiller-lsp-v2.4.0.2.apk`。
+1. 安装 `Mapadkiller-lsp-v2.4.0.3.apk`。
 2. 在框架中启用模块，勾选需要处理的地图作用域。
 3. 强制停止并重新打开对应地图。可以打开模块 App 配置，也可以从地图里的悬浮球进入面板。
 

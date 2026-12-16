@@ -154,7 +154,9 @@ object CfgStore {
         try {
             val all = readAll()
             val v = all[key]
-            return if (v is Int) v else fallback
+            // Older builds (and imported JSON) could leave this key as a Float/Long; read it
+            // as a number instead of silently falling back to the default.
+            return if (v is Number) v.toInt() else fallback
         } catch (t: Throwable) {
             return fallback
         }
