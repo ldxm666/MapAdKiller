@@ -164,6 +164,16 @@ object AmapMinePage {
                     H.log("event=amap_mine_voice_car hidden=true count=${vc.size}")
                 }
             }
+
+            if (!Config.visible(Config.K_MY_PROMO_ROW)) {
+                val promo = findPromoBannerCards(nodes, rootNode)
+                for (target in promo) {
+                    setDisplay(target, display, DISPLAY_NONE)
+                }
+                if (promo.isNotEmpty()) {
+                    H.log("event=amap_mine_promo_banner hidden=true count=${promo.size}")
+                }
+            }
         } catch (t: Throwable) {
             if (Config.debugLog()) H.log("event=amap_mine_page_err err=${t.javaClass.simpleName}")
         }
@@ -341,6 +351,27 @@ object AmapMinePage {
             cur = cur.parent
         }
         return false
+    }
+
+    private fun findPromoBannerCards(nodes: List<Any>, root: Any?): List<View> {
+        val out = LinkedHashSet<View>()
+        for (node in nodes) {
+            val id = attr(node, "id").orEmpty().lowercase()
+            val cls = attr(node, "class").orEmpty().lowercase()
+            val schema = attr(node, "schema").orEmpty().lowercase()
+            val href = attr(node, "href").orEmpty().lowercase()
+            val matched = id.contains("commonactivity") || cls.contains("commonactivity")
+                    || id.contains("common_activity") || cls.contains("common_activity")
+                    || id.contains("popularactivit") || cls.contains("popularactivit")
+                    || id.contains("mine_banner") || cls.contains("mine_banner")
+                    || schema.contains("from=mine_banner") || href.contains("from=mine_banner")
+            if (matched) {
+                val cardNode = climbCardContainer(node, root)
+                val v = cardNode?.let { boundView(it) }
+                if (v != null && v.isAttachedToWindow) out.add(v)
+            }
+        }
+        return out.toList()
     }
 
     private fun findCardByKeyword(nodes: List<Any>, root: Any?, labels: Array<String>, hints: Array<String>): List<View> {

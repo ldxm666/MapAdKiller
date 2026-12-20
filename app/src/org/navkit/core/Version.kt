@@ -4,10 +4,10 @@ package org.navkit.core
 object Version {
 
     /** 模块版本：与 module.prop、AndroidManifest 保持一致 */
-    const val NAME = "2.4.1"
+    const val NAME = "2.4.1.1"
     /** Full label shown in UI / module manager; the git tag uses the same string. */
-    const val LABEL = "2.4.1"
-    const val CODE = 24100
+    const val LABEL = "2.4.1.1"
+    const val CODE = 24101
 
     const val REPO = "https://github.com/ldxm666/MapAdKiller"
     const val RELEASES = "$REPO/releases/latest"

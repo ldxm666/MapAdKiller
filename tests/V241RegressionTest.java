@@ -35,8 +35,8 @@ public final class V241RegressionTest {
 
     public static void main(String[] args) throws Exception {
         // 1. Version metadata & Tencent 11.9.0 target
-        check("2.4.1".equals(Version.NAME), "version name is 2.4.1");
-        check(Version.CODE == 24100, "version code is 24100");
+        check("2.4.1.1".equals(Version.NAME), "version name is 2.4.1.1");
+        check(Version.CODE == 24101, "version code is 24101");
         boolean foundTmap1190 = false;
         for (String[] row : Version.TARGETS) {
             if ("com.tencent.map".equals(row[0]) && row.length >= 3 && "11.9.0".equals(row[2])) {

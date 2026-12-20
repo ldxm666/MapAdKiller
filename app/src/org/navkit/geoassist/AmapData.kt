@@ -9,6 +9,7 @@ import java.util.ArrayList
 import java.util.Collections
 import java.util.HashSet
 import java.util.LinkedHashSet
+import java.util.Locale
 
 /** Version 17 protocol adapter: fixed paths and stable identifiers, never display text. */
 object AmapData {
@@ -1133,7 +1134,7 @@ object AmapData {
     @JvmStatic
     fun handles(path: String?): Boolean {
         return "/ws/promote/main-page/assets" == path
-            || "/ws/shield/dsp/profile/index/nodefaasv3" == path
+            || (path != null && path.startsWith("/ws/shield/dsp/profile/index/nodefaas"))
     }
 
     @JvmStatic
@@ -1149,16 +1150,23 @@ object AmapData {
             else return raw
             return out.toString()
         }
-        if ("/ws/shield/dsp/profile/index/nodefaasv3" != path) return raw
-        val data = out.optJSONObject("data")
-        val cards = data?.optJSONArray("cardList") ?: return raw
-        val (kept, _) = filterMineCardArray(cards, s)
-        data.put("cardList", kept)
-        return out.toString()
+        if (path == null || !path.startsWith("/ws/shield/dsp/profile/index/nodefaas")) return raw
+        val data = out.optJSONObject("data") ?: return raw
+        var changed = false
+        for (field in arrayOf("cardList", "commonCard", "mineNotLoginCache")) {
+            val cards = data.optJSONArray(field) ?: continue
+            val (kept, fieldChanged) = filterMineCardArray(cards, s)
+            if (fieldChanged) {
+                data.put(field, kept)
+                changed = true
+            }
+        }
+        return if (changed) out.toString() else raw
     }
 
     /**
-     * Filter AJX "mine_space" local storage payloads (`mineFootprintCard`, `mineSceneCard`) in memory.
+     * Filter AJX "mine_space" local storage payloads (`mineFootprintCard`, `mineSceneCard`,
+     * `PopularActivitiesIncentiveCard`) in memory.
      */
     @JvmStatic
     fun mineStorage(key: String?, raw: String?, s: Settings): String? {
@@ -1172,11 +1180,20 @@ object AmapData {
             }
             return raw
         }
+        if ("PopularActivitiesIncentiveCard" == key) {
+            if (s.enabled(Config.K_MY_PROMO_ROW)) return raw
+            val out = JSONObject(raw)
+            if (out.has("data") && !out.isNull("data")) {
+                out.put("data", JSONObject.NULL)
+                return out.toString()
+            }
+            return raw
+        }
         if ("mineSceneCard" == key) {
             val out = JSONObject(raw)
             val data = out.optJSONObject("data") ?: return raw
             var changed = false
-            for (field in arrayOf("commonCard", "mineNotLoginCache")) {
+            for (field in arrayOf("commonCard", "mineNotLoginCache", "cardList")) {
                 val arr = data.optJSONArray(field) ?: continue
                 val (kept, fieldChanged) = filterMineCardArray(arr, s)
                 if (fieldChanged) {
@@ -1189,6 +1206,41 @@ object AmapData {
         return raw
     }
 
+    private fun isKnownMineUserCard(type: String): Boolean {
+        return type == "MinePageConfCard"
+                || type == "MineRowSlideCard"
+                || type.startsWith("UserCircleCard")
+                || type.startsWith("MineNewVirtualAssetCard")
+                || type.startsWith("MineNewBEntranceCard")
+                || type.startsWith("MineNewDoubleRowCard")
+                || type.contains("Footprint", ignoreCase = true)
+    }
+
+    private fun isMinePromoCard(type: String, card: JSONObject): Boolean {
+        if (type == "CommonActivityCard"
+                || type.startsWith("CommonActivityCard")
+                || type.startsWith("PopularActivities")
+                || type.startsWith("MineGoodsDisplayCard")) {
+            return true
+        }
+        val low = type.lowercase(Locale.ROOT)
+        if (low.contains("activitycard")
+                || low.contains("activitiescard")
+                || low.contains("incentivecard")
+                || low.contains("bannercard")
+                || low.contains("promocard")
+                || low.contains("promotioncard")
+                || low.contains("marketingcard")
+                || low.contains("operationcard")
+                || low.contains("commercialcard")) {
+            return true
+        }
+        if (isKnownMineUserCard(type)) return false
+        val content = card.optJSONObject("content") ?: return false
+        return content.optJSONArray("activityList") != null
+                || content.optJSONArray("bannerList") != null
+    }
+
     private fun filterMineCardArray(cards: JSONArray, s: Settings): Pair<JSONArray, Boolean> {
         val kept = JSONArray()
         var changed = false
@@ -1196,13 +1248,11 @@ object AmapData {
             val card = cards.optJSONObject(i)
             if (card == null) { kept.put(cards.opt(i)); continue }
             val type = card.optString("dataType")
-            if (("MineRowSlideCard" == type || "UserCircleCardV3" == type)
+            if (("MineRowSlideCard" == type || type.startsWith("UserCircleCard"))
                     && !s.enabled(Config.K_MY_FRIENDS)) { changed = true; continue }
-            if ("MineMemberRecommendTaskCardV2" == type && !s.enabled(Config.K_MY_TASK)) { changed = true; continue }
-            if (("PopularActivitiesCardV2" == type || "PopularActivitiesCardV3" == type
-                    || "PopularActivitiesCardV4" == type || "PopularActivitiesCardV5" == type)
-                    && !s.enabled(Config.K_MY_PROMO_ROW)) { changed = true; continue }
-            if ("ContentCenterFeedCard" == type && !s.enabled(Config.K_MY_GUESS)) { changed = true; continue }
+            if (type.startsWith("MineMemberRecommendTaskCard") && !s.enabled(Config.K_MY_TASK)) { changed = true; continue }
+            if (isMinePromoCard(type, card) && !s.enabled(Config.K_MY_PROMO_ROW)) { changed = true; continue }
+            if (type.startsWith("ContentCenterFeedCard") && !s.enabled(Config.K_MY_GUESS)) { changed = true; continue }
             if (type.startsWith("MineNewVirtualAssetCard") && !s.enabled(Config.K_MY_VOICE_CAR)) {
                 changed = true
                 continue
@@ -1246,7 +1296,7 @@ object AmapData {
                     continue
                 }
             }
-            if ("MineNewBEntranceCardV3" == type || "MineNewBEntranceCardV4" == type) {
+            if (type.startsWith("MineNewBEntranceCardV")) {
                 val content = card.optJSONObject("content")
                 if (content != null) {
                     if (!s.enabled(Config.K_MY_ORDER_ROW)) { content.put("entranceList_1", JSONArray()); changed = true }

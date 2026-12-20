@@ -129,12 +129,37 @@ public final class AmapDataTest {
         check(fpRaw.equals(AmapData.mineStorage("mineFootprintCard", fpRaw, all)), "mineFootprintCard preserved when footprint switch is on");
 
         JSONArray commonCard = new JSONArray()
+            .put(new JSONObject().put("dataType", "MinePageConfCard").put("content", new JSONObject().put("mainEntryTitle", "编辑资料")))
             .put(new JSONObject().put("dataType", "MineNewVirtualAssetCardV3").put("content", new JSONObject().put("cardTitle", "我的导航")))
-            .put(new JSONObject().put("dataType", "PopularActivitiesCardV2").put("content", new JSONObject()));
+            .put(new JSONObject().put("dataType", "PopularActivitiesCardV2").put("content", new JSONObject()))
+            .put(new JSONObject().put("dataType", "CommonActivityCard").put("content", new JSONObject()
+                .put("activityList", new JSONArray().put(new JSONObject()
+                    .put("schema", "amapuri://increase/ProductDetail?skuId=203008912010&minV=1&from=mine_banner")
+                    .put("trackLog", new JSONObject().put("activityId", "lulu").put("name", "CommonActivityCard"))))
+                .put("autoCarousel", false)))
+            .put(new JSONObject().put("dataType", "FutureUnknownCard").put("content", new JSONObject()
+                .put("activityList", new JSONArray().put(new JSONObject().put("schema", "amapuri://promo")))));
         String sceneRaw = new JSONObject().put("version", "1").put("data", new JSONObject().put("commonCard", commonCard)).toString();
         JSONObject sceneOut = new JSONObject(AmapData.mineStorage("mineSceneCard", sceneRaw, new Options().off(Config.K_MY_VOICE_CAR).off(Config.K_MY_PROMO_ROW)));
-        check(sceneOut.getJSONObject("data").getJSONArray("commonCard").length() == 0, "mineSceneCard filters virtual asset card and V2 popular activities");
+        JSONArray sceneKept = sceneOut.getJSONObject("data").getJSONArray("commonCard");
+        check(sceneKept.length() == 1 && "MinePageConfCard".equals(sceneKept.getJSONObject(0).getString("dataType")),
+            "mineSceneCard keeps MinePageConfCard while stripping virtual asset, CommonActivityCard, PopularActivities, and generic activityList banner");
         check(sceneRaw.equals(AmapData.mineStorage("mineSceneCard", sceneRaw, all)), "mineSceneCard preserved when switches are on");
+
+        String incRaw = new JSONObject().put("version", "1").put("data", new JSONObject().put("title", "promo")).toString();
+        check(new JSONObject(AmapData.mineStorage("PopularActivitiesIncentiveCard", incRaw, new Options().off(Config.K_MY_PROMO_ROW))).isNull("data"),
+            "PopularActivitiesIncentiveCard cleared when promo row is off");
+
+        JSONArray nodeCards = new JSONArray()
+            .put(new JSONObject().put("dataType", "MinePageConfCard"))
+            .put(new JSONObject().put("dataType", "MineNewVirtualAssetCardV4"))
+            .put(new JSONObject().put("dataType", "CommonActivityCard").put("content", new JSONObject().put("activityList", new JSONArray())));
+        String nodeRaw = new JSONObject().put("code", "1").put("data", new JSONObject().put("cardList", nodeCards)).toString();
+        JSONObject nodeOut = new JSONObject(AmapData.response("/ws/shield/dsp/profile/index/nodefaasv3", nodeRaw, new Options().off(Config.K_MY_PROMO_ROW)));
+        JSONArray nodeKept = nodeOut.getJSONObject("data").getJSONArray("cardList");
+        check(nodeKept.length() == 2 && "MineNewVirtualAssetCardV4".equals(nodeKept.getJSONObject(1).getString("dataType")),
+            "nodefaasv3 strips CommonActivityCard while preserving MinePageConfCard and MineNewVirtualAssetCardV4");
+        check(AmapData.handles("/ws/shield/dsp/profile/index/nodefaasv4"), "future nodefaas version matched");
 
         System.out.println("PASS " + assertions + " assertions on Android org.json");
     }

@@ -1,3 +1,10 @@
+## v2.4.1.1（versionCode 24101，2026-12-20）
+
+- **紧急去除高德「我的」页活动推广横幅（`CommonActivityCard`）**：
+  - 高德在「我的」页 `nodefaasv3` 接口与本地 `mine_space/mineSceneCard` 缓存中新增 `CommonActivityCard` 整图推广横幅（如「水豚噜噜全景地图 首发上线 / 抢先用」，`from=mine_banner`）；
+  - `AmapData` 在 `nodefaas*` 响应与 `mine_space` 本地缓存（`mineSceneCard`、`PopularActivitiesIncentiveCard`）中统一拦截 `CommonActivityCard*`、`PopularActivities*`、`MineGoodsDisplayCard*`、通用活动/横幅/推广/激励类卡片以及含 `activityList`/`bannerList` 结构的非用户卡片，同时无损保留「编辑资料」「足迹」「语音包/车标」「订单/服务」「好友动态」等正常区块；
+  - `AmapMinePage` 同步增加 AJX DOM 级兜底隐藏逻辑，确保已缓存场景即时收起、无留白占位。
+
 ## v2.4.1（versionCode 24100，2026-12-20）
 
 - **三家纯广告默认全部去除（无需开关）**：移除设置页与悬浮面板中的纯广告/推广开关（高德开屏/热词/消息蓝条/扫街榜及活动挂件/地点推荐/打车页推广/我的页推广与任务/阿里妈妈上报；腾讯首页信息流/悬浮横幅/大家都在看/积分中心/活动专区/小程序；百度推荐信息流频道与内容/地点详情推广/路线页推广/我的页运营与签到），改由模块在 Hook 层无条件拦截并忽略旧版开启偏好；界面布局与功能类开关保持独立可控。
