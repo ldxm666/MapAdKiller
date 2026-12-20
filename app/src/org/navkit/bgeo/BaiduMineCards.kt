@@ -21,8 +21,10 @@ class BaiduMineCards private constructor() {
 
         @JvmStatic
         fun hidden(): List<String> {
-            if (!Spec.mineEnabled()) return emptyList()
             val out = ArrayList<String>()
+            // 纯广告/推广/签到卡片始终去除，不受 K_MINE_APPLY 或旧版开关影响
+            out.addAll(listOf("goldCoin", "dxmFinance", "userOperation", "shop", "gold", "banner", "sign"))
+            if (!Spec.mineEnabled()) return out
             fun add(key: String, vararg names: String) {
                 if (!Cfg.visible(key, Spec.defaultVisible(key))) out.addAll(names)
             }
@@ -32,9 +34,6 @@ class BaiduMineCards private constructor() {
             add(Spec.K_MINE_CARNAV, "carLogo")
             add(Spec.K_MINE_SPORT, "sport")
             add(Spec.K_MINE_BUILD, "contribution", "ugc")
-            add(Spec.K_MINE_OPS, "goldCoin", "dxmFinance", "userOperation", "shop")
-            add(Spec.K_MINE_AD, "gold", "banner")
-            add(Spec.K_MINE_SIGN, "sign")
             return out
         }
 

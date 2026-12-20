@@ -163,7 +163,8 @@ object AmapBuildingPatch {
             if (parent != null && !parent.isDirectory && !parent.mkdirs()) {
                 throw IllegalStateException("cannot create " + parent)
             }
-            out = FileOutputStream(target)
+            val tmp = File(parent, target.name + ".tmp." + android.os.Process.myPid())
+            out = FileOutputStream(tmp)
             val buffer = ByteArray(8192)
             var read = input.read(buffer)
             while (read > 0) {
@@ -171,6 +172,14 @@ object AmapBuildingPatch {
                 read = input.read(buffer)
             }
             out.flush()
+            try { out.fd.sync() } catch (_: Throwable) {}
+            out.close()
+            out = null
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.delete()
+                throw IllegalStateException("cannot rename temp to " + target)
+            }
         } finally {
             try { out?.close() } catch (ignored: Throwable) {}
             try { input?.close() } catch (ignored: Throwable) {}

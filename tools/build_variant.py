@@ -287,6 +287,7 @@ TARGETS = {
         ),
         "required": FLOATING_REQUIRED + (
             b"Lorg/navkit/tgeo/MainHook;",
+            b"Lorg/navkit/tgeo/TmapAds;",
             b"Lorg/navkit/tgeo/TmapMapIcons;",
             b"Lorg/navkit/tgeo/TmapHomeBanner;",
             b"Lorg/navkit/tgeo/TmapPoi;",

@@ -41,6 +41,15 @@ class BaiduSandboxKeepAlive private constructor() {
 
         private val healLogs = AtomicInteger()
         private val fallbackLogs = AtomicInteger()
+        private const val RESTART_COOLDOWN_MS = 3000L
+        @Volatile
+        private var lastRestartAt = 0L
+
+        @JvmStatic
+        fun canRestart(hasClient: Boolean, startTime: Long, nowMs: Long, lastRestartMs: Long): Boolean {
+            if (!hasClient || startTime <= 0L) return false
+            return lastRestartMs == 0L || (nowMs - lastRestartMs) >= RESTART_COOLDOWN_MS
+        }
 
         @JvmStatic
         fun install(cl: ClassLoader) {
@@ -56,6 +65,15 @@ class BaiduSandboxKeepAlive private constructor() {
 
             val serviceConnectingField: Field? = try {
                 helperCls.getDeclaredField("serviceConnecting").apply { isAccessible = true }
+            } catch (_: Throwable) { null }
+            val helperClientField: Field? = try {
+                helperCls.getDeclaredField("client").apply { isAccessible = true }
+            } catch (_: Throwable) { null }
+            val startTimeField: Field? = try {
+                helperCls.getDeclaredField("startTime").apply { isAccessible = true }
+            } catch (_: Throwable) { null }
+            val connClientField: Field? = try {
+                connCls?.getDeclaredField("client")?.apply { isAccessible = true }
             } catch (_: Throwable) { null }
             val restartMethod: Method? = try {
                 helperCls.getDeclaredMethod("restartSandBoxService", Application::class.java)
@@ -97,6 +115,14 @@ class BaiduSandboxKeepAlive private constructor() {
             }
 
             fun triggerRestart(reason: String) {
+                // 必须在宿主已经初始化 SandBoxServiceHelper.client 与首次 startSandBoxService 之后才允许拉起，
+                // 否则 restartSandBoxService 会把 null client 绑进 SandboxServiceConnection，
+                // onServiceConnected 执行 this.client.onFeedBack(72, intent) 直接主线程 NPE 闪退！
+                val hasClient = try { helperClientField?.get(null) != null } catch (_: Throwable) { false }
+                val startedAt = try { startTimeField?.getLong(null) ?: 0L } catch (_: Throwable) { 0L }
+                val now = android.os.SystemClock.uptimeMillis()
+                if (!canRestart(hasClient, startedAt, now, lastRestartAt)) return
+                lastRestartAt = now
                 resetConnecting()
                 try {
                     val app = Class.forName("android.app.ActivityThread")
@@ -110,13 +136,35 @@ class BaiduSandboxKeepAlive private constructor() {
                 } catch (_: Throwable) {}
             }
 
-            // 1. onServiceConnected 后复位 serviceConnecting = false
+            // 1. onServiceConnected：防 null client NPE 闪退，并在结束后复位 serviceConnecting = false
             if (connCls != null) {
                 BaiduHooks.hook(connCls, "onServiceConnected", "baidu_sandbox_connected",
                     XposedInterface.Hooker { chain ->
-                        val res = chain.proceed()
-                        resetConnecting()
-                        res
+                        if (connClientField != null) {
+                            val connObj = chain.thisObject
+                            var c = try { connClientField.get(connObj) } catch (_: Throwable) { null }
+                            if (c == null && helperClientField != null) {
+                                val hc = try { helperClientField.get(null) } catch (_: Throwable) { null }
+                                if (hc != null) {
+                                    try {
+                                        connClientField.set(connObj, hc)
+                                        c = hc
+                                    } catch (_: Throwable) {}
+                                }
+                            }
+                            if (c == null) {
+                                resetConnecting()
+                                if (healLogs.getAndIncrement() < 8) {
+                                    H.log("event=baidu_sandbox_skip_null_client")
+                                }
+                                return@Hooker null
+                            }
+                        }
+                        try {
+                            chain.proceed()
+                        } finally {
+                            resetConnecting()
+                        }
                     }, ComponentName::class.java, IBinder::class.java)
 
                 // 2. onServiceDisconnected 前清理失效服务引用并复位连接标志

@@ -2,6 +2,7 @@ package org.navkit.geoassist
 
 import android.app.Activity
 import android.content.res.Resources
+import android.graphics.drawable.ColorDrawable
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewParent
@@ -74,6 +75,7 @@ class ViewKiller(tag: String, classRegex: String?, resRegex: String?) {
             if (node is ViewGroup) {
                 node.removeAllViews()
             }
+            collapseEmptyScrimParents(node)
             H.log(android.util.Log.INFO, MainHook.TAG,
                     tag + " KILLED view: " + node.javaClass.name + " id=" + safeName(node, res))
         }
@@ -82,6 +84,45 @@ class ViewKiller(tag: String, classRegex: String?, resRegex: String?) {
                 sweep(node.getChildAt(i), res)
             }
         }
+    }
+
+    /**
+     * #82-4 防半透明灰屏卡死：当被清理的广告弹窗卡片（如 OperationCardView / AdCardView）
+     * 藏在全屏半透明遮罩父容器里时，仅 GONE 内层卡片会留下可点击的灰屏蒙层。
+     * 最多向上收拢 3 层空遮罩（绝不触碰 android.R.id.content 或 DecorView）。
+     */
+    private fun collapseEmptyScrimParents(killed: View) {
+        val root = killed.rootView ?: return
+        val rootW = root.width
+        val rootH = root.height
+        if (rootW <= 0 || rootH <= 0) return
+        var cur: ViewParent? = killed.parent
+        var depth = 0
+        while (cur is ViewGroup && depth < 3) {
+            if (cur === root || cur.id == android.R.id.content) break
+            if (!isEmptyTranslucentScrim(cur, rootW, rootH)) break
+            cur.visibility = View.GONE
+            cur.isClickable = false
+            H.log(android.util.Log.INFO, MainHook.TAG,
+                tag + " COLLAPSED empty scrim: " + cur.javaClass.name)
+            cur = cur.parent
+            depth++
+        }
+    }
+
+    private fun isEmptyTranslucentScrim(group: ViewGroup, rootW: Int, rootH: Int): Boolean {
+        if (group.visibility != View.VISIBLE) return false
+        if (group.width < rootW * 80 / 100 || group.height < rootH * 50 / 100) return false
+        val bg = group.background as? ColorDrawable ?: return false
+        val alpha = (bg.color ushr 24) and 0xFF
+        if (alpha !in 20..240) return false
+        for (i in 0 until group.childCount) {
+            val child = group.getChildAt(i)
+            if (child.visibility == View.VISIBLE && (child.width > 0 || child.height > 0)) {
+                return false
+            }
+        }
+        return true
     }
 
     /** "广告"角标命中后上溯到列表项容器：第一个 高度>=96px 且 ≥3倍角标 的祖先，最多 5 层 */

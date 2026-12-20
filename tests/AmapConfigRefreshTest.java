@@ -48,24 +48,16 @@ public final class AmapConfigRefreshTest {
         Config.invalidate();check(!early.on(),"context/config invalidation refreshes final flags");
         Method feedSignature=AmapNativeHome.Companion.getClass().getDeclaredMethod("feedSignature");feedSignature.setAccessible(true);
         String[] mergedCards={Config.K_FEED_BOARD,Config.K_FEED_CONTENT,Config.K_FEED_FESTIVAL};
-        check(!Config.defaultVisible(Config.K_FEED_OTHER),"merged recommendation switch defaults off");
+        check(!Config.defaultVisible(Config.K_FEED_OTHER),"pure ad feed cards default off");
         for(int bits=0;bits<8;bits++)for(boolean weather:new boolean[]{false,true}){
             values.clear();values.put(Config.K_FEED_WEATHER,weather);
             for(int i=0;i<mergedCards.length;i++)values.put(mergedCards[i],(bits&(1<<i))!=0);
+            values.put(Config.K_FEED_OTHER,true);
             Config.invalidate();
-            check(Config.readVisible(prefs,Config.K_FEED_OTHER)==(bits!=0),"old card choices migrate by OR in settings UI");
-            for(String key:mergedCards)check(Config.visible(key)==(bits!=0),"legacy consumers share the merged state");
-            check(Config.visible(Config.K_FEED_WEATHER)==weather,"weather remains independent during migration");
-            for(boolean show:new boolean[]{false,true,false}){
-                values.put(Config.K_FEED_OTHER,show);Config.invalidate(Config.K_FEED_OTHER);
-                for(String key:mergedCards)check(Config.visible(key)==show&&Config.hotFlag(key).on()==show,"merged writes override stale legacy values and refresh hot flags");
-                check(Config.readVisible(prefs,Config.K_FEED_OTHER)==show&&Config.visible(Config.K_FEED_WEATHER)==weather,"settings and hooks agree without changing weather");
-            }
+            check(!Config.readVisible(prefs,Config.K_FEED_OTHER),"always-blocked feed_other ignores legacy true");
+            for(String key:mergedCards)check(!Config.visible(key)&&!Config.hotFlag(key).on(),"always-blocked feed cards ignore legacy true");
+            check(Config.visible(Config.K_FEED_WEATHER)==weather,"weather remains independently toggleable");
         }
-        values.clear();values.put(Config.K_FEED_WEATHER,true);values.put(Config.K_FEED_OTHER,false);Config.invalidate();
-        Object cardsOff=feedSignature.invoke(AmapNativeHome.Companion);
-        values.put(Config.K_FEED_OTHER,true);Config.invalidate(Config.K_FEED_OTHER);
-        check(!cardsOff.equals(feedSignature.invoke(AmapNativeHome.Companion)),"merged switch changes the existing canvas refresh signature");
         values.clear();Config.invalidate();
         values.put(Config.K_FEED_WEATHER,true);
         for(String key:new String[]{Config.K_TOOLS_VISIBLE,Config.K_TOOLS_ALLOWLIST,AmapToolCatalog.key("104"),AmapToolCatalog.key("302")}){

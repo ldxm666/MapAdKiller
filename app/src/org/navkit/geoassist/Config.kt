@@ -497,8 +497,29 @@ object Config {
         @Suppress("UNCHECKED_CAST")
         return out as Array<String>
     }
+    /**
+     * 纯广告/推广开关（v2.4.1 起默认强制去除、不再提供面板开关）：
+     * - ALWAYS_BLOCKED_SHOW_KEYS：原语义 true=显示，现恒返回 false（忽略历史遗留偏好）。
+     * - ALWAYS_BLOCKED_OFF_KEYS ：原语义 true=拦截，现恒返回 true（忽略历史遗留偏好）。
+     */
+    @JvmField
+    val ALWAYS_BLOCKED_SHOW_KEYS: Set<String> = Collections.unmodifiableSet(HashSet(listOf(
+            K_FEED_OTHER, K_FEED_BOARD, K_FEED_CONTENT, K_FEED_FESTIVAL,
+            K_HOME_MSG_BAR, K_MAP_PROMO, K_PLACE_RECOMMEND,
+            K_TAXI_ACTIVITY, K_TAXI_COUPON, K_TAXI_AD, K_TAXI_OPERATION,
+            K_TAXI_TASK, K_TAXI_VIP, K_TAXI_MILEAGE,
+            K_MY_TASK, K_MY_PROMO_ROW, K_MY_GUESS
+    )))
+
+    @JvmField
+    val ALWAYS_BLOCKED_OFF_KEYS: Set<String> = Collections.unmodifiableSet(HashSet(listOf(
+            K_ALIMAMA_SPLASH_OFF, K_ALIMAMA_LOG_OFF, K_HOTWORD_OFF
+    )))
+
     @JvmStatic
     fun defaultVisible(key: String?): Boolean {
+        if (key != null && ALWAYS_BLOCKED_SHOW_KEYS.contains(key)) return false
+        if (key != null && ALWAYS_BLOCKED_OFF_KEYS.contains(key)) return true
         // These consumers use explicit/selected true: absence must paint OFF in
         // both settings surfaces, exactly like the hook-side gate.
         if (K_SPLASH_SKIP == key || K_LABELS_ON == key || org.navkit.core.AppSlimmer.K_SLIM_AUTO == key) return false
@@ -513,9 +534,10 @@ object Config {
         if (K_PUSH_KILL_OFF == key || K_PUSH_HARD_OFF == key
                 || K_SUBPROC_LOTUSPOOL_OFF == key || K_SUBPROC_JOB_OFF == key) return false
         if (K_AMAP_FPS_ON == key || K_AMAP_BUILDING_ON == key || K_VOICE_CLASSIC == key) return false
-        // 高德伪登录态默认关闭：需要用户主动开启（避免默认伪造账号身份影响真实登录/云同步）。
-        // 风控旁路 K_AMAP_FC_BYPASS 仍默认开启，不在这一行。
-        if (K_AMAP_FAKE_LOGIN == key || K_HOME_MSG_BAR == key) return false
+        // 高德伪登录态与风控登录弹窗旁路均默认关闭（#83）：
+        // 服务端对未登录/高风控设备下发 FCSubAction.LOGIN 时，默认放行真实登录页而非静默返回失败，
+        // 避免地点详情页与搜索被伪装成「咿…网络好像开小差了 / 未找到信息」；需要屏蔽弹窗的用户可主动开启。
+        if (K_AMAP_FAKE_LOGIN == key || K_AMAP_FC_BYPASS == key || K_HOME_MSG_BAR == key) return false
         if (K_DEBUG_LOG == key || K_TOOLS_ALLOWLIST == key || K_MAP_POI == key
                 || K_TOOL_COLOR_ICON == key || K_PLACE_RECOMMEND == key) return false
         if (key == K_TAXI_ACTIVITY || key == K_TAXI_COUPON || key == K_TAXI_AD
@@ -1013,6 +1035,8 @@ object Config {
 
     private fun value(values: Map<String, *>, key: String?): Boolean {
         if (key == null) return defaultVisible(null)
+        if (ALWAYS_BLOCKED_SHOW_KEYS.contains(key)) return false
+        if (ALWAYS_BLOCKED_OFF_KEYS.contains(key)) return true
         if (org.navkit.core.FeedCardConfig.owns(key))
             return org.navkit.core.FeedCardConfig.enabled(values)
         val stored = values[key]

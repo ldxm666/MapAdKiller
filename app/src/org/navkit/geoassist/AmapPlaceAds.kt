@@ -9,18 +9,20 @@ import org.json.JSONObject
 
 import io.github.libxposed.api.XposedInterface
 
-/** Filters the POI-detail feed before AJX lays out its modules, including refreshed pages. */
+/**
+ * Unconditionally strips POI-detail feed ads (`WaterFeedTitle` / `WaterFeed`) and
+ * suppresses the `FirstPoint.page.js` top-of-location closable recommendation bubble
+ * (`extra.showFirstBubble = 0`).
+ */
 object AmapPlaceAds {
+    const val FIRST_POINT_PATH = "path://amap_bundle_poi/src/FirstPoint.page.js"
     private val requests: MutableMap<Any, Boolean> = Collections.synchronizedMap(WeakHashMap<Any, Boolean>())
     private val reported = AtomicBoolean()
+    private val bubbleReported = AtomicBoolean()
 
     @JvmStatic
     fun install(cl: ClassLoader) {
-        // ★ 安装期门控：place_recommend 开着（= 显示推荐流）⇒ 不需要过滤，一条都不装（零成本）。
-        if (Config.installGate(Config.K_PLACE_RECOMMEND)) {
-            H.log("event=hook_skipped key=place_recommend reason=switch_off")
-            return
-        }
+        installFirstBubbleGuard(cl)
         val request = H.cls(cl, "com.autonavi.minimap.ajx3.modules.net.ModuleRequest")
         val callback = H.cls(cl, "com.autonavi.minimap.ajx3.core.JsFunctionCallback")
         val module = H.cls(cl, "com.autonavi.minimap.ajx3.modules.AbstractModule")
@@ -50,6 +52,49 @@ object AmapPlaceAds {
                 callback, Int::class.javaPrimitiveType, JSONObject::class.java, String::class.java, Int::class.javaPrimitiveType, String::class.java)
     }
 
+    /** Force `extra.showFirstBubble = 0` when loading `FirstPoint.page.js`. */
+    private fun installFirstBubbleGuard(cl: ClassLoader) {
+        val ajx = H.cls(cl, "com.autonavi.minimap.ajx3.views.AmapAjxView") ?: return
+        val map = H.cls(cl, "java.util.HashMap") ?: return
+        H.hookSig(ajx, "loadInternal", "amap_place_first_bubble", object : XposedInterface.Hooker {
+            override fun intercept(chain: XposedInterface.Chain): Any? {
+                try {
+                    val path = chain.getArg(0) as? String
+                    val data = chain.getArg(1)
+                    val patched = stripFirstBubble(path, data)
+                    if (patched !== data) {
+                        val args = chain.getArgs().toTypedArray()
+                        args[1] = patched
+                        if (bubbleReported.compareAndSet(false, true)) {
+                            H.log("event=amap_first_bubble_suppressed path=" + FIRST_POINT_PATH)
+                        }
+                        return chain.proceed(args)
+                    }
+                } catch (_: Throwable) {
+                }
+                return chain.proceed()
+            }
+        }, String::class.java, Any::class.java, String::class.java, String::class.java,
+                Integer.TYPE, Integer.TYPE, String::class.java, java.lang.Long.TYPE, map)
+    }
+
+    @JvmStatic
+    fun stripFirstBubble(path: String?, data: Any?): Any? {
+        if (path == null || data !is String) return data
+        val base = path.substringBefore('?').substringBefore('#')
+        if (base != FIRST_POINT_PATH) return data
+        if (!data.contains("showFirstBubble")) return data
+        return try {
+            val root = JSONObject(data)
+            val extra = root.optJSONObject("extra") ?: return data
+            if (extra.optInt("showFirstBubble", 0) == 0) return data
+            extra.put("showFirstBubble", 0)
+            root.toString()
+        } catch (_: Throwable) {
+            data
+        }
+    }
+
     private fun detailPage(value: Any?): Boolean {
         if (value !is String) return false
         var path = value
@@ -59,7 +104,7 @@ object AmapPlaceAds {
         if (fragment >= 0) end = Math.min(end, fragment)
         path = path.substring(0, end)
         return "path://amap_bundle_poi/src/poi.jsx.js" == path ||
-                "path://amap_bundle_poi/src/FirstPoint.page.js" == path
+                FIRST_POINT_PATH == path
     }
 
     private fun response(xhr: Boolean): XposedInterface.Hooker {
@@ -70,7 +115,7 @@ object AmapPlaceAds {
                 if (!scoped || (chain.getArg(1) as? Int) != 200 || chain.getArg(3) !is String)
                     return chain.proceed()
                 val raw = chain.getArg(3) as String
-                val filtered = AmapPlaceData.response(AmapPlaceData.DETAIL_PATH, raw, Config.visible(Config.K_PLACE_RECOMMEND))
+                val filtered = AmapPlaceData.response(AmapPlaceData.DETAIL_PATH, raw, false)
                 if (raw == filtered) return chain.proceed()
                 val args = chain.getArgs().toTypedArray()
                 args[3] = filtered

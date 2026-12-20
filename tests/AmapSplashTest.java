@@ -70,18 +70,18 @@ public final class AmapSplashTest {
         check(!Config.defaultVisible(Config.K_SPLASH_SKIP),"whole-page skip stays opt-in");
         HashMap<String,Object> values=new HashMap<>();
         check(Config.readVisible(values,key),"embedded/module missing key agrees");
-        values.put(key,false);check(!Config.readVisible(values,key),"explicit user off preserved");
-        values.put(key,true);check(Config.readVisible(values,key),"explicit on preserved");
+        values.put(key,false);check(Config.readVisible(values,key),"always-on splash ad ignores legacy off");
+        values.put(key,true);check(Config.readVisible(values,key),"explicit on stays on");
         for(boolean embedded:new boolean[]{false,true})for(Boolean local:new Boolean[]{null,false,true})for(boolean fallback:new boolean[]{false,true})
             check(AmapSplashRules.enabled(embedded,local,fallback)==(embedded&&local!=null?local:fallback),"early embedded local wins; module keeps authoritative backend");
         boolean found=false;
         for(PanelTypes.Group group:AmapPanel.groups()) {
             if(group.sections==null)continue;
             for(Object[] section:group.sections)for(PanelTypes.Item item:(PanelTypes.Item[])section[1]) {
-                if(key.equals(item.key)) {found=true;check(!item.strict,"UI uses same default as hook");}
+                if(key.equals(item.key)) found=true;
             }
         }
-        check(found,"ad switch present in both settings catalogues");
+        check(!found,"always-on splash ad has no switch in settings catalogues");
         Method gate=AmapSplashRules.resolveGate(Gate.class);
         check(gate!=null,"exact verified gate shape accepted");
         check(AmapSplashRules.resolveGate(null)==null,"missing SDK stays native");

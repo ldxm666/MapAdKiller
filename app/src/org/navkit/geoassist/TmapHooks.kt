@@ -95,7 +95,9 @@ object TmapHooks {
                 "com\\.tencent\\.map\\.kuiklyPoi\\.pages\\.poidetail\\.components\\.EtcpBannerCardView|" +
                 "com\\.tencent\\.map\\.ama\\.route\\.car\\.view\\.CarRouteSubPoiBannerView|" +
                 "com\\.tencent\\.map\\.extraordinarymap\\.overlay\\.widget\\.ExBannerWidget|" +
-                "com\\.tencent\\.map\\.extraordinarymap\\.overlay\\.widget\\.view\\.mutable\\.ExMutableBannerView)$",
+                "com\\.tencent\\.map\\.extraordinarymap\\.overlay\\.widget\\.view\\.mutable\\.ExMutableBannerView|" +
+                "com\\.tencent\\.map\\.operation\\.rider\\.RiderCoinOperationView|" +
+                "com\\.tencent\\.map\\.ama\\.navigation\\.ui\\.rider\\.RiderNavFloatView)$",
                 ":id/(view_stub_home_banner_view|banner_layout|home_ad_banner|poi_list_ad_card)$"))
 
         val sweepDeadline = android.os.SystemClock.uptimeMillis() + 12_000L

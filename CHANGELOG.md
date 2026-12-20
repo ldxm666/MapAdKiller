@@ -1,3 +1,21 @@
+## v2.4.1（versionCode 24100，2026-12-20）
+
+- **三家纯广告默认全部去除（无需开关）**：移除设置页与悬浮面板中的纯广告/推广开关（高德开屏/热词/消息蓝条/扫街榜及活动挂件/地点推荐/打车页推广/我的页推广与任务/阿里妈妈上报；腾讯首页信息流/悬浮横幅/大家都在看/积分中心/活动专区/小程序；百度推荐信息流频道与内容/地点详情推广/路线页推广/我的页运营与签到），改由模块在 Hook 层无条件拦截并忽略旧版开启偏好；界面布局与功能类开关保持独立可控。
+- **高德地图专项修复（17.06.0.2020 国内 + 17.06.0.2022 Play）**：
+  - **修复地点详情「咿…网络好像开小差了」（#83）**：`AmapFakeLogin` 不再把 `FCProcessor.processResponse` 硬短路为 0，恢复 SecurityGuard 静默签发 `x5sec`/WUA 令牌与无感重试（`FCMainAction.RETRY`）；同时将 `amap_fc_bypass`（「屏蔽风控处置与强制登录弹窗」）改为默认关闭（与伪登录态一致，面板可随时开启），避免高德服务端要求登录校验时静默吞掉登录框导致地点详情/搜索误报网络异常。
+  - **修复冷启动首页控件错位（#80）**：`AmapNativeHome` 在精简首页调整底板高度后主动触发 `SlidableLayout.dispatchOnPanelSlide`（含 120ms 复核，仅空闲态执行），使定位/图层/路况控件冷启动即对齐。
+  - **修复去 3D 建筑偶发失效与高刷设置回弹（#81）**：高德主进程在 `Instrumentation.callApplicationOnCreate` 补发 `ensureAmapExperimentalHooks()`，`AmapBuildingPatch` 采用临时文件 `fsync` + 原子重命名提取 `libnavkit_geom.so`，原生 C++ 层改 10ms 轮询等待 `libamapr.so` 并增加 `.data.rel.ro` 重定位就绪重试；目标帧率新增 `144 Hz` 档位，修复 `MainActivity.syncSwitches()` 刷新整型选项行时把 120/144 Hz 高亮重置为 60 Hz 的 UI 问题；确认 #81-1 测速播报链路无模块干预。
+  - **彻底去除首页顶部活动蓝条与地点顶部可关闭推广气泡**：`AmapMsgTip` 覆盖 `ImageTextBlueBarMapWidgetPresenter` / `ImageTextMessageManager` / `LinkageMsgManager` / `DeliveryDisplayHelper` / `MainMapMsgDialog` / `AMapHomeMsgManager` 与 `MainMapMsgBoxDispatcher` 全链路（仅放行紧急资讯）；`AmapMapWidget` 强制屏蔽 `OperateActivityMapWidget`、`MapHomeCardBizUnit` 与推广挂件；`AmapPlaceAds` 拦截 `FirstPoint.page.js` 入参 `showFirstBubble=0`。
+- **腾讯地图 11.9.0（6041）适配与全量问题修复（#82）**：
+  - **11.9.0 适配与跨版本自适应（#82-6）**：适配 `ggy`/`gir`/`gip`/`ghq`/`fdg`/`fdh`/`fdi`/`fdj`/`gjb`；改用 `HomeFeatureGroupView` 字段与泛型反射、`SlideCardView$Adapter` 继承链及 `SlideCardView.setAdapter` 运行时动态挂钩，不再依赖易碎的 `.ews` 混淆名。
+  - **骑手导航与路线页广告清理（#82-1 / #82-2）**：新增 `TmapAds`（内置于 `org.navkit.tgeo`，模块版与免 root 内置版共用），拦截 `RiderNavFloatView`、动态解析 `MapStateRiderNav.mRiderCoinOpController` / `RiderCoinOperationView` / `RiderActivityOperationData` / `koc`（去「VIP 领音乐会员」浮窗）、路线 `OperationBannerView` / `OperationEggView` / `RiderCoinSplashOverlay` / `BusOperationBanner` / `BusBanner` / `OperationActivityManager`，并在 `FloatingBarView.setSecondaryItems` 摘除底部「顺路赚钱」入口与新角标。
+  - **地点详情与我的页去推广（#82-3 / #82-5）**：拦截详情页「附近活动 / 近期活动 / 周边出行 / 打卡领礼 / 特惠商品 / 精选笔记 / 无人机航拍与放烟花推广栏」；「我的」页渲染层与数据层双锁去除积分中心、活动专区、我的小程序，并将「我要卖车」横幅与「我的车辆」解耦为无条件去除。
+  - **修复冷启动半透明灰屏无法点击（#82-4）**：拦截 `GlobalPopupInteract.handleInteractiveSelect("global_popup", ...)`；`TmapSplash` 恢复 `TGSplashAD.fetchAndShowIn` 为只观察不吞以保证启动回调收敛；`ViewKiller` 清理弹窗广告后同步收拢空半透明遮罩父容器。
+- **百度地图闪退修复（22.3.0）**：
+  - **修复启动主线程 NPE 闪退**：`BaiduSandboxKeepAlive` 在宿主尚未初始化 `SandBoxServiceHelper.client` 或 `startTime == 0` 时禁止触发 `restartSandBoxService`（并加 3s 冷却），同时在 `SandboxServiceConnection.onServiceConnected` 兜底校验 `client` 非空防空指针崩溃。
+  - **修复路线规划竞价广告闪退**：`BaiduSdkBlock` 移除导致 `TTAdConfig is null`（`IllegalArgumentException` → `SIG 9`）的 `TTAdSdk.init` 拦截，改为在 `TTAdSdk.start(Callback)` 干净回调 `fail(-1, "blocked")`（`BaiduPower` 同步对齐），并在 `GDTAdSdk.start(OnStartListener)` 干净回调 `onStartFailed`。
+- **小米灵动岛说明（#77）**：HyperOS 灵动岛依赖系统签名白名单校验，免 root 重签包受系统限制无法接入，需使用 Root + LSPosed 模式（模块已保留系统桌面小组件广播与服务）。
+
 ## v2.4.0.3（versionCode 24003，2026-12-17）
 
 - **高德伪登录态改为默认关闭**：`amap_fake_login` 不再走 `defaultVisible` 兜底 true，面板「账号与风控」默认显示关闭（用户手动开启仍即时生效）；`amap_fc_bypass` 保持默认开启。

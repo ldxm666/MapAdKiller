@@ -199,7 +199,19 @@ class BaiduPower private constructor() {
             // 正确断点是 start：init 放行（只存 config，不联网、不起线程），start 短路 ⇒
             // SDK 依然不启动、不产生广告流量，但任何 Pangle API 的 bm() 校验都能过，不会再抛。
             h(cl, "com.bytedance.sdk.openadsdk.TTAdSdk", "start", 1,
-                    "baidu.power.ad.start", K, noOp("TTAdSdk.start(TTAdSdk\$Callback)"))
+                    "baidu.power.ad.start", K, object : XposedInterface.Hooker {
+                private var reported = false
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    try {
+                        BaiduSdkBlock.invokeTTAdFail(chain.getArg(0), -1, "blocked")
+                        if (!reported) {
+                            reported = true
+                            H.log(Log.INFO, MainHook.TAG, "event=baidu_power_blocked method=TTAdSdk.start(TTAdSdk\$Callback)")
+                        }
+                    } catch (_: Throwable) { }
+                    return null
+                }
+            })
             // CSJ Binder 池服务：不发布 binder。
             h(cl, "com.byazt.xx.BinderPoolService", "onBind", 1,
                     "baidu.power.ad.binder", K, constNull("BinderPoolService.onBind(Intent)"))

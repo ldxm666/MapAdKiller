@@ -177,11 +177,13 @@ static int in_range(const lib_info *li, uintptr_t va, size_t len) {
 static void *patch_thread(void *arg) {
     (void) arg;
 
-    /* libamapr.so is loaded lazily by the map engine, well after our constructor runs. */
+    /* libamapr.so is loaded lazily by the map engine, well after our constructor runs.
+     * Poll at 10 ms (#81-2) so we patch BuildingStyleLayer's vtable before the first
+     * frame constructs or processes building geometry. */
     lib_info li;
-    for (int i = 0; i < 1200; i++) {   /* ~60 s at 50 ms */
+    for (int i = 0; i < 6000; i++) {   /* ~60 s at 10 ms */
         if (find_lib(&li)) break;
-        usleep(50000);
+        usleep(10000);
     }
     if (!li.found) {
         LOGI("event=anchor_skip reason=lib_absent lib=%s", TARGET_LIB);
@@ -189,43 +191,52 @@ static void *patch_thread(void *arg) {
     }
     uintptr_t base = li.base;
 
-    /* Already patched? Detect before selection, because a patched slot no longer holds
-     * fn_process and would therefore fail every row's check [A]. */
-    for (int i = 0; i < VARIANT_COUNT; i++) {
-        const patch_variant *v = &VARIANTS[i];
-        if (!in_range(&li, v->vt_slot, sizeof(uintptr_t))) continue;
-        uintptr_t slot = base + v->vt_slot;
-        uintptr_t gadget = base + v->gadget;
-        if (*(volatile uintptr_t *) slot != gadget) continue;
-        if (!in_range(&li, v->gadget, sizeof(GADGET_WORDS))) continue;
-        if (!words_match(gadget, GADGET_WORDS, 2)) continue;
-        LOGI("event=already_patched variant=%s slot=%p base=%p",
-             v->tag, (void *) slot, (void *) base);
-        return NULL;
-    }
-
-    /* Select the row whose three self-checks all pass. */
+    /* Select the row whose three self-checks all pass.
+     * Retry briefly (up to 1 s) in case dl_iterate_phdr exposed libamapr.so before
+     * the dynamic linker finished applying .data.rel.ro relocations (#81-2). */
     const patch_variant *pick = NULL;
-    for (int i = 0; i < VARIANT_COUNT; i++) {
-        const patch_variant *v = &VARIANTS[i];
-        if (!in_range(&li, v->vt_slot, sizeof(uintptr_t))
-            || !in_range(&li, v->fn_process, sizeof(FN_PROCESS_PROLOGUE))
-            || !in_range(&li, v->gadget, sizeof(GADGET_WORDS))) {
-            continue;
+    for (int attempt = 0; attempt < 40 && !pick; attempt++) {
+        /* Already patched? Detect before selection, because a patched slot no longer holds
+         * fn_process and would therefore fail every row's check [A]. */
+        for (int i = 0; i < VARIANT_COUNT; i++) {
+            const patch_variant *v = &VARIANTS[i];
+            if (!in_range(&li, v->vt_slot, sizeof(uintptr_t))) continue;
+            uintptr_t slot = base + v->vt_slot;
+            uintptr_t gadget = base + v->gadget;
+            if (*(volatile uintptr_t *) slot != gadget) continue;
+            if (!in_range(&li, v->gadget, sizeof(GADGET_WORDS))) continue;
+            if (!words_match(gadget, GADGET_WORDS, 2)) continue;
+            LOGI("event=already_patched variant=%s slot=%p base=%p",
+                 v->tag, (void *) slot, (void *) base);
+            return NULL;
         }
-        uintptr_t slot = base + v->vt_slot;
-        uintptr_t fn   = base + v->fn_process;
-        uintptr_t gd   = base + v->gadget;
 
-        /* [A] the slot still points at the function we re-derived for this build */
-        if (*(volatile uintptr_t *) slot != fn) continue;
-        /* [B] the code behind it is that function */
-        if (!words_match(fn, FN_PROCESS_PROLOGUE, 4)) continue;
-        /* [C] the gadget site really is `mov x0, xzr ; ret` */
-        if (!words_match(gd, GADGET_WORDS, 2)) continue;
+        for (int i = 0; i < VARIANT_COUNT; i++) {
+            const patch_variant *v = &VARIANTS[i];
+            if (!in_range(&li, v->vt_slot, sizeof(uintptr_t))
+                || !in_range(&li, v->fn_process, sizeof(FN_PROCESS_PROLOGUE))
+                || !in_range(&li, v->gadget, sizeof(GADGET_WORDS))) {
+                continue;
+            }
+            uintptr_t slot = base + v->vt_slot;
+            uintptr_t fn   = base + v->fn_process;
+            uintptr_t gd   = base + v->gadget;
 
-        pick = v;
-        break;
+            /* [A] the slot still points at the function we re-derived for this build */
+            if (*(volatile uintptr_t *) slot != fn) continue;
+            /* [B] the code behind it is that function */
+            if (!words_match(fn, FN_PROCESS_PROLOGUE, 4)) continue;
+            /* [C] the gadget site really is `mov x0, xzr ; ret` */
+            if (!words_match(gd, GADGET_WORDS, 2)) continue;
+
+            pick = v;
+            break;
+        }
+        if (!pick && attempt + 1 < 40) {
+            usleep(25000);
+            find_lib(&li);
+            base = li.base;
+        }
     }
 
     if (!pick) {

@@ -66,31 +66,65 @@ import io.github.libxposed.api.XposedInterface
  */
 object TmapHomeFav {
 
-    private val HOME_CARD_CANDIDATES = arrayOf("com.tencent.map.navisdk.a.ewv", "com.tencent.map.navisdk.a.ewt")
-    private val TRANSFORM_CANDIDATES = arrayOf("com.tencent.map.navisdk.a.gcn", "com.tencent.map.navisdk.a.gcd")
+    private val HOME_CARD_CANDIDATES = arrayOf(
+        "com.tencent.map.navisdk.a.fdg",
+        "com.tencent.map.navisdk.a.ewv",
+        "com.tencent.map.navisdk.a.ewt"
+    )
+    private val TRANSFORM_CANDIDATES = arrayOf(
+        "com.tencent.map.navisdk.a.gjb",
+        "com.tencent.map.navisdk.a.gcn",
+        "com.tencent.map.navisdk.a.gcd"
+    )
+    private const val SLIDE_ADAPTER =
+        "com.tencent.map.hippy.extend.view.slideview.SlideCardView\$Adapter"
+    private const val HOME_PAGE_CARD_ADAPTER =
+        "com.tencent.map.ama.mainpage.business.pages.home.view.HomePageCardAdapter"
+
+    private val HOOKED_CARDS: MutableSet<Class<*>> =
+        java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
+
+    private fun isHomeCardShape(c: Class<*>): Boolean =
+        H.method(c, "getLevelHeights") != null &&
+            H.method(c, "d", android.view.ViewGroup::class.java) != null &&
+            H.method(c, "b", android.content.Context::class.java)?.returnType == android.view.ViewGroup::class.java
 
     private fun resolveHomeCard(cl: ClassLoader): Class<*>? {
+        var cur = H.cls(cl, HOME_PAGE_CARD_ADAPTER)?.superclass
+        while (cur != null && cur != Any::class.java) {
+            if (isHomeCardShape(cur)) return cur
+            cur = cur.superclass
+        }
+        val slideAdapter = H.cls(cl, SLIDE_ADAPTER)
         for (name in HOME_CARD_CANDIDATES) {
             val c = H.cls(cl, name) ?: continue
-            if (c.superclass?.name?.endsWith(".ews") == true &&
-                    H.method(c, "getLevelHeights") != null &&
-                    H.method(c, "d", android.view.ViewGroup::class.java) != null &&
-                    H.method(c, "b", android.content.Context::class.java)?.returnType == android.view.ViewGroup::class.java) {
-                return c
-            }
+            val isAdapter = if (slideAdapter != null) slideAdapter.isAssignableFrom(c)
+                else c.superclass?.name?.startsWith("com.tencent.map.navisdk.a.") == true
+            if (isAdapter && isHomeCardShape(c)) return c
         }
         return null
     }
 
+    private fun isTransformShape(c: Class<*>?): Boolean {
+        if (c == null) return false
+        val m = H.method(c, "a", java.util.ArrayList::class.java)
+        val svc = H.method(c, "a")
+        return m != null && java.util.List::class.java.isAssignableFrom(m.returnType) &&
+            svc != null && svc.returnType.name.endsWith(".HomeCardsService")
+    }
+
     private fun resolveTransform(cl: ClassLoader): Class<*>? {
+        try {
+            val presenter = H.cls(cl, CARD_PRESENTER)
+            if (presenter != null) {
+                for (f in presenter.declaredFields) {
+                    if (isTransformShape(f.type)) return f.type
+                }
+            }
+        } catch (_: Throwable) { }
         for (name in TRANSFORM_CANDIDATES) {
             val c = H.cls(cl, name) ?: continue
-            val m = H.method(c, "a", java.util.ArrayList::class.java)
-            val svc = H.method(c, "a")
-            if (m != null && java.util.List::class.java.isAssignableFrom(m.returnType) &&
-                    svc != null && svc.returnType.name.endsWith(".HomeCardsService")) {
-                return c
-            }
+            if (isTransformShape(c)) return c
         }
         return null
     }
@@ -131,10 +165,27 @@ object TmapHomeFav {
     fun install(cl: ClassLoader) {
         val card = resolveHomeCard(cl)
         if (card == null) {
-            Diag.note("homecard", "null")
-            return
+            Diag.note("homecard", "deferred_to_slide_adapter")
+        } else {
+            Diag.note("homecard", card.name)
+            hookHomeCardClass(card)
         }
-        Diag.note("homecard", card.name)
+        installFeedFilter(cl)
+        installHomeCardGate(cl, card)
+    }
+
+    /** 供 [TmapTools] 在 SlideCardView.setAdapter 首次见到新版本适配器类时动态补挂（#82-6）。 */
+    @JvmStatic
+    fun onAdapterClassSeen(cls: Class<*>) {
+        if (!isHomeCardShape(cls)) return
+        if (hookHomeCardClass(cls)) {
+            hookHomeCardHeader(cls)
+            Diag.note("homecard", "dynamic:" + cls.name)
+        }
+    }
+
+    private fun hookHomeCardClass(card: Class<*>): Boolean {
+        if (!HOOKED_CARDS.add(card)) return false
 
         // ① 建卡入口：d(ViewGroup)V —— 精确签名（ewt 里 d 的重载很多）
         H.hookSig(card, BUILD, "tmap_homefav_build", object : XposedInterface.Hooker {
@@ -189,9 +240,22 @@ object TmapHomeFav {
                 return result
             }
         }, java.lang.String::class.java)
+        return true
+    }
 
-        installFeedFilter(cl)
-        installHomeCardGate(cl)
+    private fun hookHomeCardHeader(card: Class<*>) {
+        val ok = H.hookSig(card, "b", "tmap_homecard_header",
+            object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    val result = chain.proceed()
+                    if (result is View) {
+                        lastHeader = java.lang.ref.WeakReference<View>(result)
+                        applySections(result)
+                    }
+                    return result
+                }
+            }, android.content.Context::class.java)
+        Diag.note("homecard_gate", if (ok) card.simpleName + ".b(Context)" else "miss_sig")
     }
 
     // ══════════════════════════════════════════════════════════════════
@@ -311,25 +375,13 @@ object TmapHomeFav {
      * 的是收藏与关注区块。两个区块都是真实 ViewGroup，GONE 之后 Litho 不再为它测量，
      * 卡片自己会缩短（不留白）。
      */
-    private fun installHomeCardGate(cl: ClassLoader) {
-        val card = resolveHomeCard(cl)
-        if (card == null) {
-            Diag.note("homecard_gate", "miss_class")
-            return
-        }
+    private fun installHomeCardGate(cl: ClassLoader, card: Class<*>?) {
         // ① 卡片载体建出来的那一刻：记下它，并按区块收口
-        val ok = H.hookSig(card, "b", "tmap_homecard_header",
-            object : XposedInterface.Hooker {
-                override fun intercept(chain: XposedInterface.Chain): Any? {
-                    val result = chain.proceed()
-                    if (result is View) {
-                        lastHeader = java.lang.ref.WeakReference<View>(result)
-                        applySections(result)
-                    }
-                    return result
-                }
-            }, android.content.Context::class.java)
-        Diag.note("homecard_gate", if (ok) card.simpleName + ".b(Context)" else "miss_sig")
+        if (card != null) {
+            hookHomeCardHeader(card)
+        } else {
+            Diag.note("homecard_gate", "deferred_to_slide_adapter")
+        }
 
         // ② 卡片数据到达 / 尺寸变化时再收一次：Litho 会重挂载区块，ComponentHost 会换新的
         val vl = H.cls(cl, VL_CARD)

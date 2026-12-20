@@ -45,22 +45,10 @@ class AmapPanel private constructor() {
                         arrayOf<Any?>(
                             "启动与搜索", arrayOf(
                                 PanelTypes.Item(
-                                    Config.K_ALIMAMA_SPLASH_OFF,
-                                    "开屏广告",
-                                    "默认去除：关闭后拦截阿里妈妈开屏广告请求与缓存，保留无广告结束流程（不跳过品牌启动页）。改动后重开高德生效。",
-                                    false, true
-                                ),
-                                PanelTypes.Item(
                                     Config.K_SPLASH_SKIP,
                                     "品牌启动页",
-                                    "默认显示：高德品牌开屏界面并非广告，不推荐去除（强行跳过不提速）。改动后重开高德生效。",
-                                    true, true
-                                ),
-                                PanelTypes.Item(
-                                    Config.K_HOTWORD_OFF,
-                                    "搜索框热词轮播",
-                                    "默认去除：关闭后搜索框固定为默认提示文字，不再滚动运营推广词。",
-                                    false, true
+                                    "默认显示：高德品牌开屏界面并非广告，不推荐去除（开屏广告与热词轮播已默认强制去除，无需开关）。改动后重开高德生效。",
+                                    true, true,
                                 ),
                                 PanelTypes.Item(
                                     Config.K_SEARCH_GRID,
@@ -92,20 +80,9 @@ class AmapPanel private constructor() {
                             "首页卡片", arrayOf(
                                 PanelTypes.Item(Config.K_FEED_WEATHER, "天气卡片"),
                                 PanelTypes.Item(Config.K_TAXI_CARD, "去哪里打车卡片"),
-                                PanelTypes.Item(
-                                    Config.K_FEED_OTHER,
-                                    "推荐与活动卡片",
-                                    "扫街榜、内容攻略与出行节等首页推荐流；关闭后去除。"
-                                ),
-                                PanelTypes.Item(
-                                    Config.K_HOME_MSG_BAR,
-                                    "首页顶部消息蓝条",
-                                    "默认去除：首页顶部蓝色通知条（如「请查收：[你的签到红包]」活动推广）；" +
-                                            "打开后恢复显示；紧急/系统消息始终保留。"
-                                ),
                             )
                         ),
-                    ), "所有界面元素开关逻辑统一：打开 = 显示保留，关闭 = 去除隐藏。"
+                    ), "所有界面元素开关逻辑统一：打开 = 显示保留，关闭 = 去除隐藏。开屏广告、热词轮播、顶部推广蓝条、推荐活动流、打车页广告与地点推荐流已默认强制去除，无需开关。"
                 ),
 
                 // ── 2 首页工具（逐项） ────────────────────────────────────────
@@ -131,37 +108,10 @@ class AmapPanel private constructor() {
                             "打开 = 保留原生 3D 与扁平楼块；关闭 = 去除建筑物模型（仅留路网与绿地地名）。⚠ 改动需强停并重开高德生效。",
                             false, true
                         ),
-                        PanelTypes.Item(
-                            Config.K_MAP_PROMO,
-                            "地图右侧运营挂件",
-                            "地图右侧扫街榜、活动等悬浮入口；关闭后去除。"
-                        ),
-                        PanelTypes.Item(
-                            Config.K_PLACE_RECOMMEND,
-                            "地点详情「发现好去处」",
-                            "长按选点详情里的照片推荐流；关闭后去除。"
-                        ),
-                    ), "所有开关统一：打开 = 显示保留，关闭 = 去除隐藏。"
+                    ), "所有开关统一：打开 = 显示保留，关闭 = 去除隐藏。地图运营挂件、扫街榜浮标与地点页推荐广告已默认强制去除。"
                 ),
 
-                // ── 4 打车页 ──────────────────────────────────────────────────
-                PanelTypes.Group(
-                    "打车页", arrayOf(
-                        PanelTypes.Item(Config.K_TAXI_ACTIVITY, "活动专区", "打开 = 显示，关闭 = 去除；重启高德生效。"),
-                        PanelTypes.Item(Config.K_TAXI_COUPON, "出行优惠套餐"),
-                        PanelTypes.Item(Config.K_TAXI_AD, "轮播广告"),
-                        PanelTypes.Item(Config.K_TAXI_OPERATION, "横滑推广"),
-                        PanelTypes.Item(Config.K_TAXI_TASK, "任务 / 新人推广"),
-                        PanelTypes.Item(Config.K_TAXI_VIP, "优享会员卡片"),
-                        PanelTypes.Item(
-                            Config.K_TAXI_MILEAGE,
-                            "会员里程活动",
-                            "只影响打车首页推广区，不影响定位、叫车与订单。"
-                        ),
-                    ), "所有开关统一：打开 = 显示保留，关闭 = 去除隐藏（重启高德生效）。"
-                ),
-
-                // ── 5 我的页 ──────────────────────────────────────────────────
+                // ── 4 我的页 ──────────────────────────────────────────────────
                 PanelTypes.Group(
                     "我的页", arrayOf(
                         PanelTypes.Item(
@@ -181,11 +131,8 @@ class AmapPanel private constructor() {
                         ),
                         PanelTypes.Item(Config.K_MY_ORDER_ROW, "订单 / 收藏 / 待评价"),
                         PanelTypes.Item(Config.K_MY_SERVICE_ROW, "车辆服务 / 高德运动"),
-                        PanelTypes.Item(Config.K_MY_TASK, "达人任务卡片"),
-                        PanelTypes.Item(Config.K_MY_PROMO_ROW, "热门活动卡"),
-                        PanelTypes.Item(Config.K_MY_GUESS, "猜你喜欢"),
                         PanelTypes.Item(Config.K_MY_FRIENDS, "好友动态"),
-                    ), "所有开关统一：打开 = 显示保留，关闭 = 去除隐藏。"
+                    ), "所有开关统一：打开 = 显示保留，关闭 = 去除隐藏。达人任务、热门活动与猜你喜欢等纯推广卡片已默认强制去除。"
                 ),
 
                 // ── 6 底栏 ────────────────────────────────────────────────────
@@ -205,8 +152,8 @@ class AmapPanel private constructor() {
                     arrayOf(
                         PanelTypes.Metric(
                             Config.K_AMAP_FPS_TARGET, "目标帧率上限",
-                            "在上方打开「锁定地图帧率上限」后生效（60 / 90 / 120 帧即时切换）。", " 帧",
-                            intArrayOf(60, 90, 120), null, 60
+                            "在上方打开「锁定地图帧率上限」后生效（60 / 90 / 120 / 144 帧即时切换）。", " 帧",
+                            intArrayOf(60, 90, 120, 144), null, 60
                         ),
                         PanelTypes.Metric(
                             Config.K_NAVI_INFO_PERCENT, "导航信息栏大小（横屏）",
@@ -303,10 +250,9 @@ class AmapPanel private constructor() {
                         PanelTypes.Item(
                             Config.K_AMAP_FC_BYPASS,
                             "屏蔽风控处置与强制登录弹窗",
-                            "默认开启：旁路阿里安全 FC 响应动作（LOGIN / DENY / WUA 等风控处置）与 x-amap-dspc / 461 " +
-                                    "处置响应，并屏蔽强制登录面板兜底（AccountProvider.login），" +
-                                    "避免服务端风控触发强制登录、验证弹窗或请求拦截（3001）。" +
-                                    "关闭即恢复高德原生风控链路（即时生效）。"
+                            "默认关闭：开启后屏蔽强制登录弹窗（AccountProvider.login）与 x-amap-dspc / 461 处置弹窗，" +
+                                    "同时保留静默安全令牌刷新。注意高德服务端对未登录设备强制要求登录校验时，" +
+                                    "拦截弹窗会导致该次地点详情/搜索提示网络异常；关闭即恢复高德原生风控链路（即时生效）。"
                         ),
                     )
                 )
@@ -393,8 +339,6 @@ class AmapPanel private constructor() {
             Config.K_PUSH_OFF,
             Config.K_SUBPROC_WIDGET_OFF,
             Config.K_TRACK_OFF,
-            Config.K_ALIMAMA_SPLASH_OFF,
-            Config.K_ALIMAMA_LOG_OFF,
         )
 
         /**
@@ -463,12 +407,6 @@ class AmapPanel private constructor() {
                             Config.K_TRACK_OFF,
                             "阿里 UT 埋点上报",
                             "默认去除（关）：出现异常无法归因时可打开恢复上报排查。",
-                            false, true
-                        ),
-                        PanelTypes.Item(
-                            Config.K_ALIMAMA_LOG_OFF,
-                            "广告曝光日志上报",
-                            "默认去除（关）：只影响曝光上报，不影响广告展示拦截。",
                             false, true
                         ),
                         PanelTypes.Item(

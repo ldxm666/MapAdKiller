@@ -32,9 +32,9 @@ class BaiduPanel private constructor() {
             return arrayOf(
                 PanelTypes.Group(
                     "首页", sections(
-                        BmapSpec.CAT_HC, BmapSpec.CAT_WX, BmapSpec.CAT_FEED
+                        BmapSpec.CAT_HC, BmapSpec.CAT_WX
                     ),
-                    "所有开关统一：打开 = 显示保留，关闭 = 去除隐藏。"
+                    "广告与推广默认全部去除；以下仅保留功能/布局开关（打开 = 显示，关闭 = 隐藏）。"
                 ),
 
                 PanelTypes.Group(
@@ -43,10 +43,10 @@ class BaiduPanel private constructor() {
                 ),
 
                 PanelTypes.Group(
-                    "搜索与路线", sections(
-                        BmapSpec.CAT_SEARCH, BmapSpec.CAT_POI, BmapSpec.CAT_ROUTE
+                    "搜索区", sections(
+                        BmapSpec.CAT_SEARCH
                     ),
-                    "搜索快捷入口、地点详情推广位与路线页卡片（打开 = 显示，关闭 = 去除）。"
+                    "地点详情与路线页推广已默认全部去除；此处仅保留搜索框快捷入口开关。"
                 ),
 
                 PanelTypes.Group(
@@ -56,7 +56,7 @@ class BaiduPanel private constructor() {
 
                 PanelTypes.Group(
                     "我的页", sections(BmapSpec.CAT_MINE),
-                    "打开 = 显示保留，关闭 = 去除隐藏。"
+                    "广告与推广卡片默认全部去除；以下仅保留功能卡片（打开 = 显示，关闭 = 隐藏）。"
                 ),
 
                 PanelTypes.Group(
@@ -66,7 +66,7 @@ class BaiduPanel private constructor() {
 
                 PanelTypes.Group(
                     "特殊功能", powerSections(), null,
-                    "所有扩展控制、后台省电、应用瘦身与诊断统一在此；打开 = 允许运行，关闭 = 拦截去除。⚠ 后台项改动后需强停重开百度 22.2.20 生效。",
+                    "所有扩展控制、后台省电、应用瘦身与诊断统一在此；打开 = 允许运行，关闭 = 拦截去除。⚠ 后台项改动后需强停重开百度 22.3.0 生效。",
                     object : PanelTypes.Action {
                         override fun label(): String = "一键净化省电（关闭后台冗余项）"
 
@@ -153,7 +153,7 @@ class BaiduPanel private constructor() {
                         PanelTypes.Item(
                             BmapSpec.K_MINE_APPLY,
                             "启用「我的」页精简规则（总控）",
-                            "关闭后「我的」页恢复全部原生卡片。"
+                            "关闭后还原「我的」页功能卡片（纯广告卡片仍始终去除）。"
                         ),
                         PanelTypes.Item(
                             AppSlimmer.K_SLIM_AUTO,

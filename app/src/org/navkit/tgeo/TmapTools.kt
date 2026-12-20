@@ -23,10 +23,32 @@ object TmapTools {
         "com.tencent.map.ama.newhome.widget.HomeFeatureGroupView"
 
     /** 首页适配器 / 数据模型 / 单元格 / 偏好管理者（优先由宿主字段或形状定位，再退回候选）。 */
-    private val HOME_ADAPTER_CANDIDATES = arrayOf("com.tencent.map.navisdk.a.gak", "com.tencent.map.navisdk.a.gaa")
-    private val HOME_DATA_CANDIDATES = arrayOf("com.tencent.map.navisdk.a.gcd", "com.tencent.map.navisdk.a.gbt")
-    private val HOME_CELL_CANDIDATES = arrayOf("com.tencent.map.navisdk.a.gcb", "com.tencent.map.navisdk.a.gbr")
-    private val PREFS_MGR_CANDIDATES = arrayOf("com.tencent.map.navisdk.a.gbc", "com.tencent.map.navisdk.a.gas")
+    private val HOME_ADAPTER_CANDIDATES = arrayOf(
+        "com.tencent.map.navisdk.a.ggy",
+        "com.tencent.map.navisdk.a.gak",
+        "com.tencent.map.navisdk.a.gaa"
+    )
+    private val HOME_DATA_CANDIDATES = arrayOf(
+        "com.tencent.map.navisdk.a.gir",
+        "com.tencent.map.navisdk.a.gcd",
+        "com.tencent.map.navisdk.a.gbt"
+    )
+    private val HOME_CELL_CANDIDATES = arrayOf(
+        "com.tencent.map.navisdk.a.gip",
+        "com.tencent.map.navisdk.a.gcb",
+        "com.tencent.map.navisdk.a.gbr"
+    )
+    private val PREFS_MGR_CANDIDATES = arrayOf(
+        "com.tencent.map.navisdk.a.ghq",
+        "com.tencent.map.navisdk.a.gbc",
+        "com.tencent.map.navisdk.a.gas"
+    )
+
+    private const val SLIDE_ADAPTER =
+        "com.tencent.map.hippy.extend.view.slideview.SlideCardView\$Adapter"
+
+    private val HOOKED_CONTROLLERS: MutableSet<Class<*>> =
+        java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
 
     private fun resolveHomeAdapter(cl: ClassLoader): Class<*>? {
         try {
@@ -57,30 +79,80 @@ object TmapTools {
         return null
     }
 
+    private fun isHomeCellClass(c: Class<*>?): Boolean {
+        if (c == null) return false
+        val tName = try { c.getDeclaredField("a").type.name } catch (_: Throwable) { "" }
+        return tName.endsWith(".Tool") || tName.endsWith("\$Tool")
+    }
+
+    private fun firstGenericClass(type: java.lang.reflect.Type?): Class<*>? {
+        val pt = type as? java.lang.reflect.ParameterizedType ?: return null
+        val arg = pt.actualTypeArguments.firstOrNull() ?: return null
+        return arg as? Class<*>
+    }
+
     private fun resolveHomeCell(cl: ClassLoader): Class<*>? {
+        // 动态推导：HomeData.b() -> List<Cell> 或 HomeData.c() -> Group.b: List<Cell>
+        try {
+            val data = resolveHomeData(cl)
+            val fromB = firstGenericClass(H.method(data, "b")?.genericReturnType)
+            if (isHomeCellClass(fromB)) return fromB
+            val grp = H.method(data, "c")?.returnType
+            val fromGrp = firstGenericClass(grp?.getDeclaredField("b")?.genericType)
+            if (isHomeCellClass(fromGrp)) return fromGrp
+        } catch (_: Throwable) { }
         for (name in HOME_CELL_CANDIDATES) {
             val c = H.cls(cl, name) ?: continue
-            val tName = try { c.getDeclaredField("a").type.name } catch (_: Throwable) { "" }
-            if (tName.endsWith(".Tool") || tName.endsWith("\$Tool")) return c
+            if (isHomeCellClass(c)) return c
         }
         return null
+    }
+
+    private fun isPrefsManagerClass(c: Class<*>?): Boolean {
+        if (c == null) return false
+        val m = H.method(c, "m")
+        val k = H.method(c, "k")
+        return m?.returnType == java.util.ArrayList::class.java &&
+            k?.returnType == java.lang.Boolean.TYPE
     }
 
     private fun resolvePrefsManager(cl: ClassLoader): Class<*>? {
+        // 动态推导：HomeFeatureGroupView.k 字段类型为 MapToolsManager$c，其 enclosingClass 即管理者本体
+        try {
+            val home = H.cls(cl, HOME_GROUP_VIEW)
+            val enc = home?.getDeclaredField("k")?.type?.enclosingClass
+            if (isPrefsManagerClass(enc)) return enc
+        } catch (_: Throwable) { }
         for (name in PREFS_MGR_CANDIDATES) {
             val c = H.cls(cl, name) ?: continue
-            val m = H.method(c, "m")
-            val k = H.method(c, "k")
-            if (m?.returnType == java.util.ArrayList::class.java &&
-                    k?.returnType == java.lang.Boolean.TYPE) return c
+            if (isPrefsManagerClass(c)) return c
         }
         return null
     }
 
+    private fun isSlideAdapterSubclass(cl: ClassLoader, c: Class<*>): Boolean {
+        val slideAdapter = H.cls(cl, SLIDE_ADAPTER)
+        if (slideAdapter != null) return slideAdapter.isAssignableFrom(c)
+        val sup = c.superclass?.name ?: return false
+        return sup.startsWith("com.tencent.map.navisdk.a.")
+    }
+
     private fun resolveHomeCardClass(cl: ClassLoader): Class<*>? {
-        for (name in arrayOf("com.tencent.map.navisdk.a.ewv", "com.tencent.map.navisdk.a.ewt")) {
+        // ① 动态推导：从非混淆 HomePageCardAdapter 向上找带 d(ViewGroup) 的基类
+        var cur = H.cls(cl, PANEL_CONTROLLER_BASE[0])?.superclass
+        while (cur != null && cur != Any::class.java) {
+            if (H.method(cur, "getLevelHeights") != null &&
+                    H.method(cur, "d", android.view.ViewGroup::class.java) != null) return cur
+            cur = cur.superclass
+        }
+        // ② 候选表（11.9.0 = fdg，11.8.x = ewv，11.7.x = ewt）
+        for (name in arrayOf(
+            "com.tencent.map.navisdk.a.fdg",
+            "com.tencent.map.navisdk.a.ewv",
+            "com.tencent.map.navisdk.a.ewt"
+        )) {
             val c = H.cls(cl, name) ?: continue
-            if (c.superclass?.name?.endsWith(".ews") == true &&
+            if (isSlideAdapterSubclass(cl, c) &&
                     H.method(c, "getLevelHeights") != null &&
                     H.method(c, "d", android.view.ViewGroup::class.java) != null) return c
         }
@@ -88,14 +160,26 @@ object TmapTools {
     }
 
     private fun resolveControllers(cl: ClassLoader): List<Class<*>> {
-        val out = ArrayList<Class<*>>(4)
-        H.cls(cl, "com.tencent.map.ama.mainpage.business.pages.home.view.HomePageCardAdapter")?.let { out.add(it) }
-        val base = resolveHomeCardClass(cl) ?: return out
-        out.add(base)
-        for (name in arrayOf("com.tencent.map.navisdk.a.eww", "com.tencent.map.navisdk.a.ewx",
-                "com.tencent.map.navisdk.a.ewv", "com.tencent.map.navisdk.a.ewu")) {
+        val out = ArrayList<Class<*>>(6)
+        val homeCardAdapter = H.cls(cl, PANEL_CONTROLLER_BASE[0])
+        if (homeCardAdapter != null) out.add(homeCardAdapter)
+        val base = resolveHomeCardClass(cl)
+        if (base != null && !out.contains(base)) out.add(base)
+        for (name in arrayOf(
+            "com.tencent.map.navisdk.a.fdh",
+            "com.tencent.map.navisdk.a.fdi",
+            "com.tencent.map.navisdk.a.fdj",
+            "com.tencent.map.navisdk.a.eww",
+            "com.tencent.map.navisdk.a.ewx",
+            "com.tencent.map.navisdk.a.ewv",
+            "com.tencent.map.navisdk.a.ewu"
+        )) {
             val c = H.cls(cl, name) ?: continue
-            if (c !== base && c.superclass === base) out.add(c)
+            if (out.contains(c)) continue
+            if ((base != null && c.superclass === base) ||
+                    (homeCardAdapter != null && c.superclass === homeCardAdapter)) {
+                out.add(c)
+            }
         }
         return out
     }
@@ -199,6 +283,7 @@ object TmapTools {
         installHomeDataFilter(cl)
         installNativeGridHeight(cl)
         installGridRoom(cl)
+        installSlideAdapterFallback(cl)
         installGridGuard(cl)
         installCompactProgress(cl)
         installPanelSettle(cl)
@@ -531,18 +616,71 @@ object TmapTools {
     private fun installCompactProgress(cl: ClassLoader) {
         val targets = ArrayList<Class<*>>(2)
         H.cls(cl, PANEL_CONTROLLER_BASE[0])?.let { targets.add(it) }
-        resolveHomeCardClass(cl)?.let { targets.add(it) }
+        resolveHomeCardClass(cl)?.let { if (!targets.contains(it)) targets.add(it) }
         for (cls in targets) {
-            H.hookSig(cls, "a", "tmap_tools_compact_progress#${cls.simpleName}",
-                object : XposedInterface.Hooker {
-                    override fun intercept(chain: XposedInterface.Chain): Any? {
-                        val progress = chain.getArg(0) as? Float ?: return chain.proceed()
-                        val target = compactProgress(progress, expandOn(), Cfg.visible(Spec.K_HOME_FEED))
-                        return if (target == progress) chain.proceed()
-                            else chain.proceed(arrayOf<Any?>(target))
-                    }
-                }, java.lang.Float.TYPE)
+            hookCompactProgressClass(cls)
         }
+    }
+
+    private fun hookCompactProgressClass(cls: Class<*>) {
+        val m = try { cls.getDeclaredMethod("a", java.lang.Float.TYPE) } catch (_: Throwable) { null } ?: return
+        if (java.lang.reflect.Modifier.isAbstract(m.modifiers)) return
+        H.hookSig(cls, "a", "tmap_tools_compact_progress#${cls.simpleName}",
+            object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    val progress = chain.getArg(0) as? Float ?: return chain.proceed()
+                    val target = compactProgress(progress, expandOn(), Cfg.visible(Spec.K_HOME_FEED))
+                    return if (target == progress) chain.proceed()
+                        else chain.proceed(arrayOf<Any?>(target))
+                }
+            }, java.lang.Float.TYPE)
+    }
+
+    /**
+     * 跨版本自适应兜底（#82-6）：未来版本若再次重命名 fdg/fdh/fdi 等混淆卡片适配器，
+     * 在 SlideCardView.setAdapter 首次装配时沿继承链动态补挂 getLevelHeights / a(float) 与 TmapHomeFav。
+     */
+    private fun installSlideAdapterFallback(cl: ClassLoader) {
+        val slide = H.cls(cl, SLIDE_VIEW) ?: return
+        val slideAdapter = H.cls(cl, SLIDE_ADAPTER)
+        H.hookAll(slide, "setAdapter", "tmap_tools_slide_adapter", object : XposedInterface.Hooker {
+            override fun intercept(chain: XposedInterface.Chain): Any? {
+                val adapter = try { chain.getArg(0) } catch (_: Throwable) { null }
+                if (adapter != null) {
+                    var cur: Class<*>? = adapter.javaClass
+                    while (cur != null && cur != Any::class.java && cur != slideAdapter) {
+                        if (HOOKED_CONTROLLERS.add(cur)) {
+                            hookControllerLevelHeights(cur)
+                            hookCompactProgressClass(cur)
+                            TmapHomeFav.onAdapterClassSeen(cur)
+                        }
+                        cur = cur.superclass
+                    }
+                }
+                return chain.proceed()
+            }
+        })
+    }
+
+    private fun hookControllerLevelHeights(panel: Class<*>): Boolean {
+        val m = try { panel.getDeclaredMethod("getLevelHeights") } catch (_: Throwable) { null } ?: return false
+        if (java.lang.reflect.Modifier.isAbstract(m.modifiers)) return false
+        return H.hookSig(panel, "getLevelHeights",
+            "tmap_tools_room#" + panel.simpleName,
+            object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    val result = chain.proceed()
+                    try {
+                        return raiseMiddle(chain.getThisObject(), result)
+                    } catch (t: Throwable) {
+                        Diag.note(
+                            "tools_grid_room",
+                            "failed_" + t.javaClass.simpleName
+                        )
+                        return result
+                    }
+                }
+            })
     }
 
     @JvmStatic fun compactProgress(progress: Float, expanded: Boolean, feedVisible: Boolean): Float =
@@ -874,23 +1012,8 @@ object TmapTools {
         slideClass = H.cls(cl, SLIDE_VIEW)
         var hooked = 0
         for (panel in resolveControllers(cl)) {
-            if (H.hookSig(panel, "getLevelHeights",
-                    "tmap_tools_room#" + panel.simpleName,
-                    object : XposedInterface.Hooker {
-                        override fun intercept(chain: XposedInterface.Chain): Any? {
-                            val result = chain.proceed()
-                            try {
-                                return raiseMiddle(chain.getThisObject(), result)
-                            } catch (t: Throwable) {
-                                Diag.note(
-                                    "tools_grid_room",
-                                    "failed_" + t.javaClass.simpleName
-                                )
-                                return result
-                            }
-                        }
-                    })
-            ) hooked++
+            HOOKED_CONTROLLERS.add(panel)
+            if (hookControllerLevelHeights(panel)) hooked++
         }
         Diag.note(
             "tools_grid_room", if (hooked == 0) "no_getLevelHeights"

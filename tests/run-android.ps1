@@ -64,7 +64,8 @@ $testClasses = @(
     'org.navkit.core.HookGuardTest',
     'org.navkit.core.CompatibilityTest',
     'org.navkit.core.EmbeddedSettingsPolicyTest',
-    'org.navkit.core.FrameworkStatusTest'
+    'org.navkit.core.FrameworkStatusTest',
+    'org.navkit.core.V241RegressionTest'
 )
 if ($TestFilter) {
     $testClasses = @($testClasses | Where-Object { $_ -match $TestFilter })

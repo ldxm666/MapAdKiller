@@ -1,7 +1,11 @@
 package org.navkit.core
 
+import android.app.Application
+import android.app.Instrumentation
 import android.util.Log
+import java.util.concurrent.atomic.AtomicBoolean
 
+import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
 
@@ -27,6 +31,7 @@ class MainHook : XposedModule() {
 
     @Volatile
     private var loadedProcess: String? = null
+    private val appCreateHooked = AtomicBoolean(false)
 
     override fun onModuleLoaded(param: XposedModuleInterface.ModuleLoadedParam) {
         loadedProcess = param.processName
@@ -151,6 +156,32 @@ class MainHook : XposedModule() {
             org.navkit.geoassist.MainHook.onPackageReady(this, param)
         } catch (t: Throwable) {
             Log.e(TAG, "amap install failed", t)
+        }
+
+        // #81-2 修复：在普通 LSPosed 模式下不装 FloatingHooks，导致 Application 创建后
+        // HostPrefs.remember(app) 未及时触发，实验特性（3D 建筑去除/锁帧）可能因冷启早期拿不到
+        // Context/配置而偶发漏装。挂一次 callApplicationOnCreate 即可在 Application 就绪瞬间补检。
+        if (org.navkit.geoassist.MainHook.PKG_AMAP == pkg && loadedProcess?.contains(":") != true
+                && appCreateHooked.compareAndSet(false, true)) {
+            try {
+                val m = Instrumentation::class.java.getDeclaredMethod(
+                        "callApplicationOnCreate", Application::class.java)
+                hook(m).setId("core_amap_app_create").intercept(object : XposedInterface.Hooker {
+                    override fun intercept(chain: XposedInterface.Chain): Any? {
+                        try {
+                            val app = chain.getArg(0) as? Application
+                            if (app != null && org.navkit.geoassist.MainHook.PKG_AMAP == app.packageName) {
+                                HostPrefs.remember(app)
+                                org.navkit.geoassist.MainHook.ensureAmapExperimentalHooks()
+                            }
+                        } catch (_: Throwable) {
+                        }
+                        return chain.proceed()
+                    }
+                })
+            } catch (t: Throwable) {
+                Log.w(TAG, "amap app create hook failed", t)
+            }
         }
     }
 

@@ -150,23 +150,37 @@ class Spec private constructor() {
                 "度小满借钱", "极速借款", "借钱", "出行保", "红包卡券", "订单"
         ))
 
+        /**
+         * 纯广告 / 推广位：默认无条件全部去除，不提供开关，并忽略任何旧版偏好值。
+         * 注意保留 K_FEED (component_container6) 容器本身可见，以免误伤位于其中的天气卡与通勤卡，
+         * 仅强制关闭 K_FEED_CHIPS（频道栏）与 K_FEED_QUALITY（推荐信息流内容）。
+         */
+        @JvmField
+        val ALWAYS_BLOCKED_KEYS: Set<String> = java.util.Collections.unmodifiableSet(
+                java.util.LinkedHashSet(
+                        listOf(
+                                K_FEED_CHIPS, K_FEED_QUALITY,
+                                K_POI_GUESS, K_POI_REC, K_POI_CARDS,
+                                K_POI_HOUSE, K_POI_ESTATE, K_POI_LIFE, K_POI_MISC,
+                                K_ROUTE_WIDGET, K_ROUTE_AD, K_ROUTE_EXPLORE, K_ROUTE_TAXI, K_ROUTE_GUJIN,
+                                K_MINE_OPS, K_MINE_AD, K_MINE_SIGN
+                        )
+                )
+        )
+
+        @JvmStatic
+        fun isAlwaysBlocked(key: String?): Boolean = key != null && ALWAYS_BLOCKED_KEYS.contains(key)
+
         @JvmStatic
         fun defaultVisible(key: String?): Boolean {
+            if (isAlwaysBlocked(key)) return false
             // 首页工具面板紧凑排列：默认**关**。上一版把父容器高度压塌过（图标被裁、压到下一行），
             // 真机确认干净之前不上线。
             if (K_HOME_TOOLS_COMPACT == key || org.navkit.core.AppSlimmer.K_SLIM_AUTO == key || Cfg.K_DEBUG == key) return false
-            if (K_MINE_OPS == key || K_MINE_AD == key || K_MINE_SIGN == key || K_AI_NOW == key) return false
+            if (K_AI_NOW == key) return false
             if (key != null && key.startsWith(K_TOOL)) {
                 return !TOOLS_DEFAULT_OFF.contains(key.substring(K_TOOL.length))
             }
-            // 路线页的浮层/推荐位：用户要的就是它们消失，默认关（隐藏）。
-            if (K_ROUTE_WIDGET == key || K_ROUTE_AD == key
-                    || K_ROUTE_EXPLORE == key || K_ROUTE_TAXI == key
-                    || K_ROUTE_GUJIN == key) return false
-            // 地点详情页的推广位：用户要的就是它们消失，默认关（隐藏）。
-            if (K_POI_GUESS == key || K_POI_REC == key || K_POI_CARDS == key
-                    || K_POI_HOUSE == key || K_POI_ESTATE == key
-                    || K_POI_LIFE == key || K_POI_MISC == key) return false
             // 地图标注：总开关 + 13 个分类 + 长尾桶，默认全部「关（隐藏）」。
             // 这里必须和 BaiduLabelSettings.rows() 的默认值、BaiduPoiLayer.hiddenCategories()
             // 的缺省值保持一致 —— 三处任何一处不同，设置页显示「开」而实际在隐藏。
@@ -417,38 +431,20 @@ class Spec private constructor() {
                 tools[0] = Row(K_TOOLS, "显示首页工具宫格", "关闭后所有首页工具入口一起去除。", true)
                 for (i in toolList.indices) tools[i + 1] = Row(K_TOOL + toolList[i], toolList[i], null, false)
                 val built = arrayOf<Cat>(
-                        Cat(CAT_HC, "首页 · 回家 / 去公司", "打开 = 显示，关闭 = 去除；打开任一入口时自动保留通勤地址栏。", arrayOf<Row>(
+                        Cat(CAT_HC, "首页 · 回家 / 去公司", "广告与推广默认全部去除；以下仅保留功能项（打开 = 显示，关闭 = 去除）。", arrayOf<Row>(
                                 Row(K_HC, "显示通勤地址栏", null, true), Row(K_HC_HOME, "回家 / 设置家", null, false), Row(K_HC_COMPANY, "去公司 / 设置公司", null, false), Row(K_HC_SETTING, "地址管理入口", "百度原生的通勤地址管理按钮。", false))),
                         Cat(CAT_WX, "首页 · 天气 / 行程栏", "打开 = 显示，关闭 = 去除；地图天气条与首页卡片分别控制。", arrayOf<Row>(
                                 Row(K_WEATHER, "显示天气 / 行程栏", null, true), Row(K_WX_MAP, "地图天气条", null, false), Row(K_WX_CARD, "底部行程 / 天气卡", null, false),
                                 Row(K_AI_NOW, "AI此刻 / 首页主提示卡", "包含 AI 天气和行程主提示；重开百度生效。", false))),
-                        Cat(CAT_FEED, "首页 · 推荐信息流", "打开 = 显示，关闭 = 去除；独立控制频道栏与推荐内容。", arrayOf<Row>(
-                                Row(K_FEED, "显示推荐信息流", null, true), Row(K_FEED_CHIPS, "频道栏", null, false), Row(K_FEED_QUALITY, "推荐内容", null, false))),
                         Cat(CAT_TOOLS, "首页工具", "打开 = 显示，关闭 = 从首页工具宫格去除；保留原有点击功能。", tools.requireNoNulls()),
                         Cat(CAT_SEARCH, "搜索区", "搜索框下方那排快捷入口（打开 = 显示，关闭 = 去除）。", arrayOf<Row>(
                                 Row(K_SEARCH_CHIPS, "显示搜索框快捷入口", "关闭后搜索框下面那排（美食 / 加油站 / 景点 / 厕所 / 酒店…）整体去除。", true))),
-                        Cat(CAT_POI, "地点详情页", "长按地图 / 点开地点后的详情页与地图推广位（打开 = 显示，关闭 = 去除）。改动后需彻底关闭再打开百度。", arrayOf<Row>(
-                                Row(K_POI_GUESS, "AI推荐 / AI总结 / 猜你想搜", "详情页「AI推荐」「AI总结」、猜你想搜圆角词条与「问一问」。", false),
-                                Row(K_POI_REC, "周边推荐 / 附近酒店", "附近酒店推荐卡、地图紫标酒店推荐及带分类 tab 的双列推荐。", false),
-                                Row(K_POI_CARDS, "攻略流 / 底部推荐附近", "AI推荐下方横向攻略笔记流与底部推荐附近信息流。", false),
-                                Row(K_POI_HOUSE, "在线房源", "带「咨询 / 电话」的房源卡片流和底部「查看全部 ›」。", false),
-                                Row(K_POI_ESTATE, "周边小区 / 周边新楼盘", "两个 tab 连切换条整块去除（不留空 tab）。", false),
-                                Row(K_POI_LIFE, "社区生活", "保洁清洗 / 家电维修 这一排两列入口卡。", false),
-                                Row(K_POI_MISC, "地图促销横幅 / 气泡 / 其它推广", "酒店限时大促横幅、订周边酒店气泡、商户年付/借款横幅、广告浮标及运营推广位。", false))),
-                        Cat(CAT_ROUTE, "路线页", "地铁 / 公交方案详情页上的浮层与推荐位（打开 = 显示，关闭 = 去除）。改动后需彻底关闭再打开百度。", arrayOf<Row>(
-                                Row(K_ROUTE_WIDGET, "地图浮层挂件", "地图左下角的「低碳能量」气泡和「一键穿越」浮标。", false),
-                                Row(K_ROUTE_AD, "横幅广告", "路线详情中间插入的广告横幅（右下角带「广告」角标那条）。", false),
-                                Row(K_ROUTE_EXPLORE, "探索周边", "路线页底部「探索××周边」的三图推荐卡片。", false),
-                                Row(K_ROUTE_TAXI, "特惠打车", "路线页底部的「特惠打车」领券横幅。", false),
-                                Row(K_ROUTE_GUJIN, "古今地图入口", "首页出行方式快捷格里的「古今地图」那一格（与步行/骑行同一排）。", false))),
                         Cat(CAT_MAP, "地图图层", "打开 = 显示对应兴趣点与店名，关闭 = 去除隐藏；地名、街道与路网始终保留。改动后需彻底关闭再打开百度。", BaiduLabelSettings.rows()),
-                        Cat(CAT_MINE, "我的页", "打开 = 显示，关闭 = 去除；逐卡控制、即时恢复。", arrayOf<Row>(
-                                Row(K_MINE_OPS, "广告 / 运营卡", "天天领钱、出行保、借钱、我的店铺。", false),
-                                Row(K_MINE_AD, "热门活动 / 资源位", null, false), Row(K_MINE_VOICE, "热门语音", null, false),
+                        Cat(CAT_MINE, "我的页", "广告与推广卡片默认全部去除；以下仅保留功能卡片（打开 = 显示，关闭 = 去除）。", arrayOf<Row>(
+                                Row(K_MINE_VOICE, "热门语音", null, false),
                                 Row(K_MINE_CAR, "我的车", null, false), Row(K_MINE_CARNAV, "导航车标（区块）", null, false),
                                 Row(K_MINE_BUILD, "全民共建 / 反馈中心", null, false), Row(K_MINE_SPORT, "百度运动", null, false),
-                                Row(K_MINE_GRID, "顶部图标宫格", null, false),
-                                Row(K_MINE_SIGN, "右上角签到按钮", "「签到 / 领现金」红色胶囊按钮。", false))),
+                                Row(K_MINE_GRID, "顶部图标宫格", null, false))),
                         Cat(CAT_BAR, "底栏", "打开 = 显示该标签，关闭 = 去除隐藏（剩余入口均分）。", bar.requireNoNulls()),
                         Cat(CAT_DIAG, "特殊功能", "百度 22.3.0 适配；所有扩展控制、后台省电、应用瘦身与诊断统一在此。后台项：打开 = 允许运行，关闭 = 拦截省电，改动后需强停重开百度。", arrayOf<Row>(
                                 Row(Cfg.K_PUSH_HARD_OFF, "推送长连接（硬档）", "打开 = 允许推送长连接；关闭 = 彻底拦截以省电。", false, true),
@@ -458,7 +454,7 @@ class Spec private constructor() {
                                 Row(Cfg.K_TIMER_OFF, "后台周期定时任务", "打开 = 保留定时唤醒；关闭 = 拦截 Alarm / Job / Work。", false, true),
                                 Row(Cfg.K_WIDGET_OFF, "桌面小组件周期刷新", "打开 = 允许标准刷新；关闭 = 拦截周期更新广播。", false, true),
                                 Row(Cfg.K_TRACK_OFF, "第三方统计埋点", "打开 = 允许统计上报；关闭 = 阻止统计 SDK 初始化。", false, true),
-                                Row(K_MINE_APPLY, "启用「我的」页精简规则（总控）", "关闭后还原「我的」页全部原生卡片。", true),
+                                Row(K_MINE_APPLY, "启用「我的」页精简规则（总控）", "关闭后还原「我的」页功能卡片（纯广告卡片仍始终去除）。", true),
                                 Row(org.navkit.core.AppSlimmer.K_SLIM_AUTO, "启动时自动瘦身清理", "每 24 小时自动清理开屏缓存、崩溃日志与临时安装包（保留账号与离线地图）。", false),
                                 Row(Cfg.K_DEBUG, "调试日志", "记录适配与钩子诊断日志；重开百度生效。", false)))
                 )
@@ -493,6 +489,7 @@ class Spec private constructor() {
         @JvmStatic
         fun effectiveVisible(key: String?, r: Read): Boolean {
             if (key == null) return true
+            if (isAlwaysBlocked(key)) return false
             if (key.startsWith(K_TAB) && !r.visible(K_BAR)) return false
             if (key.startsWith(K_TOOL) && !r.visible(K_TOOLS)) return false
             if (isCommuteChild(key) && !r.visible(K_HC)) return false

@@ -101,8 +101,9 @@ object TmapSplash {
         H.hookAll(tg, "preLoad", "tmap_splash_tg_preload", H.VOID)
         H.hookAll(tg, "hasPlayedToday", "tmap_splash_tg_played", H.TRUE)
         // fetchAndShowIn 是"拉取并显示"。吞掉后宿主的 onAdFinish/onSkip 不会来，
-        // 所以真正让广告不出现的是 ①（initWith=false）；这里只是不让它再发起一次拉取。
-        H.hookAll(tg, "fetchAndShowIn", "tmap_splash_tg_fetchshow", H.VOID)
+        // 容易留下半透明灰屏无法点击（#82-4）；真正阻止广告的是 ①（initWith/isInitialized=false）
+        // 与 hasPlayedToday=true + 宿主开屏任务/缓存过期，这里只观察不吞以保证启动状态机正常收敛。
+        H.hookAll(tg, "fetchAndShowIn", "tmap_splash_tg_fetchshow", H.observe("TGSplashAD.fetchAndShowIn()"))
         val preloader = H.cls(cl, Anchors.TG_SPLASH_PRELOADER)
         if (preloader != null) {
             H.hookAll(preloader, "execute", "tmap_splash_tg_preloader", H.VOID)

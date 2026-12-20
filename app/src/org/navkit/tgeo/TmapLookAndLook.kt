@@ -70,7 +70,7 @@ object TmapLookAndLook {
      */
     @JvmStatic
     fun refresh() {
-        Diag.note("look_switch", if (Cfg.visible(Spec.K_LOOK_AND_LOOK)) "on" else "off")
+        Diag.note("look_switch", "always_off")
     }
 
     @JvmStatic
@@ -78,10 +78,6 @@ object TmapLookAndLook {
         val render = H.cls(cl, RENDER)
         H.hookAll(render, "a", "tmap_look_render", object : XposedInterface.Hooker {
             override fun intercept(chain: XposedInterface.Chain): Any? {
-                if (Cfg.visible(Spec.K_LOOK_AND_LOOK)) {
-                    Diag.hit("look_show")
-                    return chain.proceed()
-                }
                 Diag.count("look_render", 1, 1)
                 if (Cfg.debug()) H.log(Log.INFO, MainHook.TAG, "tmap_look: render suppressed")
                 return null
@@ -92,7 +88,6 @@ object TmapLookAndLook {
         H.hookAll(attr, "updateFromStillWatchingData", "tmap_look_data",
             object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
-                    if (Cfg.visible(Spec.K_LOOK_AND_LOOK)) return chain.proceed()
                     Diag.hit("look_data")
                     return null
                 }

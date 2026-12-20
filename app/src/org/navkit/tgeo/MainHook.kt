@@ -329,6 +329,7 @@ object MainHook {
         // 开屏 / 升级两条链先装：两者都在启动任务图里，只跑一次，晚装就永远等不到那一发。
         TmapSplash.install(cl)
         TmapUpdate.install(cl)
+        TmapAds.install(cl)
         TmapTabBar.install(cl)
         TmapTools.install(cl, H.cls(cl, "com.qq.taf.jce.JceInputStream"))
         TmapHomeFav.install(cl)

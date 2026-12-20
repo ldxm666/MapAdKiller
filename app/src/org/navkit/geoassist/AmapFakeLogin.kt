@@ -32,10 +32,11 @@ import java.util.concurrent.ConcurrentHashMap
  *       空 uid / 空 sessionid / 空 userinfo 用稳定的本地伪身份补齐。真实登录时原样透传，不动真账号。</li>
  *   <li><b>登录入口抑制</b>（仅伪登录态开启时）：`openLoginHomePage*` / `openQuickLoginPage` 等登录页入口直接空实现；
  *       `PreLoginInterceptor.onInterceptStartPage` 不再拦截服务端下发的「预登录」页面。</li>
- *   <li><b>风控/强制登录处置旁路</b>（开关 [Config.K_AMAP_FC_BYPASS]，默认开）：
- *       `FCProcessor.processResponse` 直接返回 0（不进入 FC），
- *       `DisposalDSPCInterceptor.onDSPCResponseIntercepted` 返回 false（不处置），
- *       `AccountProvider.login` 直接 `onComplete(false)` 兜底（不弹登录面板）。</li>
+ *   <li><b>风控/强制登录处置旁路</b>（开关 [Config.K_AMAP_FC_BYPASS]，默认关闭，面板可开）：
+ *       保留阿里安全 FC（`FCProcessor.processResponse`）的静默 Cookie / WUA 刷新与 `RETRY`
+ *       通路，避免地点详情 `/ws/shield/search/poi/detail` 报「网络好像开小差了」（#83）；
+ *       开启后拦截强制登录面板（`AccountProvider.login` 直接 `onComplete(false)`，释放 `FCProcessor` 锁）
+ *       与 App Integrity DSPC 处置弹窗（`DisposalDSPCInterceptor.onDSPCResponseIntercepted` 返回 false）。</li>
  * </ol>
  *
  * <p>调试属性（仅验证用，普通用户不需要）：
@@ -57,9 +58,9 @@ object AmapFakeLogin {
     private const val CLS_PRELOGIN = "com.autonavi.minimap.inteceptor.PreLoginInterceptor"
     private const val CLS_PAGE_BUNDLE = "com.autonavi.common.PageBundle"
     private const val CLS_PAGE_REQUEST = "com.amap.pages.framework.PageRequest"
-    private const val CLS_FCPROCESSOR = "com.amap.bundle.network.fcp.FCProcessor"
+    private const val CLS_FCP_ACTION_CB = "com.amap.bundle.network.fcp.a"
+    private const val CLS_FC_MAIN_ACTION = "com.alibaba.wireless.security.open.middletier.fc.FCAction\$FCMainAction"
     private const val CLS_HTTP_RESPONSE = "com.autonavi.core.network.inter.response.HttpResponse"
-    private const val CLS_FC_RESULT_CALLBACK = "com.amap.bundle.aosservice.fcp.IFCPResultCallback"
     private const val CLS_DSPC = "com.amap.bundle.appintegrity.disposal.DisposalDSPCInterceptor"
     private const val CLS_ACCOUNT_PROVIDER = "com.autonavi.minimap.app.network.context.AccountProvider"
     private const val CLS_FC_LOGIN_LISTENER = "com.amap.bundle.network.fcp.IFCLoginListener"
@@ -386,21 +387,25 @@ object AmapFakeLogin {
 
     private fun installRiskControlHooks(cl: ClassLoader) {
         val response = H.cls(cl, CLS_HTTP_RESPONSE)
-        val fc = H.cls(cl, CLS_FCPROCESSOR)
-        val fcCallback = H.cls(cl, CLS_FC_RESULT_CALLBACK)
-        if (fc != null && response != null && fcCallback != null) {
-            H.hookSig(fc, "processResponse", "fc_bypass_process_response",
+
+        // ★ #83 修复：不再拦截 FCProcessor.processResponse。
+        //   直接返回 0 会阻断阿里安全 SecurityGuard 静默刷新 x5sec / WUA 并触发 FCMainAction.RETRY，
+        //   导致 /ws/shield/search/poi/detail 拿到未重试的挑战包而提示「咿…网络好像开小差了」。
+        //   放行静默风控刷新，只拦截下面的强制登录入口（AccountProvider.login）和 DSPC 弹窗。
+        val fcpAction = H.cls(cl, CLS_FCP_ACTION_CB)
+        val fcMainAction = H.cls(cl, CLS_FC_MAIN_ACTION)
+        if (fcpAction != null && fcMainAction != null) {
+            H.hookSig(fcpAction, "onAction", "fc_action_observe",
                     object : XposedInterface.Hooker {
                         override fun intercept(chain: XposedInterface.Chain): Any? {
-                            if (bypassOn()) {
-                                note("fc_process", "fc_bypass_hit method=processResponse")
-                                return 0
+                            if (Config.debugLog()) {
+                                val main = try { chain.getArg(1)?.toString() } catch (_: Throwable) { "?" }
+                                val sub = try { chain.getArg(2)?.toString() } catch (_: Throwable) { "?" }
+                                H.log("event=fc_action_passthrough main=" + main + " sub=" + sub)
                             }
                             return chain.proceed()
                         }
-                    }, response, fcCallback)
-        } else {
-            H.log(Log.WARN, TAG, "event=fc_bypass_anchor_miss cls=" + CLS_FCPROCESSOR)
+                    }, java.lang.Long.TYPE, fcMainAction, java.lang.Long.TYPE, java.util.HashMap::class.java)
         }
 
         val dspc = H.cls(cl, CLS_DSPC)

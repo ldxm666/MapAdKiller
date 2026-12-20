@@ -327,8 +327,18 @@ class BaiduSdkBlock private constructor() {
          */
         private fun blockAdSdkInitializers(cl: ClassLoader): Int {
             var n = 0
-            n += hookClassMethods(cl, "com.bytedance.sdk.openadsdk.TTAdSdk", "init",
-                    "baidu_sdk_tt_init", FALSE_HOOKER) { isBool(it) }
+            // 严禁拦截 TTAdSdk.init：init 仅将 TTAdConfig 存入静态字段 bm，不联网、不起线程。
+            // 拦掉 init 会使 TTAdSdk.bm 恒为 null，路线规划等竞价广告链路随后校验 bm 时抛出
+            // IllegalArgumentException("TTAdConfig is null") 触发百度崩溃自杀（SIG 9）。
+            // 正确断点在 TTAdSdk.start(Callback)：直接回调 callback.fail(-1, "blocked") 干净收尾。
+            n += hookClassMethods(cl, "com.bytedance.sdk.openadsdk.TTAdSdk", "start",
+                    "baidu_sdk_tt_start", object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    val cb = try { chain.getArg(0) } catch (_: Throwable) { null }
+                    invokeTTAdFail(cb, -1, "blocked")
+                    return null
+                }
+            }) { it.parameterTypes.size == 1 && isVoid(it) }
             n += hookClassMethods(cl, "com.byazt.fgj.AdSdkInitializerHolder", "isSdkInitSuccess",
                     "baidu_sdk_byazt_init_ok", FALSE_HOOKER) {
                 it.parameterTypes.isEmpty() && isBool(it)
@@ -345,8 +355,17 @@ class BaiduSdkBlock private constructor() {
             n += hookInitWrapper(cl, "com.baidu.baidumaps.mobads.init.YlhInitializer",
                     "baidu_sdk_wrap_ylh", arity2 = false)
 
+            // 优量汇 GDTAdSdk.start(OnStartListener)：按宿主期望回调 onStartFailed，不跑未初始化的 SDK 内部逻辑
+            n += hookClassMethods(cl, "com.qq.e.comm.managers.GDTAdSdk", "start",
+                    "baidu_sdk_gdt_start", object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    val cb = try { chain.getArg(0) } catch (_: Throwable) { null }
+                    invokeGdtStartFailed(cb, "blocked")
+                    return null
+                }
+            }) { it.parameterTypes.size == 1 && isVoid(it) }
+
             val voidInits = arrayOf(
-                    arrayOf("com.bytedance.sdk.openadsdk.TTAdSdk", "start", "baidu_sdk_tt_start"),
                     arrayOf("com.ubix.ssp.open.UBiXInitManger", "launchSDK", "baidu_sdk_ubix_launch"),
                     arrayOf("com.qq.e.comm.managers.GDTAdSdk", "initWithoutStart", "baidu_sdk_gdt_init"),
                     arrayOf("com.meishu.sdk.core.AdSdk", "init", "baidu_sdk_ms_init"),
@@ -515,6 +534,28 @@ class BaiduSdkBlock private constructor() {
                 }
             } catch (_: Throwable) {
             }
+        }
+
+        @JvmStatic
+        fun invokeTTAdFail(cb: Any?, code: Int, msg: String): Boolean {
+            if (cb == null) return false
+            try {
+                cb.javaClass.getMethod("fail", Integer.TYPE, String::class.java).invoke(cb, code, msg)
+                return true
+            } catch (_: Throwable) {
+            }
+            return false
+        }
+
+        @JvmStatic
+        fun invokeGdtStartFailed(cb: Any?, msg: String): Boolean {
+            if (cb == null) return false
+            try {
+                cb.javaClass.getMethod("onStartFailed", Exception::class.java).invoke(cb, Exception(msg))
+                return true
+            } catch (_: Throwable) {
+            }
+            return false
         }
 
         private fun invokeOnFail(cb: Any?, msg: String) {

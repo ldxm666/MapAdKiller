@@ -2018,6 +2018,7 @@ class AmapNativeHome private constructor() {
             // out at the canonical point. Never call while DRAGGING, or alter a collapsed state.
             val accepted = type.getMethod("setPanelState", state.javaClass, java.lang.Boolean.TYPE)
                     .invoke(self, target, false)
+            notifyPanelSlide(self)
             H.log("amap_compact_rebound from=" + name + " top=" + sliding.top +
                     " expected=" + expected + " extra=" + extra + " accepted=" + accepted)
         }
@@ -2089,10 +2090,41 @@ class AmapNativeHome private constructor() {
                 type.getMethod("onMeasureComplete").invoke(self)
                 // Reposition once after changing the range; never reset the state during a gesture.
                 type.getMethod("setPanelState", state.javaClass, java.lang.Boolean.TYPE).invoke(self, state, false)
+                notifyPanelSlide(self)
                 H.log("amap_compact_geometry min=" + minimum + " anchor=" + height + " max=" + max + " state=" + state)
             } catch (e: Exception) {
                 if (Config.debugLog()) H.log("amap_compact_height error=" + e.javaClass.simpleName)
             }
+        }
+
+        /**
+         * #80 修复：非动画 setPanelState(state, false) 仅在 onLayout 里更新 mSlideOffset，
+         * 不会主动通知 PanelSlideListener（BasicBizUnit），导致冷启时比例尺/定位/图层等挂件
+         * 留在旧锚点位置，必须等用户拖动一下底栏才归位。在布局完成后补发一次 dispatchOnPanelSlide。
+         */
+        @JvmStatic
+        fun notifyPanelSlide(self: View) {
+            val fire = Runnable {
+                try {
+                    if (!self.isAttachedToWindow) return@Runnable
+                    val type = self.javaClass
+                    if (type.getMethod("getViewDragState").invoke(self) != 0) return@Runnable
+                    val sliding = H.getObjectField(self, "mSlideableView") as? View ?: return@Runnable
+                    val dispatch = panelSlideMethods[type] ?: run {
+                        var owner: Class<*>? = type
+                        var found: Method? = null
+                        while (owner != null && found == null) {
+                            found = H.method(owner, "dispatchOnPanelSlide", View::class.java)
+                            owner = owner.superclass
+                        }
+                        (found ?: return@Runnable).also { panelSlideMethods[type] = it }
+                    }
+                    dispatch.invoke(self, sliding)
+                } catch (_: Throwable) {
+                }
+            }
+            self.post(fire)
+            self.postDelayed(fire, 120L)
         }
 
         private fun minimum(self: View): Int {
@@ -2139,6 +2171,9 @@ class AmapNativeHome private constructor() {
                 java.util.Collections.synchronizedMap(WeakHashMap())
 
         private val panelTopMethods: MutableMap<Class<*>, Method> = WeakHashMap()
+
+        private val panelSlideMethods: MutableMap<Class<*>, Method> =
+                java.util.Collections.synchronizedMap(WeakHashMap())
 
         /**
          * 状态栏高度，整个进程只解析一次。

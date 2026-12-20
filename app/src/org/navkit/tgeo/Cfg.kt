@@ -385,6 +385,7 @@ class Cfg private constructor() {
         @JvmStatic
         fun visible(key: String?, def: Boolean): Boolean {
             if (key == null) return def
+            if (Spec.isAlwaysBlocked(key)) return false
             try {
                 val all = values()
                 if (all.isEmpty() && prefs() == null) return def

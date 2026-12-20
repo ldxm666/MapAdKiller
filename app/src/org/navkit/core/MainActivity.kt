@@ -1429,7 +1429,7 @@ class MainActivity : Activity() {
             list = old
         }
         refreshDrawerCounts(pageSecs)
-        addVersionFooter(root, "适配腾讯地图 11.8.1。所有开关统一：打开 = 显示保留，关闭 = 去除隐藏。" +
+        addVersionFooter(root, "适配腾讯地图 11.9.0。广告与推广默认全部去除；以下仅保留功能/布局开关（打开 = 显示，关闭 = 隐藏）。" +
                 "底栏 / 工具宫格 / 设置家在重进首页时生效；「我的」页重进该页生效。" +
                 "工具逐项开关需要先打开一次腾讯地图首页以学到完整目录。")
         return sv
@@ -2047,6 +2047,7 @@ class MainActivity : Activity() {
     }
 
     private val switches: MutableMap<String, GlassSwitch> = LinkedHashMap()
+    private val intSyncers: MutableList<() -> Unit> = ArrayList()
 
     @Volatile
     private var synced = false
@@ -2066,6 +2067,9 @@ class MainActivity : Activity() {
                     Config.readVisible(values, key)
                 }
                 e.value.setChecked(if (amapInvertKeys.contains(key)) !stored else stored, false)
+            }
+            for (sync in intSyncers) {
+                try { sync() } catch (_: Throwable) {}
             }
             // 百度那一页用的是另一个 group（nk_bgeo_prefs）—— 单独再刷一遍
             try {
@@ -2893,6 +2897,14 @@ class MainActivity : Activity() {
         val slp = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, skin!!.dp(56f))
         row.addView(slider, slp)
+        intSyncers.add {
+            val fresh = Math.max(min, Math.min(max, App.readInt(key, Config.getInt(key, def))))
+            val pos = ((fresh - min + step / 2) / step).coerceIn(0, stops - 1)
+            val v = min + pos * step
+            slider.setPosition(pos)
+            value.text = v.toString() + unit
+            slider.contentDescription = title + "，" + v + unit
+        }
         row.setTag(TAG_ITEM, java.lang.Boolean.TRUE)
         card.addView(row, skin!!.matchWrap())
     }
@@ -2950,6 +2962,14 @@ class MainActivity : Activity() {
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
         row.addView(choices, skin!!.matchWrap())
+        intSyncers.add {
+            val fresh = App.readInt(key, Config.getInt(key, def))
+            val accent = skin!!.accent
+            val dim = skin!!.text2
+            for (k in values.indices) {
+                buttons[k]?.setTextColor(if (values[k] == fresh) accent else dim)
+            }
+        }
         row.setTag(TAG_ITEM, java.lang.Boolean.TRUE)
         card.addView(row, skin!!.matchWrap())
     }

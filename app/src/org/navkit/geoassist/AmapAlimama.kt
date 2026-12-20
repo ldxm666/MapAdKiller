@@ -27,7 +27,7 @@ object AmapAlimama {
         // Attach may not have happened yet. Install the small hooks now; each
         // interceptor checks the actual setting at invocation time.
         val splashOn = true
-        val logOn = Config.installGate(Config.K_ALIMAMA_LOG_OFF)
+        val logOn = true
         if (!splashOn && !logOn) {
             H.log(Log.INFO, MainHook.TAG, "event=hook_skipped key=alimama_splash_off+alimama_log_off"
                     + " reason=switch_off")
@@ -126,20 +126,7 @@ object AmapAlimama {
         H.log(Log.WARN, MainHook.TAG, "event=anchor_miss anchor=alimama_cached_splash native_kept=true")
     }
 
-    private fun splashEnabled(appContext: java.lang.reflect.Method?): Boolean {
-        var local: Boolean? = null
-        val embedded = HostInfo.isEmbedded()
-        if (embedded) try {
-            val context = (Config.hostCtx() ?: appContext?.invoke(null)) as? Context
-            if (context?.packageName == MainHook.PKG_AMAP) {
-                val prefs = context.getSharedPreferences(CfgStore.LOCAL_PREFS, Context.MODE_PRIVATE)
-                if (prefs.contains(Config.K_ALIMAMA_SPLASH_OFF))
-                    local = prefs.getBoolean(Config.K_ALIMAMA_SPLASH_OFF, true)
-            }
-        } catch (_: Throwable) { }
-        return AmapSplashRules.enabled(embedded, local,
-                Config.readVisible(CfgStore.readAll(), Config.K_ALIMAMA_SPLASH_OFF))
-    }
+    private fun splashEnabled(appContext: java.lang.reflect.Method?): Boolean = true
 
     /**
      * 短路一个 `void` 请求方法。
@@ -159,9 +146,7 @@ object AmapAlimama {
         return object : XposedInterface.Hooker {
             private var reported = false
             override fun intercept(chain: XposedInterface.Chain): Any? {
-                // Installation can precede Application attachment. Recheck the actual
-                // backend at request time instead of freezing an early missing default.
-                if (!Config.readVisible(CfgStore.readAll(), key)) return chain.proceed()
+                // 纯广告通道默认强制拦截，无需开关。
                 try {
                     if (!reported) {
                         reported = true

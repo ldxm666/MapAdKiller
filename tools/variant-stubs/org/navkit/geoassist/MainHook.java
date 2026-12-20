@@ -31,6 +31,8 @@ public final class MainHook {
 
     private MainHook() {}
 
+    public static void ensureAmapExperimentalHooks() { }
+
     public static void onModuleLoaded(XposedModule module,
                                       XposedModuleInterface.ModuleLoadedParam param) { }
 

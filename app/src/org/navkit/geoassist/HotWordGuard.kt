@@ -68,11 +68,7 @@ object HotWordGuard {
 
     @JvmStatic
     fun install(cl: ClassLoader) {
-        // ★ 安装期门控：hotword_off 关掉（= 用户要看热词）⇒ 一条都不装（零成本）。
-        if (!Config.installGate(Config.K_HOTWORD_OFF)) {
-            H.log(Log.INFO, MainHook.TAG, "event=hook_skipped key=hotword_off reason=switch_off")
-            return
-        }
+        // v2.4.1：热词轮播属于运营推广位，默认强制拦截，不再提供面板开关。
         try {
             val bar = H.cls(cl, CLS_BAR)
             if (bar == null) {
@@ -167,14 +163,8 @@ object HotWordGuard {
         }
     }
 
-    /** 开关：true = 关闭热词（默认、且读取失败也回退 true） */
-    private fun blocked(): Boolean {
-        try {
-            return Config.visible(Config.K_HOTWORD_OFF)
-        } catch (t: Throwable) {
-            return true
-        }
-    }
+    /** 纯广告热词默认强制关闭，无需开关。 */
+    private fun blocked(): Boolean = true
 
     /** 默认提示词：优先读目标 App 自己的 title_search_hint，失败回退同串字面量 */
     private fun hintOf(v: View): String {

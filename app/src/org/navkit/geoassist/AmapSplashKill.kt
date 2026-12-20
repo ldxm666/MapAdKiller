@@ -201,7 +201,7 @@ object AmapSplashKill {
                 override fun run() {
                     val ctx = Config.hostCtx()
                     if (ctx != null) {
-                        if (Config.visible(Config.K_ALIMAMA_SPLASH_OFF)) purge(ctx)
+                        purge(ctx)
                         return
                     }
                     if (++tries > 20) {
@@ -222,7 +222,6 @@ object AmapSplashKill {
             var files = 0
             var bytes = 0L
             try {
-                if (!Config.visible(Config.K_ALIMAMA_SPLASH_OFF)) return@Thread
                 val dir = File(context.filesDir, "splash")
                 if (!dir.isDirectory) return@Thread
                 val list = dir.listFiles() ?: return@Thread
@@ -251,7 +250,6 @@ object AmapSplashKill {
     /** `void` 方法：不 proceed 即短路。 */
     private fun block(label: String): XposedInterface.Hooker = object : XposedInterface.Hooker {
         override fun intercept(chain: XposedInterface.Chain): Any? {
-            if (!Config.visible(Config.K_ALIMAMA_SPLASH_OFF)) return chain.proceed()
             if (once(label)) {
                 H.log(Log.INFO, MainHook.TAG, "event=splash_kill_blocked target=" + label)
             }
@@ -262,7 +260,6 @@ object AmapSplashKill {
     /** 返回 `View` 的方法：给 null 让宿主走它自己的渲染失败收尾。 */
     private fun nullView(label: String): XposedInterface.Hooker = object : XposedInterface.Hooker {
         override fun intercept(chain: XposedInterface.Chain): Any? {
-            if (!Config.visible(Config.K_ALIMAMA_SPLASH_OFF)) return chain.proceed()
             if (once(label)) {
                 H.log(Log.INFO, MainHook.TAG, "event=splash_kill_noview target=" + label)
             }

@@ -125,9 +125,29 @@ class Spec private constructor() {
          * 等于「什么都没精简」。现在本表与 {@code res/raw/default_config.json} 的
          * {@code nk_tgeo_prefs} 组逐键对齐，hook 侧也统一走 {@link Cfg#visible(String)}。
          */
+        /** 纯广告/推广位：无条件去除，不提供开关，忽略任何旧版偏好值。 */
+        @JvmField
+        val ALWAYS_BLOCKED_KEYS: Set<String> =
+            java.util.Collections.unmodifiableSet(
+                java.util.LinkedHashSet(
+                    listOf(
+                        K_HOME_FEED,
+                        K_HOME_BANNER,
+                        K_LOOK_AND_LOOK,
+                        K_MY_POINTS,
+                        K_MY_MINIPROGRAM,
+                        K_MY_ACTIVITY_ZONE
+                    )
+                )
+            )
+
+        @JvmStatic
+        fun isAlwaysBlocked(key: String?): Boolean = key != null && ALWAYS_BLOCKED_KEYS.contains(key)
+
         @JvmStatic
         fun defaultVisible(key: String?): Boolean {
             if (key == null) return true
+            if (ALWAYS_BLOCKED_KEYS.contains(key)) return false
             if (Cfg.K_DEBUG == key || org.navkit.core.AppSlimmer.K_SLIM_AUTO == key) return false
             if (K_TOOL_PRESET == key) return false
             if (DEFAULT_OFF.contains(key)) return false
@@ -444,22 +464,15 @@ class Spec private constructor() {
             val arr = arrayOf(
                 Cat(
                     CAT_HOME, "首页",
-                    "所有开关统一：打开 = 显示保留，关闭 = 去除隐藏。",
+                    "广告与推广默认全部去除；以下仅保留功能/布局项（打开 = 显示，关闭 = 隐藏）。",
                     arrayOf(
                         Row(K_SEEK_CHIPS, "搜索框上方快捷入口", "问一问、厕所、超市、美食等横向入口。", false),
-                        Row(K_HOME_FAV, "设置家 / 设置公司", null, false),
-                        Row(K_HOME_FEED, "下方推荐信息流卡片", "关闭后首页下方运营推荐卡片不再出现。", false),
-                        Row(K_HOME_BANNER, "首页悬浮活动横幅", "例如「新人专属」礼物图与动画推广。", false)
+                        Row(K_HOME_FAV, "设置家 / 设置公司", null, false)
                     )
                 ),
                 Cat(
                     CAT_TOOLS, "首页工具",
                     "打开 = 显示对应工具，关闭 = 去除隐藏。", tools.toTypedArray()
-                ),
-                Cat(
-                    CAT_CONTENT, "地点详情", "打开 = 显示保留，关闭 = 去除隐藏（不留白）。", arrayOf(
-                        Row(K_LOOK_AND_LOOK, "大家都在看推荐", "关闭后地点详情页不再出现「看过该地的人还看过」。", false)
-                    )
                 ),
                 Cat(
                     CAT_MAP, "地图图层",
@@ -479,13 +492,10 @@ class Spec private constructor() {
                 ),
                 Cat(
                     CAT_MINE, "我的页",
-                    "打开 = 显示保留，关闭 = 去除隐藏（不留空卡片）。", arrayOf(
-                        Row(K_MY_POINTS, "积分中心", null, false),
+                    "推广卡片默认全部去除；以下仅保留功能卡片（打开 = 显示，关闭 = 隐藏）。", arrayOf(
                         Row(K_MY_FAVORITES, "收藏所在快捷入口整排", "关闭后整排与占位一起消失。", false),
                         Row(K_MY_PERSONALIZATION, "个性化设置", null, false),
-                        Row(K_MY_MINIPROGRAM, "我的小程序", null, false),
-                        Row(K_MY_VEHICLE, "我的车辆", null, false),
-                        Row(K_MY_ACTIVITY_ZONE, "活动专区", null, false)
+                        Row(K_MY_VEHICLE, "我的车辆", null, false)
                     )
                 ),
                 Cat(
@@ -493,7 +503,7 @@ class Spec private constructor() {
                     "打开 = 显示该标签，关闭 = 去除隐藏；剩余入口均分。", bar.toTypedArray()
                 ),
                 Cat(
-                    CAT_DIAG, "特殊功能", "腾讯地图 11.8.1 适配；扩展控制、应用瘦身与调试诊断。",
+                    CAT_DIAG, "特殊功能", "腾讯地图 11.9.0 适配；扩展控制、应用瘦身与调试诊断。",
                     arrayOf(
                         Row(K_TOOLS_ALLOWLIST, "工具栏白名单模式（仅显示已开启项）", "打开后仅保留明确开启的工具。", false),
                         Row(

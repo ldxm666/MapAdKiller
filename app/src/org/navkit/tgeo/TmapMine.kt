@@ -130,19 +130,53 @@ object TmapMine {
                 }
             })
 
-        nullOut(pc, "setPointsCenterData", "access\$setPointsCenterData",
-            Spec.K_MY_POINTS, "my_points")
+        // #82-5 纯推广/运营卡片：积分中心 / 活动专区 / 我的小程序 — 渲染层与数据层双保险无条件拦截
+        suppressComponent(cl, "com.tencent.map.personalCenter.components.PointsCenterComponentKt",
+            arrayOf("a", "b"), "tmap_my_points_comp")
+        suppressComponent(cl, "com.tencent.map.personalCenter.components.ActivityZoneComponentKt",
+            arrayOf("a"), "tmap_my_activity_comp")
+        suppressComponent(cl, "com.tencent.map.personalCenter.components.MiniProgramComponentKt",
+            arrayOf("a", "b"), "tmap_my_miniprogram_comp")
+
+        nullOutAlways(pc, "setPointsCenterData", "access\$setPointsCenterData", "my_points")
         nullOut(pc, "setPersonalizationData", "access\$setPersonalizationData",
             Spec.K_MY_PERSONALIZATION, "my_personalization")
-        nullOut(pc, "setMiniProgramData", "access\$setMiniProgramData",
-            Spec.K_MY_MINIPROGRAM, "my_miniprogram")
-        nullOut(pc, "setActivityZoneData", "access\$setActivityZoneData",
-            Spec.K_MY_ACTIVITY_ZONE, "my_activity_zone")
-        // 车辆：列表 + 卖车 Banner 一起，两块都属于「我的车辆」
+        nullOutAlways(pc, "setMiniProgramData", "access\$setMiniProgramData", "my_miniprogram")
+        nullOutAlways(pc, "setActivityZoneData", "access\$setActivityZoneData", "my_activity_zone")
+        // 「我的车辆」功能保留开关控制；「我要卖车」推广横幅无条件去除（#82-5）
         nullOut(pc, "setVehicleList", "access\$setVehicleList",
             Spec.K_MY_VEHICLE, "my_vehicle")
-        nullOut(pc, "setSellCarBannerData", "access\$setSellCarBannerData",
-            Spec.K_MY_VEHICLE, "my_vehicle_banner")
+        nullOutAlways(pc, "setSellCarBannerData", "access\$setSellCarBannerData",
+            "my_vehicle_banner")
+    }
+
+    private fun suppressComponent(cl: ClassLoader, className: String, methods: Array<String>, tag: String) {
+        val cls = H.cls(cl, className) ?: return
+        for (m in methods) {
+            H.hookAll(cls, m, "${tag}_$m", object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    Diag.hit(tag)
+                    return null
+                }
+            })
+        }
+    }
+
+    private fun nullOutAlways(owner: Class<*>?, instanceName: String, staticName: String, tag: String) {
+        val hk: XposedInterface.Hooker = object : XposedInterface.Hooker {
+            override fun intercept(chain: XposedInterface.Chain): Any? {
+                val args = argsOf(chain)
+                val dataAt = args.size - 1
+                if (dataAt < 0 || args[dataAt] == null) return chain.proceed()
+                Diag.count(tag, args.size, 1)
+                if (Cfg.debug()) H.log(Log.INFO, MainHook.TAG, "tmap_mine: always suppress " + tag)
+                val replaced = args.clone()
+                replaced[dataAt] = null
+                return chain.proceed(replaced)
+            }
+        }
+        H.hookAll(owner, instanceName, "tmap_" + tag, hk)
+        H.hookAll(owner, staticName, "tmap_" + tag + "_acc", hk)
     }
 
     private fun filterFavorites(result: Any?): Any? {

@@ -13,10 +13,12 @@ import java.util.*;
 /** Tests independent mine switches, the verified render binding, and native event delivery. */
 public final class BaiduMineCardsTest {
     private static int checks;
-    private static final String[] KEYS={Spec.K_MINE_GRID,Spec.K_MINE_CAR,Spec.K_MINE_VOICE,
-        Spec.K_MINE_CARNAV,Spec.K_MINE_SPORT,Spec.K_MINE_BUILD,Spec.K_MINE_OPS,Spec.K_MINE_AD,Spec.K_MINE_SIGN};
-    private static final String[][] CARDS={{"common"},{"car"},{"voice","oldVoice"},{"carLogo"},
-        {"sport"},{"contribution","ugc"},{"goldCoin","dxmFinance","userOperation","shop"},{"gold","banner"},{"sign"}};
+    private static final String[] FUNC_KEYS={Spec.K_MINE_GRID,Spec.K_MINE_CAR,Spec.K_MINE_VOICE,
+        Spec.K_MINE_CARNAV,Spec.K_MINE_SPORT,Spec.K_MINE_BUILD};
+    private static final String[][] FUNC_CARDS={{"common"},{"car"},{"voice","oldVoice"},{"carLogo"},
+        {"sport"},{"contribution","ugc"}};
+    private static final List<String> ALWAYS_HIDDEN=Arrays.asList(
+        "goldCoin","dxmFinance","userOperation","shop","gold","banner","sign");
     private static void check(boolean ok,String label){checks++;if(!ok)throw new AssertionError(label);}
     private static void set(String name,Object value)throws Exception{
         Field f=Cfg.class.getDeclaredField(name);f.setAccessible(true);f.set(null,value);
@@ -47,17 +49,20 @@ public final class BaiduMineCardsTest {
                 return null;
             });
         set("localCache",prefs);set("resolved",prefs);set("embState",1);set("backendState",Cfg.BACKEND_LOCAL);
-        for(int mask=0;mask<512;mask++){
+        for(int mask=0;mask<64;mask++){
             values.put(Spec.K_MINE_APPLY,true);
-            List<String> expected=new ArrayList<>();
-            for(int bit=0;bit<9;bit++){
-                boolean visible=(mask&(1<<bit))!=0;values.put(KEYS[bit],visible);
-                if(!visible)expected.addAll(Arrays.asList(CARDS[bit]));
+            values.put(Spec.K_MINE_OPS,true);
+            values.put(Spec.K_MINE_AD,true);
+            values.put(Spec.K_MINE_SIGN,true);
+            List<String> expected=new ArrayList<>(ALWAYS_HIDDEN);
+            for(int bit=0;bit<6;bit++){
+                boolean visible=(mask&(1<<bit))!=0;values.put(FUNC_KEYS[bit],visible);
+                if(!visible)expected.addAll(Arrays.asList(FUNC_CARDS[bit]));
             }
             set("expires",0L);
-            check(BaiduMineCards.hidden().equals(expected),"independent combination "+mask);
+            check(BaiduMineCards.hidden().equals(expected),"independent functional combination "+mask);
             values.put(Spec.K_MINE_APPLY,false);set("expires",0L);
-            check(BaiduMineCards.hidden().isEmpty(),"master restores all "+mask);
+            check(BaiduMineCards.hidden().equals(ALWAYS_HIDDEN),"master off restores functional cards while keeping pure ads hidden "+mask);
         }
         String plain="var page={initData:function(){return{cardList:[].concat(base)}},"+
             "created:function(){this.nativeCreated=1},attached:function(){},detached:function(){this.nativeDetached=1},"+
@@ -85,7 +90,7 @@ public final class BaiduMineCardsTest {
         String userCenterSign = compiled + "{name:\"isShowNewSignBtn\",expr:{type:8,operator:76,segs:[{type:8,operator:155,segs:[{type:4,paths:[{type:1,value:\"phoneInfo\"},{type:1,value:\"gk\"}]},{type:1,value:\"0\"}]},{type:8,operator:155,segs:[{type:4,paths:[{type:1,value:\"isCarPlay\"}]},{type:2,value:1}]}]}}";
         String userCenterAdapted = BaiduMineCards.script(userCenterSign, Arrays.asList("sign"));
         check(userCenterAdapted.contains("paths:[{type:1,value:\"__nkMineSign238\"}]"), "userCenter sign AST rewritten");
-        for(String key:KEYS){
+        for(String key:FUNC_KEYS){
             values.put(Spec.K_MINE_APPLY,false);
             check(App.write(key,true),"child commits through actual embedded settings path");
             check(Boolean.TRUE.equals(values.get(Spec.K_MINE_APPLY)),"individual card enables master");
@@ -93,12 +98,12 @@ public final class BaiduMineCardsTest {
         Runtime runtime=new Runtime();BaiduMineCards.track(runtime);
         Method publish=BaiduMineCards.Companion.getClass().getDeclaredMethod("publish");publish.setAccessible(true);
         values.put(Spec.K_MINE_APPLY,true);
-        for(String key:KEYS)values.put(key,false);
+        for(String key:FUNC_KEYS)values.put(key,false);
         values.put(Spec.K_MINE_GRID,true);set("expires",0L);publish.invoke(BaiduMineCards.Companion);
         check(BaiduMineCards.EVENT.equals(runtime.context.event),"verified native emitter event");
-        check(!runtime.context.payload.contains("common")&&runtime.context.payload.contains("carLogo"),"only grid on");
+        check(!runtime.context.payload.contains("common")&&runtime.context.payload.contains("carLogo")&&runtime.context.payload.contains("sign"),"only grid on; pure ads always hidden");
         values.put(Spec.K_MINE_APPLY,false);set("expires",0L);publish.invoke(BaiduMineCards.Companion);
-        check(runtime.context.payload.equals("[]"),"master-off event restores");
+        check(!runtime.context.payload.contains("carLogo")&&runtime.context.payload.contains("goldCoin")&&runtime.context.payload.contains("sign"),"master-off restores functional cards only");
         if(args.length==3){
             String source=new String(Files.readAllBytes(Paths.get(args[0])),StandardCharsets.UTF_8);
             String adapted=BaiduMineCards.script(source,hidden);

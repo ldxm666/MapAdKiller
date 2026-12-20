@@ -580,6 +580,7 @@ class Cfg private constructor() {
         /** 缺省值由调用方指定（用于默认「关」的键，例如 mine_apply） */
         @JvmStatic
         fun visible(key: String, def: Boolean): Boolean {
+            if (Spec.isAlwaysBlocked(key)) return false
             try {
                 val all = values()
                 if (all.isEmpty() && prefs() == null) {

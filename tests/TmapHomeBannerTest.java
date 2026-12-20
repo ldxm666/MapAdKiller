@@ -2,7 +2,7 @@ package org.navkit.tgeo;
 import android.content.SharedPreferences;
 import io.github.libxposed.api.XposedInterface;
 import java.lang.reflect.*;import java.util.*;
-/** Verify native marketing cleanup, live restoration and unrelated billboard preservation. */
+/** Verify native marketing banner is always blocked while unrelated billboard is preserved. */
 public final class TmapHomeBannerTest {
  static int checks;static final Map<String,Object> values=new HashMap<>();
  static void check(boolean ok,String name){checks++;if(!ok)throw new AssertionError(name);}
@@ -36,19 +36,16 @@ public final class TmapHomeBannerTest {
   XposedInterface.Hooker hook=TmapHomeBanner.bannerHook();Promo promo=new Promo();Native v=new Native();
   for(int bits=0;bits<16;bits++){
    values.put(Spec.K_HOME_FEED,(bits&2)!=0);values.put(Spec.K_MAP_ICONS,(bits&4)!=0);values.put(Spec.K_SEEK_CHIPS,(bits&8)!=0);flag((bits&1)!=0);
+   check(!Cfg.visible(Spec.K_HOME_BANNER),"home banner always blocked even if legacy pref true");
    Chain c=new Chain(v,promo);check(run(hook,c).equals("native"),"native result preserved");
-   check(c.calls==1,"native cleanup/display called once");
-   check(c.passed==(((bits&1)!=0)?promo:null),"only banner switch controls marketing");
+   check(c.calls==1,"native cleanup called once");
+   check(c.passed==null,"marketing banner always replaced with null");
    check(v.billboard,"business billboard retained");
   }
-  flag(false);run(hook,new Chain(v,promo));
   check(!v.image&&!v.animation&&!v.clickMask,"image, animation and touch mask removed together");
   int before=v.calls;TmapHomeBanner.refresh();check(v.calls==before,"unchanged state does not reload");
-  flag(true);TmapHomeBanner.refresh();check(v.image&&v.animation&&v.clickMask&&v.calls==before+1,"live enable restores last native banner");
-  flag(false);TmapHomeBanner.refresh();check(!v.image&&v.billboard,"live disable cleans marketing only");
   Chain resume=new Chain(v,promo);check(run(TmapHomeBanner.resumeHook(),resume)==null&&resume.calls==0,"resume cannot revive hidden promotion");
-  flag(true);resume=new Chain(v,promo);check(run(TmapHomeBanner.resumeHook(),resume).equals("native")&&resume.calls==1,"enabled resume keeps native semantics");
-  run(hook,new Chain(v,null));flag(false);TmapHomeBanner.refresh();flag(true);TmapHomeBanner.refresh();check(!v.image,"native cleared data never resurrected");
+  flag(true);resume=new Chain(v,promo);check(run(TmapHomeBanner.resumeHook(),resume)==null&&resume.calls==0,"legacy pref true still blocks resume");
   Chain broken=new Chain(v,promo);broken.fail=true;boolean threw=false;try{hook.intercept(broken);}catch(Throwable t){threw=true;}check(threw&&broken.calls==1,"native failures propagate without retry");
   System.out.println("PASS TmapHomeBannerTest checks="+checks);
  }

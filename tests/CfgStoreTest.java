@@ -99,18 +99,21 @@ public final class CfgStoreTest {
         seed.invoke(Config.INSTANCE, empty, later, true);
         check(later.contains(Config.K_HOME_CHIPS), "migration retries after remote becomes readable");
         local.clear();remote.clear();
-        local.put(Config.K_FEED_OTHER,false);remote.put(Config.K_FEED_OTHER,true);remote.put(Config.K_FEED_BOARD,true);
-        check(!Config.readVisible(CfgStore.mergeValues(true,local,remote),Config.K_FEED_CONTENT),"embedded merged card switch keeps authoritative local off");
-        check(Config.readVisible(CfgStore.mergeValues(false,local,remote),Config.K_FEED_FESTIVAL),"module merged card switch keeps authoritative remote on");
-        local.put(Config.K_FEED_OTHER,true);remote.put(Config.K_FEED_OTHER,false);
-        check(Config.readVisible(CfgStore.mergeValues(true,local,remote),Config.K_FEED_BOARD),"embedded merged card switch restores with local on");
-        check(!Config.readVisible(CfgStore.mergeValues(false,local,remote),Config.K_FEED_CONTENT),"module explicit off beats a stale legacy card on");
-        local.clear();remote.clear();remote.put(Config.K_FEED_FESTIVAL,true);
-        check(Config.readVisible(CfgStore.mergeValues(true,local,remote),Config.K_FEED_OTHER),"old remote selection remains usable before local migration");
+        local.put(Config.K_FEED_WEATHER,false);remote.put(Config.K_FEED_WEATHER,true);
+        check(!Config.readVisible(CfgStore.mergeValues(true,local,remote),Config.K_FEED_WEATHER),"embedded functional card switch keeps authoritative local off");
+        check(Config.readVisible(CfgStore.mergeValues(false,local,remote),Config.K_FEED_WEATHER),"module functional card switch keeps authoritative remote on");
+        local.put(Config.K_FEED_WEATHER,true);remote.put(Config.K_FEED_WEATHER,false);
+        check(Config.readVisible(CfgStore.mergeValues(true,local,remote),Config.K_FEED_WEATHER),"embedded functional card switch restores with local on");
+        check(!Config.readVisible(CfgStore.mergeValues(false,local,remote),Config.K_FEED_WEATHER),"module explicit off stays off");
+        local.put(Config.K_FEED_OTHER,true);remote.put(Config.K_FEED_BOARD,true);remote.put(Config.K_FEED_FESTIVAL,true);
+        check(!Config.readVisible(CfgStore.mergeValues(true,local,remote),Config.K_FEED_OTHER),"always-blocked feed_other ignores local true");
+        check(!Config.readVisible(CfgStore.mergeValues(false,local,remote),Config.K_FEED_FESTIVAL),"always-blocked feed_festival ignores remote true");
+        check(!Config.readVisible(CfgStore.mergeValues(true,local,remote),Config.K_FEED_BOARD),"always-blocked feed_board ignores remote true");
+        check(!Config.readVisible(CfgStore.mergeValues(false,local,remote),Config.K_FEED_CONTENT),"always-blocked feed_content stays false");
         Class<?> defaults=org.navkit.core.DefaultConfig.Companion.getClass();
         Method writeDefaults=defaults.getDeclaredMethod("write",SharedPreferences.class,Map.class,org.navkit.core.DefaultConfig.Result.class,String.class,int.class);
         writeDefaults.setAccessible(true);
-        Map<String,Object> defaultCards=new HashMap<>();defaultCards.put(Config.K_FEED_OTHER,null);
+        Map<String,Object> defaultCards=new HashMap<>();defaultCards.put(Config.K_FEED_OTHER,false);
         for(String key:org.navkit.core.FeedCardConfig.LEGACY_KEYS)defaultCards.put(key,false);
         defaultCards.put(Config.K_FEED_WEATHER,false);
         for(int legacyBits=0;legacyBits<8;legacyBits++){
@@ -119,13 +122,9 @@ public final class CfgStoreTest {
                 if((legacyBits&(1<<i))!=0)existing.values.put(org.navkit.core.FeedCardConfig.LEGACY_KEYS[i],true);
             for(int pass=0;pass<2;pass++){
                 writeDefaults.invoke(org.navkit.core.DefaultConfig.Companion,existing,defaultCards,new org.navkit.core.DefaultConfig.Result(0,0),Config.PREF_GROUP,2);
-                check(!existing.contains(Config.K_FEED_OTHER),"default seeding leaves the merged key unset for legacy migration");
-                check(Config.readVisible(existing,Config.K_FEED_OTHER)==(legacyBits!=0),"default seeding preserves old selected card choices");
+                check(!Config.readVisible(existing,Config.K_FEED_OTHER),"always-blocked feed_other stays hidden across default seeding");
                 check(existing.getBoolean(Config.K_FEED_WEATHER,false),"default seeding does not reset weather");
             }
-            existing.values.put(Config.K_FEED_OTHER,false);
-            writeDefaults.invoke(org.navkit.core.DefaultConfig.Companion,existing,defaultCards,new org.navkit.core.DefaultConfig.Result(0,0),Config.PREF_GROUP,2);
-            check(!Config.readVisible(existing,Config.K_FEED_OTHER),"reapplying defaults never resurrects explicitly disabled merged cards");
         }
         System.out.println("PASS " + assertions + " preference authority/migration assertions");
     }
