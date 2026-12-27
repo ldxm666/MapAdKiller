@@ -429,6 +429,7 @@ class NavigationTelemetryHub private constructor() {
             synchronized(storeLock) {
                 store.remove(pkg)
             }
+            ModuleLiveUpdate.end(pkg)
         }
 
         @JvmStatic

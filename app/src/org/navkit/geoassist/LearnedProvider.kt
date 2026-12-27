@@ -34,6 +34,20 @@ class LearnedProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val out = Bundle()
         try {
+            if (method == org.navkit.core.ModuleLiveUpdate.METHOD) {
+                val ctx = context ?: return out
+                val pkg = callingPackage ?: return out
+                val uid = android.os.Binder.getCallingUid()
+                if (!org.navkit.core.EmbeddedSettingsPolicy.isHostPackage(pkg) ||
+                    ctx.packageManager.getPackageUid(pkg, 0) != uid) return out
+                val token = android.os.Binder.clearCallingIdentity()
+                try {
+                    org.navkit.core.ModuleLiveUpdate.receive(ctx, pkg, uid, extras)
+                } finally {
+                    android.os.Binder.restoreCallingIdentity(token)
+                }
+                return out
+            }
             if (METHOD_PUT != method || extras == null) return out
             val raw = extras.getStringArrayList(KEY_ROOTS)
             if (raw == null || raw.isEmpty()) return out

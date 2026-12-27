@@ -468,7 +468,9 @@ class LiveActivityHook private constructor() {
                 strategy == LiveActivityPlatform.Strategy.ANDROID_NATIVE &&
                 LiveActivityPlatform.isXiaomiHyperOs()
 
-            if (hasHostNativeLivePayload(notification, strategy)) {
+            val moduleSender = !isEmbedded && Build.VERSION.SDK_INT >= 36 &&
+                strategy == LiveActivityPlatform.Strategy.ANDROID_NATIVE && LiveActivityConfig.moduleSender()
+            if (!moduleSender && hasHostNativeLivePayload(notification, strategy)) {
                 val existingFocus = notification.extras?.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM)
                 val isBareHyperOs = strategy == LiveActivityPlatform.Strategy.HYPEROS &&
                     HyperIslandPayload.hasBareHostFocusPayload(existingFocus)
@@ -518,7 +520,7 @@ class LiveActivityHook private constructor() {
 
             val nativeKey = hostNativeFocusKey
             val nativeAt = hostNativeFocusAtMs
-            if (!overwriteBareFocus && nativeKey != null && nativeKey != notifKey &&
+            if (!moduleSender && !overwriteBareFocus && nativeKey != null && nativeKey != notifKey &&
                 hostNativeFocusPkg == pkg && nativeAt > 0L &&
                 (nowMs - nativeAt) in 0L until HOST_NATIVE_FOCUS_TTL_MS
             ) {
@@ -563,6 +565,11 @@ class LiveActivityHook private constructor() {
                     fromForegroundService = fromForegroundService,
                     lastRefreshAtMs = nowMs
                 )
+            }
+
+            if (moduleSender) {
+                ModuleLiveUpdate.send(context ?: resolveContext(null), pkg, state, freshTelemetry, notification.contentIntent)
+                return notification
             }
 
             if (fromForegroundService || overwriteBareFocus || embeddedHyperOsPromoted ||
@@ -644,6 +651,13 @@ class LiveActivityHook private constructor() {
             val nativeKey = hostNativeFocusKey
             val nativeActive = nativeKey != null && hostNativeFocusPkg == pkg &&
                 (nowMs - hostNativeFocusAtMs) in 0L until HOST_NATIVE_FOCUS_TTL_MS
+            if (!embeddedRuntime && Build.VERSION.SDK_INT >= 36 && LiveActivityConfig.moduleSender() &&
+                LiveActivityPlatform.resolveStrategy(resolveContext(null), LiveActivityConfig.platformMode(), false) ==
+                    LiveActivityPlatform.Strategy.ANDROID_NATIVE) {
+                val source = activeNotifications.values.firstOrNull { it.pkg == pkg && it.baseNotification.contentIntent != null }
+                ModuleLiveUpdate.send(resolveContext(null), pkg, null, telemetry, source?.baseNotification?.contentIntent)
+                return
+            }
             if (nativeActive && !hostNativeFocusIsBare) {
                 return
             }

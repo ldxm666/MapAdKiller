@@ -593,6 +593,31 @@ public final class LiveActivityTest {
         return null;
     }
 
+    private static void testModuleGuidance() {
+        String pkg = "com.baidu.BaiduMap";
+        NavigationTelemetryHub.clear(pkg);
+        NavigationTelemetryHub.updateDriving(pkg, "右转", "right", "260米", "示例路");
+        for (TrafficLightState light : new TrafficLightState[] {TrafficLightState.RED, TrafficLightState.GREEN}) {
+            NavigationTelemetry t = NavigationTelemetryHub.updateTrafficLight(pkg, light, 15);
+            NavigationNotificationParser.NavigationState n = ModuleLiveUpdate.INSTANCE.guidance(t);
+            check(n.title.contains("260米") && n.title.contains("右转"), "route title " + n.title);
+            check("260m".equals(n.chipText) && "right".equals(n.modeIconKey), "chip matches title " + n.chipText);
+            check(n.trafficLightSeconds < 0 && !n.subContent.contains("灯"), "no conflicting timer");
+            check(t.trafficLightSeconds == 15, "do not modify the upstream host snapshot");
+        }
+        NavigationTelemetry t = NavigationTelemetryHub.updateDriving(pkg, "进入", "drive", "1.1公里", "鼓楼西大街",
+                "", "", "", "nsdk_ic_lane_turn_left_90");
+        NavigationNotificationParser.NavigationState s = ModuleLiveUpdate.INSTANCE.guidance(t);
+        check("1.1km".equals(s.chipText) && !s.modeIconKey.startsWith("light_"), "distance wins over stale lights");
+        check(!s.subContent.contains("nsdk_") && !s.detail.contains("nsdk_"), "resource names are not instructions");
+        NavigationTelemetryHub.clear(pkg);
+        NavigationTelemetry cruise = NavigationTelemetryHub.updateTrafficLight(pkg, TrafficLightState.RED, 17);
+        check(ModuleLiveUpdate.INSTANCE.guidance(cruise).chipText.contains("17"), "cruise can show a light");
+        NavigationTelemetryHub.clear(pkg);
+        android.graphics.Bitmap mask = HyperIslandPayload.drawNavBadgeBitmap("right", "#1A73E8", true);
+        check(mask.getPixel(12, 32) == 0 && mask.getPixel(24, 32) != 0, "status icon is a mask, not a solid circle");
+    }
+
     private static void testRichModesAndTrafficLights() throws Exception {
         // 1. Driving with turn maneuver, next road, ETA, traffic light countdown, and lane guidance
         String[][] lightCases = new String[][] {
@@ -1369,6 +1394,7 @@ public final class LiveActivityTest {
         testHyperIslandPayload();
         testLiveUpdateCompat();
         testHookAndMainHookFilters();
+        testModuleGuidance();
         testRichModesAndTrafficLights();
         testTransitAndMixedStages();
         testTelemetryHubAndFusion();
