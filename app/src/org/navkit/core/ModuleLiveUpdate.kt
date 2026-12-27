@@ -141,7 +141,9 @@ internal object ModuleLiveUpdate {
             putString("title", s.title.take(96))
             putString("text", s.detail.take(160))
             putString("sub", s.subContent.take(80))
-            putString("chip", compactText(s, step?.signalDirection.orEmpty()).take(NavigationNotificationParser.MAX_CHIP_LENGTH))
+            val chip = compactText(s, step?.signalDirection.orEmpty(), step?.nextRoadName.orEmpty(),
+                app.resources.configuration.fontScale)
+            putString("chip", chip.take(NavigationNotificationParser.MAX_CHIP_LENGTH))
             if (step != null && s.progressPercent >= 0) putIntArray("points", routePoints(step))
             putString("icon", s.modeIconKey.take(24))
             putString("mode", s.mode.name)
@@ -218,12 +220,13 @@ internal object ModuleLiveUpdate {
 
     // The system owns the chip background. Keep the phase in the card and in the lamp mask.
     @JvmOverloads
-    fun compactText(s: NavigationState, signalDirection: String = ""): String {
+    fun compactText(s: NavigationState, signalDirection: String = "", road: String = "", fontScale: Float = 1f): String {
         val dot = when (signalIcon(s)) {
             "light_red" -> "🔴"
             "light_green" -> "🟢"
             "light_yellow" -> "🟡"
-            else -> return s.chipText
+            else -> return if (s.mode == NavMode.DRIVING || s.mode == NavMode.WALKING || s.mode == NavMode.CYCLING)
+                roadChip(s.chipText, road.trim(), fontScale) else s.chipText
         }
         val arrow = when (signalDirection) {
             "直行" -> "↑"
@@ -233,6 +236,33 @@ internal object ModuleLiveUpdate {
             else -> ""
         }
         return "$dot${s.trafficLightSeconds}秒$arrow"
+    }
+
+    private val roadLabel = Regex("""[一-鿿]{2,5}|[GSXY]\d{1,4}""")
+
+    // SystemUI may drop the entire string when it overflows. Estimate the available
+    // width in em, not UTF-16 units; never truncate a road number or a direction.
+    private fun roadChip(prefix: String, road: String, fontScale: Float): String {
+        if (prefix != "现在" && !distance.matches(prefix)) return prefix
+        if (!roadLabel.matches(road) || road.startsWith("无名") ||
+            road in listOf("内部道路", "目的地", "未知道路", "前方道路", "路口", "未命名道路")) return prefix
+        fun fits(name: String): Boolean {
+            val chip = prefix + name
+            val em = chip.fold(0) { width, c -> width + when (c) {
+                in '0'..'9', 'k' -> 58
+                '.' -> 30
+                'm' -> 90
+                in 'A'..'Z' -> 80
+                else -> 100
+            } }
+            return chip.length <= NavigationNotificationParser.MAX_CHIP_LENGTH &&
+                em * fontScale.coerceAtLeast(0.85f) <= 499f
+        }
+        if (fits(road)) return prefix + road
+        // e.g. 西藏中路 → 西藏中. Keep 东/西/南/北 and never cut a longer name mid-word.
+        if (road.length == 4 && road.endsWith("路") && road[2] in "东西南北中" && fits(road.dropLast(1)))
+            return prefix + road.dropLast(1)
+        return prefix
     }
 
     // Module process. The provider has already verified the Binder caller, not a package in extras.

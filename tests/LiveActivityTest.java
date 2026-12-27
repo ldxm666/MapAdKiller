@@ -670,9 +670,16 @@ public final class LiveActivityTest {
         check("120米后直行 → 200米后右转".equals(card.title) && "straight".equals(card.modeIconKey),
                 "upcoming turn does not replace current instruction: " + card);
         check(java.util.Arrays.equals(new int[]{52, 72}, relay.routePoints(next)), "two scaled turn points");
+        check("120m民生路".equals(relay.compactText(card, "", "民生路", .85f)), "short road after distance");
+        check("120m西藏中".equals(relay.compactText(card, "", "西藏中路", .85f)), "keep direction in road label");
+        check("120mG318".equals(relay.compactText(card, "", "G318", .85f)), "road number remains whole");
+        check("120m".equals(relay.compactText(card, "", "东直门外斜街辅路", .85f)), "never cut a road mid-word");
+        check("120m".equals(relay.compactText(card, "", "无名道路", .85f)), "skip placeholder");
+        check("120m".equals(relay.compactText(card, "", "民生路", 1.3f)), "prefer distance with large fonts");
         NavigationTelemetry red = NavigationTelemetryHub.updateTrafficLight(pkg, TrafficLightState.RED,
                 25, "", "", 110L, "直行");
         card = relay.guidance(red);
+        check("🔴25秒↑".equals(relay.compactText(card, red.signalDirection, "民生路", .85f)), "lamp takes precedence");
         check("🔴25秒↑".equals(relay.compactText(card, red.signalDirection)) &&
                 card.title.endsWith("200米后右转") && card.subContent.contains("直行信号"),
                 "lamp group and later turn stay separate: " + card);
