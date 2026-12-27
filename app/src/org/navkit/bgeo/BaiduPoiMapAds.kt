@@ -1,29 +1,34 @@
 package org.navkit.bgeo
 
+import android.os.Bundle
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.nio.charset.StandardCharsets
+import java.util.Collections
+import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 import io.github.libxposed.api.XposedInterface
 
 /**
- * 百度地点地图页（半屏/全屏地图）推广位清理（#73）：
+ * 百度地点地图页（半屏/全屏地图）推广位清理（#73 & 2.4.2）：
  *
  * <ol>
  *   <li><b>顶部/底部悬浮促销横幅</b>（如「酒店限时大促·周边好房5折起 / 去订房」「长途出行就选顺风车」）：
- *       来自 {@code PoiDetailTalosPresenter} 渲染到 {@code R.id.talos_container} 的
- *       {@code talosAboveDetailhead} 数据。命中推广特征时传空串走宿主自身收起分支，
- *       同步通知 {@code onTalosViewChanged(0)} 归零高度，不留白。</li>
+ *       来自 {@code PoiDetailTalosPresenter} 与 {@code SimplifyPoiDetailTalosPresenter} 渲染到
+ *       {@code R.id.talos_container} 的 {@code talosAboveDetailhead} 数据。
+ *       命中推广特征时收起容器（{@code setTalosContainerVisibility(View.GONE)}），并在抽屉状态变化
+ *       （{@code onStateChanged}）时保持收起，不留白、不回弹。</li>
  *   <li><b>选中地点大泡泡广告</b>（如「订周边酒店 / 特价房 限时抢! >」）：
  *       来自 {@code PoiDetailOverlayePresenter.pickHeadMsg(headResultMsg, simplifyHeadResultMsg)}。
  *       命中推广/关闭按钮（{@code waterdrop_close}）特征且存在精简水滴时，改走宿主原生的
  *       {@code simplifyHeadResultMsg} 分支，完整保留地点大头针、360° 图标与名称。</li>
- *   <li><b>单点详情附近紫标酒店推荐</b>（如在景区页附带的「特价房仅剩5间」附近酒店点）：
+ *   <li><b>单点详情附近紫标酒店/饭店推荐</b>（如在景区页附带的「特价房仅剩5间」附近酒店/饭店点）：
  *       仅在单点详情上下文（{@code PoiSearchBmLayerManager.s(Inf, ...)} 或仅含单结果的
  *       {@code j(PoiResult, ...)}）过滤 {@code PoiBmlayer.mapPoiItems_} 中
- *       {@code uid != mainUid} 且含酒店/特价房推荐特征的条目；始终保留选中地点自身、
- *       AOI 蓝框、出入口/停车场/售票处等子点，且绝不影响用户主动搜索酒店的多结果页。</li>
+ *       {@code uid != mainUid} 且含酒店/饭店推荐特征的条目；始终保留选中地点自身、
+ *       AOI 蓝框、出入口/停车场/售票处等子点，且绝不影响用户主动搜索酒店/饭店的多结果页或饭店 POI 详情。</li>
  *   <li><b>详情页浮标 / 弹窗广告</b>：{@code PoiDetailOpPresenter.updateData}、
  *       {@code PoiAdvertPresenter.showBannerView} / {@code dispatchMessage("adIconShow")}。</li>
  * </ol>
@@ -34,8 +39,11 @@ class BaiduPoiMapAds private constructor() {
 
         private val TALOS_PROMO_KEYS = arrayOf(
             "酒店限时", "特价好房", "周边好房", "去订房", "订酒店", "特价房", "低价预订",
-            "顺风车", "领券", "优惠券", "大额红包", "红包", "大促", "借钱", "商户年付",
-            "hotel", "coupon", "hitch", "promo", "activity_banner", "advert"
+            "预订立减", "酒店特惠", "特惠订房", "酒店预订",
+            "顺风车", "领券", "优惠券", "出行券", "专属券", "打车券", "大额红包", "红包",
+            "大促", "抢购", "借钱", "商户年付", "门票特惠",
+            "hotel", "coupon", "hitch", "promo", "activity_banner", "advert",
+            "travelguide", "poilocalrec", "ctservice", "carcoupon", "welfare", "redpacket"
         )
 
         private val HEAD_BUBBLE_PROMO_KEYS = arrayOf(
@@ -45,7 +53,16 @@ class BaiduPoiMapAds private constructor() {
 
         private val NEARBY_PIN_PROMO_KEYS = arrayOf(
             "特价房", "低价预订", "限时抢", "订周边", "周边好房", "酒店限时", "去订房",
-            "大促", "酒店", "宾馆", "民宿", "旅馆", "旅社", "客栈", "招待所", "hotel", "Hotel"
+            "大促", "酒店", "宾馆", "民宿", "旅馆", "旅社", "客栈", "招待所", "饭店",
+            "hotel", "Hotel"
+        )
+
+        private val EXEMPT_PRIMARY_NAME_KEYS = arrayOf(
+            "酒店", "宾馆", "民宿", "旅馆", "旅社", "客栈", "招待所", "饭店", "hotel", "Hotel"
+        )
+
+        private val EXEMPT_PRIMARY_TAG_KEYS = arrayOf(
+            "酒店", "宾馆", "民宿", "旅馆", "住宿", "饭店"
         )
 
         private val NEARBY_PIN_SAFE_KEYS = arrayOf(
@@ -54,6 +71,14 @@ class BaiduPoiMapAds private constructor() {
 
         private val inSinglePoiDetail = ThreadLocal<Boolean>()
         private val detailMainIsHotel = ThreadLocal<Boolean>()
+        private val inDetailHeadTalosFlow = ThreadLocal<Int>()
+        private val activeTalosPresenter = ThreadLocal<Any?>()
+        private val activeTalosDataField = ThreadLocal<Field?>()
+        private val activeTalosSetVis = ThreadLocal<Method?>()
+        private val droppedPresenters: MutableSet<Any> =
+            Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap<Any, Boolean>()))
+        private val talosDropSeen: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
         @Volatile private var lastDetailUid: String? = null
         @Volatile private var lastDetailIsHotel: Boolean = false
         @Volatile private var lastLContainerOverlayAtMs: Long = 0L
@@ -84,57 +109,422 @@ class BaiduPoiMapAds private constructor() {
             return false
         }
 
+        /**
+         * Safely decode JSON strings (including {@code \uXXXX} escapes and nested JSON payloads)
+         * using {@link org.json.JSONObject}/{@link org.json.JSONArray}, with a fallback unicode
+         * unescaper for partial payloads.
+         */
+        @JvmStatic
+        fun decodeTalosJson(raw: String?): String {
+            if (raw.isNullOrEmpty()) return ""
+            val out = StringBuilder(raw.length)
+            fun collectJson(value: Any?, depth: Int) {
+                if (value == null || depth > 8) return
+                when (value) {
+                    is org.json.JSONObject -> {
+                        val it = value.keys()
+                        while (it.hasNext()) {
+                            val k = it.next()
+                            out.append(k).append(' ')
+                            collectJson(value.opt(k), depth + 1)
+                        }
+                    }
+                    is org.json.JSONArray -> {
+                        for (i in 0 until value.length()) {
+                            collectJson(value.opt(i), depth + 1)
+                        }
+                    }
+                    is String -> {
+                        out.append(value).append(' ')
+                        val t = value.trim()
+                        if (depth < 6 && ((t.startsWith("{") && t.endsWith("}"))
+                                || (t.startsWith("[") && t.endsWith("]")))) {
+                            try {
+                                val nested = org.json.JSONTokener(t).nextValue()
+                                if (nested is org.json.JSONObject || nested is org.json.JSONArray) {
+                                    collectJson(nested, depth + 1)
+                                }
+                            } catch (_: Throwable) {}
+                        }
+                    }
+                }
+            }
+            val trimmed = raw.trim()
+            if ((trimmed.startsWith("{") && trimmed.endsWith("}"))
+                || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+                try {
+                    val parsed = org.json.JSONTokener(trimmed).nextValue()
+                    if (parsed is org.json.JSONObject || parsed is org.json.JSONArray) {
+                        collectJson(parsed, 0)
+                        if (out.isNotEmpty()) return out.toString()
+                    }
+                } catch (_: Throwable) {}
+            }
+            return unescapeUnicode(raw)
+        }
+
+        private fun unescapeUnicode(raw: String): String {
+            if (raw.indexOf("\\u") < 0) return raw
+            val sb = StringBuilder(raw.length)
+            var i = 0
+            val n = raw.length
+            while (i < n) {
+                if (i + 5 < n && raw[i] == '\\' && raw[i + 1] == 'u') {
+                    val code = raw.substring(i + 2, i + 6).toIntOrNull(16)
+                    if (code != null) {
+                        sb.append(code.toChar())
+                        i += 6
+                        continue
+                    }
+                }
+                sb.append(raw[i])
+                i++
+            }
+            return sb.toString()
+        }
+
+        @JvmStatic
+        fun matchTalosPromoKey(raw: String?): String? {
+            if (raw.isNullOrEmpty()) return null
+            val decoded = decodeTalosJson(raw)
+            if (decoded.isEmpty()) return null
+            val lower = decoded.lowercase(java.util.Locale.US)
+            for (k in TALOS_PROMO_KEYS) {
+                if (lower.indexOf(k.lowercase(java.util.Locale.US)) >= 0) return k
+            }
+            return null
+        }
+
+        @JvmStatic
+        fun isTalosPromo(raw: String?): Boolean = matchTalosPromoKey(raw) != null
+
+        private fun logTalosDrop(presenter: String, via: String, reason: String) {
+            val dedupKey = "$presenter:$via:$reason"
+            if (!talosDropSeen.add(dedupKey)) return
+            if (talosLogs.getAndIncrement() < 16) {
+                H.log("event=baidu_poi_talos_banner_drop presenter=$presenter via=$via reason=$reason")
+            }
+        }
+
+        private fun findField(cls: Class<*>?, name: String): Field? {
+            var c = cls
+            while (c != null && c != Any::class.java) {
+                try {
+                    return c.getDeclaredField(name).apply { isAccessible = true }
+                } catch (_: Throwable) {}
+                c = c.superclass
+            }
+            return null
+        }
+
+        private fun findMethod(cls: Class<*>?, name: String, vararg params: Class<*>): Method? {
+            var c = cls
+            while (c != null && c != Any::class.java) {
+                try {
+                    return c.getDeclaredMethod(name, *params).apply { isAccessible = true }
+                } catch (_: Throwable) {}
+                c = c.superclass
+            }
+            return null
+        }
+
+        private fun collapsePresenter(self: Any?, talosDataField: Field?, setVis: Method?) {
+            if (self == null) return
+            try { talosDataField?.set(self, null) } catch (_: Throwable) {}
+            try { setVis?.invoke(self, 8) } catch (_: Throwable) {}
+        }
+
+        @JvmStatic
+        fun handleTalosUpdate(
+            presenterInstance: Any?,
+            presenterName: String,
+            tmpl: Any?,
+            getTalos: Method?,
+            talosDataField: Field?,
+            setVis: Method?
+        ): Boolean {
+            val data = if (tmpl != null && getTalos != null) {
+                try { getTalos.invoke(tmpl) as? String } catch (_: Throwable) { null }
+            } else null
+            val reason = if (hideMisc()) matchTalosPromoKey(data) else null
+            if (reason != null) {
+                if (presenterInstance != null) droppedPresenters.add(presenterInstance)
+                collapsePresenter(presenterInstance, talosDataField, setVis)
+                logTalosDrop(presenterName, "updateTalosView", reason)
+                return true
+            }
+            if (!data.isNullOrEmpty() && presenterInstance != null) {
+                droppedPresenters.remove(presenterInstance)
+            }
+            return false
+        }
+
+        @JvmStatic
+        fun handleTalosRawData(
+            presenterInstance: Any?,
+            presenterName: String,
+            via: String,
+            raw: String?,
+            talosDataField: Field?,
+            setVis: Method?
+        ): Boolean {
+            val reason = if (hideMisc()) matchTalosPromoKey(raw) else null
+            if (reason != null) {
+                if (presenterInstance != null) droppedPresenters.add(presenterInstance)
+                collapsePresenter(presenterInstance, talosDataField, setVis)
+                logTalosDrop(presenterName, via, reason)
+                return true
+            }
+            if (!raw.isNullOrEmpty() && presenterInstance != null) {
+                droppedPresenters.remove(presenterInstance)
+            }
+            return false
+        }
+
+        @JvmStatic
+        fun enforceTalosCollapsedIfDropped(
+            presenterInstance: Any?,
+            talosDataField: Field?,
+            setVis: Method?
+        ) {
+            if (presenterInstance == null || !hideMisc()) return
+            if (droppedPresenters.contains(presenterInstance)) {
+                collapsePresenter(presenterInstance, talosDataField, setVis)
+            }
+        }
+
+        private fun <T> withTalosFlow(
+            self: Any?,
+            talosDataField: Field?,
+            setVis: Method?,
+            block: () -> T
+        ): T {
+            val prevDepth = inDetailHeadTalosFlow.get() ?: 0
+            val prevP = activeTalosPresenter.get()
+            val prevF = activeTalosDataField.get()
+            val prevV = activeTalosSetVis.get()
+            inDetailHeadTalosFlow.set(prevDepth + 1)
+            activeTalosPresenter.set(self)
+            activeTalosDataField.set(talosDataField)
+            activeTalosSetVis.set(setVis)
+            return try {
+                block()
+            } finally {
+                if (prevDepth <= 0) inDetailHeadTalosFlow.remove() else inDetailHeadTalosFlow.set(prevDepth)
+                activeTalosPresenter.set(prevP)
+                activeTalosDataField.set(prevF)
+                activeTalosSetVis.set(prevV)
+            }
+        }
+
         // ── 1. 地图底部/顶部悬浮促销横幅（talos_container）────────────────────
 
         private fun installTalosBanner(cl: ClassLoader) {
-            val presenter = H.cls(cl, "com.baidu.baidumaps.poi.newpoi.detail.presenter.PoiDetailTalosPresenter")
-            val drawerState = H.cls(cl, "com.baidu.baidumaps.poi.widget.multistate.DrawerState")
             val templateCls = H.cls(cl, "com.baidu.entity.pb.Template")
-            if (presenter == null) return
+            val getTalos: Method? = try {
+                templateCls?.getMethod("getTalosAboveDetailhead")
+            } catch (_: Throwable) { null }
 
-            if (drawerState != null) {
-                BaiduHooks.hook(presenter, "loadTalosView", "baidu_poi_talos_load",
-                    XposedInterface.Hooker { chain ->
-                        val raw = chain.getArg(0) as? String
-                        if (hideMisc() && containsAny(raw, TALOS_PROMO_KEYS)) {
-                            if (talosLogs.getAndIncrement() < 8) {
-                                H.log("event=baidu_poi_talos_banner_drop via=loadTalosView")
-                            }
-                            return@Hooker chain.proceed(arrayOf<Any?>("", chain.getArg(1)))
-                        }
-                        chain.proceed()
-                    }, String::class.java, drawerState)
+            val detailPresenter = H.cls(cl, "com.baidu.baidumaps.poi.newpoi.detail.presenter.PoiDetailTalosPresenter")
+            if (detailPresenter != null) {
+                installTalosPresenter(detailPresenter, "baidu_poi_talos", templateCls, getTalos)
+            }
+            val simplifyPresenter = H.cls(cl, "com.baidu.baidumaps.poi.newpoi.navidetail.presenter.SimplifyPoiDetailTalosPresenter")
+            if (simplifyPresenter != null) {
+                installTalosPresenter(simplifyPresenter, "baidu_simplify_talos", templateCls, getTalos)
             }
 
-            if (templateCls != null) {
-                val getTalos: Method? = try {
-                    templateCls.getMethod("getTalosAboveDetailhead")
-                } catch (_: Throwable) { null }
-                val talosDataField: Field? = try {
-                    presenter.getDeclaredField("talosData").apply { isAccessible = true }
-                } catch (_: Throwable) { null }
-                val setVis: Method? = try {
-                    presenter.getDeclaredMethod("setTalosContainerVisibility", Int::class.javaPrimitiveType!!)
-                        .apply { isAccessible = true }
-                } catch (_: Throwable) { null }
+            installPoiTalosManager(cl, detailPresenter, simplifyPresenter)
+        }
 
-                BaiduHooks.hook(presenter, "updateTalosView", "baidu_poi_talos_update",
-                    XposedInterface.Hooker { chain ->
-                        val tmpl = chain.getArg(2)
-                        val data = if (tmpl != null && getTalos != null) {
-                            try { getTalos.invoke(tmpl) as? String } catch (_: Throwable) { null }
-                        } else null
-                        if (hideMisc() && containsAny(data, TALOS_PROMO_KEYS)) {
-                            if (talosLogs.getAndIncrement() < 8) {
-                                H.log("event=baidu_poi_talos_banner_drop via=updateTalosView")
+        private fun installTalosPresenter(
+            presenter: Class<*>,
+            tagPrefix: String,
+            templateCls: Class<*>?,
+            getTalos: Method?
+        ) {
+            val presenterName = presenter.simpleName
+            val talosDataField = findField(presenter, "talosData")
+            val setVis = findMethod(presenter, "setTalosContainerVisibility", Int::class.javaPrimitiveType!!)
+
+            H.hookAll(presenter, "updateTalosView", "${tagPrefix}_update",
+                XposedInterface.Hooker { chain ->
+                    val args = chain.args.toTypedArray()
+                    var tmplIdx = -1
+                    var tmplObj: Any? = null
+                    if (templateCls != null) {
+                        for (i in args.indices) {
+                            if (templateCls.isInstance(args[i])) {
+                                tmplIdx = i
+                                tmplObj = args[i]
+                                break
                             }
-                            val res = chain.proceed(arrayOf<Any?>(chain.getArg(0), chain.getArg(1), null))
-                            try { talosDataField?.set(chain.thisObject, null) } catch (_: Throwable) {}
-                            try { setVis?.invoke(chain.thisObject, 8) } catch (_: Throwable) {}
+                        }
+                    }
+                    if (tmplObj != null && handleTalosUpdate(
+                            chain.thisObject, presenterName, tmplObj, getTalos, talosDataField, setVis
+                        )
+                    ) {
+                        if (args.size == 3 && tmplIdx == 2) {
+                            args[2] = null
+                            val res = withTalosFlow(chain.thisObject, talosDataField, setVis) {
+                                chain.proceed(args)
+                            }
+                            collapsePresenter(chain.thisObject, talosDataField, setVis)
                             return@Hooker res
                         }
+                        val exec = chain.executable as? Method
+                        if (exec == null || exec.returnType == Void.TYPE) {
+                            return@Hooker null
+                        }
+                        args[tmplIdx] = null
+                        val res = withTalosFlow(chain.thisObject, talosDataField, setVis) {
+                            chain.proceed(args)
+                        }
+                        collapsePresenter(chain.thisObject, talosDataField, setVis)
+                        return@Hooker res
+                    }
+                    withTalosFlow(chain.thisObject, talosDataField, setVis) {
                         chain.proceed()
-                    }, Any::class.java, String::class.java, templateCls)
+                    }
+                })
+
+            H.hookAll(presenter, "loadTalosView", "${tagPrefix}_load",
+                XposedInterface.Hooker { chain ->
+                    val args = chain.args.toTypedArray()
+                    val raw = if (args.isNotEmpty()) args[0] as? String else null
+                    if (handleTalosRawData(
+                            chain.thisObject, presenterName, "loadTalosView", raw, talosDataField, setVis
+                        )
+                    ) {
+                        if (args.isNotEmpty() && args[0] is String) args[0] = ""
+                        val res = withTalosFlow(chain.thisObject, talosDataField, setVis) {
+                            chain.proceed(args)
+                        }
+                        collapsePresenter(chain.thisObject, talosDataField, setVis)
+                        return@Hooker res
+                    }
+                    withTalosFlow(chain.thisObject, talosDataField, setVis) {
+                        chain.proceed()
+                    }
+                })
+
+            H.hookAll(presenter, "updateTalosData", "${tagPrefix}_data",
+                XposedInterface.Hooker { chain ->
+                    val args = chain.args.toTypedArray()
+                    val raw = if (args.isNotEmpty()) args[0] as? String else null
+                    if (handleTalosRawData(
+                            chain.thisObject, presenterName, "updateTalosData", raw, talosDataField, setVis
+                        )
+                    ) {
+                        val exec = chain.executable as? Method
+                        if (exec == null || exec.returnType == Void.TYPE) {
+                            return@Hooker null
+                        }
+                        if (args.isNotEmpty() && args[0] is String) args[0] = ""
+                        val res = withTalosFlow(chain.thisObject, talosDataField, setVis) {
+                            chain.proceed(args)
+                        }
+                        collapsePresenter(chain.thisObject, talosDataField, setVis)
+                        return@Hooker res
+                    }
+                    withTalosFlow(chain.thisObject, talosDataField, setVis) {
+                        chain.proceed()
+                    }
+                })
+
+            H.hookAll(presenter, "onStateChanged", "${tagPrefix}_state",
+                XposedInterface.Hooker { chain ->
+                    val res = chain.proceed()
+                    enforceTalosCollapsedIfDropped(chain.thisObject, talosDataField, setVis)
+                    res
+                })
+        }
+
+        private fun resolvePoiTalosManager(
+            cl: ClassLoader,
+            detailPresenter: Class<*>?,
+            simplifyPresenter: Class<*>?
+        ): Class<*>? {
+            val candidates = arrayOf(
+                "com.baidu.baidumaps.poi.newpoi.talos.PoiTalosMananger",
+                "com.baidu.baidumaps.poi.newpoi.detail.talos.PoiTalosMananger",
+                "com.baidu.baidumaps.poi.newpoi.detail.PoiTalosMananger",
+                "com.baidu.baidumaps.poi.newpoi.PoiTalosMananger",
+                "com.baidu.baidumaps.poi.newpoi.manager.PoiTalosMananger",
+                "com.baidu.baidumaps.poi.talos.PoiTalosMananger",
+                "com.baidu.baidumaps.talos.PoiTalosMananger"
+            )
+            for (name in candidates) {
+                val c = H.cls(cl, name)
+                if (c != null) return c
+            }
+            for (p in arrayOf(detailPresenter, simplifyPresenter)) {
+                if (p == null) continue
+                try {
+                    for (f in p.declaredFields) {
+                        val t = f.type
+                        if (t.name.endsWith("PoiTalosMananger") || t.name.endsWith("PoiTalosManager")) {
+                            return t
+                        }
+                    }
+                } catch (_: Throwable) {}
+            }
+            return null
+        }
+
+        private fun installPoiTalosManager(
+            cl: ClassLoader,
+            detailPresenter: Class<*>?,
+            simplifyPresenter: Class<*>?
+        ) {
+            val mgr = resolvePoiTalosManager(cl, detailPresenter, simplifyPresenter) ?: return
+            BaiduHooks.hook(mgr, "g", "baidu_poi_talos_mgr_g",
+                XposedInterface.Hooker { chain ->
+                    val depth = inDetailHeadTalosFlow.get() ?: 0
+                    if (depth > 0 && hideMisc()) {
+                        val s0 = chain.getArg(0) as? String
+                        val bundle = chain.getArg(1) as? Bundle
+                        val s2 = chain.getArg(2) as? String
+                        val reason = matchTalosPromoKey(s0)
+                            ?: matchTalosPromoKey(s2)
+                            ?: matchBundleTalosPromo(bundle)
+                        if (reason != null) {
+                            val presenter = activeTalosPresenter.get()
+                            if (presenter != null) droppedPresenters.add(presenter)
+                            collapsePresenter(presenter, activeTalosDataField.get(), activeTalosSetVis.get())
+                            logTalosDrop("PoiTalosMananger", "g", reason)
+                            return@Hooker defaultReturnValue((chain.executable as? Method)?.returnType)
+                        }
+                    }
+                    chain.proceed()
+                }, String::class.java, Bundle::class.java, String::class.java)
+        }
+
+        private fun matchBundleTalosPromo(bundle: Bundle?): String? {
+            if (bundle == null) return null
+            return try {
+                for (k in bundle.keySet()) {
+                    val v = bundle.get(k) as? String ?: continue
+                    val hit = matchTalosPromoKey(v)
+                    if (hit != null) return hit
+                }
+                null
+            } catch (_: Throwable) { null }
+        }
+
+        private fun defaultReturnValue(rt: Class<*>?): Any? {
+            if (rt == null || !rt.isPrimitive || rt == Void.TYPE) return null
+            return when (rt) {
+                java.lang.Boolean.TYPE -> java.lang.Boolean.FALSE
+                java.lang.Integer.TYPE -> Integer.valueOf(0)
+                java.lang.Long.TYPE -> java.lang.Long.valueOf(0L)
+                java.lang.Float.TYPE -> java.lang.Float.valueOf(0f)
+                java.lang.Double.TYPE -> java.lang.Double.valueOf(0.0)
+                java.lang.Short.TYPE -> java.lang.Short.valueOf(0.toShort())
+                java.lang.Byte.TYPE -> java.lang.Byte.valueOf(0.toByte())
+                java.lang.Character.TYPE -> Character.valueOf('\u0000')
+                else -> null
             }
         }
 
@@ -216,7 +606,7 @@ class BaiduPoiMapAds private constructor() {
                 }, bsm, bsm)
         }
 
-        // ── 4. 单点详情附近酒店推荐大头针（PoiBmlayer）──────────────────────
+        // ── 4. 单点详情附近酒店/饭店推荐大头针（PoiBmlayer）──────────────────────
 
         private fun installNearbyPins(cl: ClassLoader) {
             val mgr = H.cls(cl, "com.baidu.baidumaps.poi.utils.PoiSearchBmLayerManager")
@@ -289,14 +679,24 @@ class BaiduPoiMapAds private constructor() {
                             try { getCountM.invoke(pr) as? Int ?: 99 } catch (_: Throwable) { 99 }
                         } else 99
                         if (count <= 1 && inSinglePoiDetail.get() != true) {
+                            val isHotel = isHotelSearchResult(pr)
                             val prev = inSinglePoiDetail.get()
+                            val prevHotel = detailMainIsHotel.get()
                             inSinglePoiDetail.set(true)
+                            detailMainIsHotel.set(isHotel)
+                            lastDetailIsHotel = isHotel
+                            extractFirstPoiUid(pr)?.let { lastDetailUid = it }
                             try {
                                 chain.proceed()
                             } finally {
                                 inSinglePoiDetail.set(prev)
+                                detailMainIsHotel.set(prevHotel)
                             }
                         } else {
+                            if (count > 1) {
+                                lastLContainerOverlayAtMs = 0L
+                                lastDetailIsHotel = isHotelSearchResult(pr)
+                            }
                             chain.proceed()
                         }
                     }, poiResultCls, Boolean::class.javaPrimitiveType!!, String::class.java, listenerCls)
@@ -402,34 +802,38 @@ class BaiduPoiMapAds private constructor() {
             } catch (_: Throwable) { null }
         }
 
-        private fun isHotelInf(inf: Any?): Boolean {
+        private fun isHotelContent(content: Any?): Boolean {
+            if (content == null) return false
+            val name = try { content.javaClass.getMethod("getName").invoke(content) as? String } catch (_: Throwable) { null }
+            val tag = try { content.javaClass.getMethod("getStdTag").invoke(content) as? String } catch (_: Throwable) { null }
+            return containsAny(name, EXEMPT_PRIMARY_NAME_KEYS)
+                || containsAny(tag, EXEMPT_PRIMARY_TAG_KEYS)
+        }
+
+        @JvmStatic
+        fun isHotelInf(inf: Any?): Boolean {
             if (inf == null) return false
             return try {
                 val content = inf.javaClass.getMethod("getContent").invoke(inf) ?: return false
-                val name = try { content.javaClass.getMethod("getName").invoke(content) as? String } catch (_: Throwable) { null }
-                val tag = try { content.javaClass.getMethod("getStdTag").invoke(content) as? String } catch (_: Throwable) { null }
-                containsAny(name, arrayOf("酒店", "宾馆", "民宿", "旅馆", "旅社", "客栈"))
-                    || containsAny(tag, arrayOf("酒店", "宾馆", "民宿", "旅馆", "住宿"))
+                isHotelContent(content)
             } catch (_: Throwable) { false }
         }
 
-        private fun isHotelSearchResult(poiResult: Any?): Boolean {
+        @JvmStatic
+        fun isHotelSearchResult(poiResult: Any?): Boolean {
             if (poiResult == null) return false
             return try {
                 val count = poiResult.javaClass.getMethod("getContentsCount").invoke(poiResult) as? Int ?: 0
-                if (count <= 1) return false
-                // 多结果搜索列表里若多数结果本身就是酒店，则用户主动搜酒店，绝不误伤。
+                if (count <= 0) return false
                 val getC = poiResult.javaClass.getMethod("getContents", Int::class.javaPrimitiveType!!)
+                if (count == 1) {
+                    return isHotelContent(getC.invoke(poiResult, 0))
+                }
+                // 多结果搜索列表里若多数结果本身就是酒店或饭店，则用户主动搜酒店/饭店，绝不误伤。
                 val checkN = Math.min(count, 4)
                 var hotelHits = 0
                 for (i in 0 until checkN) {
-                    val c = getC.invoke(poiResult, i) ?: continue
-                    val name = try { c.javaClass.getMethod("getName").invoke(c) as? String } catch (_: Throwable) { null }
-                    val tag = try { c.javaClass.getMethod("getStdTag").invoke(c) as? String } catch (_: Throwable) { null }
-                    if (containsAny(name, arrayOf("酒店", "宾馆", "民宿", "旅馆", "旅社", "客栈"))
-                            || containsAny(tag, arrayOf("酒店", "宾馆", "民宿", "旅馆", "住宿"))) {
-                        hotelHits++
-                    }
+                    if (isHotelContent(getC.invoke(poiResult, i))) hotelHits++
                 }
                 hotelHits >= 2
             } catch (_: Throwable) {
@@ -437,12 +841,19 @@ class BaiduPoiMapAds private constructor() {
             }
         }
 
+        @JvmStatic
+        fun shouldDropNearbyPinText(text: String?, isHotelCtx: Boolean): Boolean {
+            if (isHotelCtx || text.isNullOrEmpty()) return false
+            if (containsAny(text, NEARBY_PIN_SAFE_KEYS)) return false
+            return containsAny(text, NEARBY_PIN_PROMO_KEYS)
+        }
+
         private fun isPromoNearbyPin(item: Any, toBytesM: Method): Boolean {
             val bytes = try { toBytesM.invoke(item) as? ByteArray } catch (_: Throwable) { null } ?: return false
             if (bytes.isEmpty()) return false
             val text = String(bytes, StandardCharsets.UTF_8)
-            if (containsAny(text, NEARBY_PIN_SAFE_KEYS)) return false
-            return containsAny(text, NEARBY_PIN_PROMO_KEYS)
+            return shouldDropNearbyPinText(text, false)
         }
     }
 }
+

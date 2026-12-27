@@ -25,21 +25,25 @@ $Keytool = "$Jdk\bin\keytool.exe"
 # 编译器来自 Gradle 8.9 发行版自带的 kotlin-compiler-embeddable（版本 1.9.23）。
 # 本机没有独立 kotlinc，也没有 gradle 命令 —— 直接用 java -cp 调 K2JVMCompiler。
 # 这套 jar 缺任何一个都会 NoClassDefFoundError（trove4j 尤其容易漏）。
-$KotlinLib = @(
-    "$env:USERPROFILE\.gradle\wrapper\dists\gradle-8.9-bin\90cnw93cvbtalezasaz0blq0a\gradle-8.9\lib"
-) + @(Get-ChildItem "$env:USERPROFILE\.gradle\wrapper\dists\gradle-8.9-bin" -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName "gradle-8.9\lib" }) |
-    Where-Object { Test-Path (Join-Path $_ "kotlin-compiler-embeddable-1.9.23.jar") } |
-    Select-Object -First 1
-if (-not $KotlinLib) { throw "Kotlin 1.9.23 embeddable compiler not found under Gradle 8.9 cache" }
+$KotlinCompilerJar = Get-ChildItem "$env:USERPROFILE\.gradle\wrapper\dists" -Recurse -Filter "kotlin-compiler-embeddable-*.jar" -ErrorAction SilentlyContinue |
+    Sort-Object FullName | Select-Object -Last 1
+if (-not $KotlinCompilerJar) { throw "kotlin-compiler-embeddable-*.jar not found under $env:USERPROFILE\.gradle\wrapper\dists" }
+$KotlinLib = $KotlinCompilerJar.DirectoryName
 $KotlinJars = @(
-    "kotlin-compiler-embeddable-1.9.23.jar",
-    "kotlin-stdlib-1.9.23.jar",
-    "kotlin-reflect-1.9.23.jar",
-    "kotlin-script-runtime-1.9.23.jar",
-    "trove4j-1.0.20200330.jar",
-    "annotations-24.0.1.jar",
-    "kotlin-daemon-embeddable-1.9.23.jar"
-) | ForEach-Object { Join-Path $KotlinLib $_ }
+    "kotlin-compiler-embeddable",
+    "kotlin-stdlib",
+    "kotlin-reflect",
+    "kotlin-script-runtime",
+    "trove4j",
+    "annotations",
+    "kotlin-daemon-embeddable"
+) | ForEach-Object {
+    $hit = Get-ChildItem $KotlinLib -Filter "$_-*.jar" -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 1
+    if (-not $hit) { throw "$_-*.jar missing in $KotlinLib" }
+    $hit.FullName
+}
+$CoroutinesJar = Get-ChildItem $KotlinLib -Filter "kotlinx-coroutines-core-jvm-*.jar" -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 1
+if ($CoroutinesJar) { $KotlinJars += $CoroutinesJar.FullName }
 $KotlinCp = $KotlinJars -join ";"
 # 注意：$KotlinStdlib 依赖 $App，而 $App = $PSScriptRoot 在下面才赋值 ——
 # 定义放这儿会拼出 "\libs\..." 这种相对空路径，症状是 kotlinc 报

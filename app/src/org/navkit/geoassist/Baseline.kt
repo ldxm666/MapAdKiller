@@ -3,6 +3,10 @@ package org.navkit.geoassist
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageInfo
+import android.os.Build
+import android.os.Environment
+import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 
 import java.io.BufferedReader
@@ -12,7 +16,9 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.OutputStream
+import java.util.LinkedHashSet
 import java.util.Properties
+import java.util.concurrent.TimeUnit
 
 /**
  * 官方基线抓取（v2.2.5）。
@@ -96,10 +102,17 @@ object Baseline {
     private const val CONTEXT_WAIT_MS = 20_000L
     /** 失败重试次数上限：超过就放弃基线（保证模块不会永远 passthrough）。 */
     private const val MAX_ATTEMPTS = 5
+    private const val SU_TIMEOUT_MS = 3_500L
+    private const val SU_PROBE_COOLDOWN_MS = 10_000L
     /** 面板「开始抓取」写入的采集模式标记（宿主机 files/baseline/ 下，与 CaptureGate 同名）。 */
     private const val F_CAPTURE_MODE = "capture.mode"
     /** 抓到基线后落的空文件，供面板判断「已就绪」。 */
     private const val F_CAPTURE_DONE = "captured.marker"
+
+    @Volatile
+    private var sLastSuProbeAt = 0L
+    @Volatile
+    private var sLastSuCaptured = false
 
     /** 关键单文件：除了整目录复制，再单独存一份到 `<baseline>/<ver>/key/`。 */
     private val KEY_FILES = arrayOf(
@@ -132,26 +145,33 @@ object Baseline {
     fun maybeCapture(): Boolean {
         if (sDecided) return sCapturing
         sDecided = true
+        val mainProc = isMainProcess()
         try {
             val version = moduleVersionName()
             val code = moduleVersionCode()
             // 每次模块加载都把「现在到底抓到没」回报给设置页（用户升级模块后第一次开高德，
             // 首页那一行就能立刻对上，不用等他自己再点一次抓取）。
-            if (isMainProcess()) reportStateAsync(version, code)
+            if (mainProc) reportStateAsync(version, code)
             if (!baselineEnabled()) {
-                H.log(Log.INFO, TAG, "event=baseline_skip reason=disabled")
+                if (mainProc || Config.debugLog()) {
+                    H.log(Log.INFO, TAG, "event=baseline_skip reason=disabled")
+                }
                 sCapturing = false
                 return false
             }
             val state = readState()
             if (state == null) {
-                H.log(Log.WARN, TAG, "event=baseline_skip reason=no_state_store version=" + version)
+                if (mainProc || Config.debugLog()) {
+                    H.log(Log.WARN, TAG, "event=baseline_skip reason=no_state_store version=" + version)
+                }
                 sCapturing = false
                 return false
             }
             val stateFile = stateFile()
-            H.log(Log.INFO, TAG, "event=baseline_state path=" + (if (stateFile == null) "null" else stateFile.absolutePath)
-                    + " exists=" + (stateFile != null && stateFile.isFile))
+            if (mainProc || Config.debugLog()) {
+                H.log(Log.INFO, TAG, "event=baseline_state path=" + (if (stateFile == null) "null" else stateFile.absolutePath)
+                        + " exists=" + (stateFile != null && stateFile.isFile))
+            }
             val recaptureAt = remoteRecaptureAt()
             val handledAt = parseLong(state.getProperty(K_RECAPTURE_HANDLED), 0L)
             val captured = "true" == state.getProperty(K_CAPTURED + code)
@@ -171,15 +191,17 @@ object Baseline {
             // every session after an upgrade). Only an explicit, unhandled capture request
             // may enter the deliberately unmodified capture session.
             if (!shouldCapture(userCapture, recaptureAt, handledAt, captured, capturedAt)) {
-                H.log(Log.INFO, TAG, "event=baseline_skip reason=no_explicit_request v=" + version
-                        + " code=" + code + " files=" + state.getProperty(K_FILES, "0"))
+                if (mainProc || Config.debugLog()) {
+                    H.log(Log.INFO, TAG, "event=baseline_skip reason=no_explicit_request v=" + version
+                            + " code=" + code + " files=" + state.getProperty(K_FILES, "0"))
+                }
                 sCapturing = false
                 return false
             }
             // 用户主动点了「开始抓取 / 重新抓取」：一直抓到成功为止，不受 attempt 次数限制，
             // 已抓过也要重抓一次（换城市 / 高德大版本更新后的标准入口）。
             if (userCapture || !requestSatisfied) {
-                if (isMainProcess()) {
+                if (mainProc) {
                     state.setProperty(K_ATTEMPTS + code, "0")
                     state.remove(K_GAVE_UP + code)
                     saveState(state)
@@ -266,7 +288,8 @@ object Baseline {
         val explicit = (recaptureAt > 0L)
                 || (modeFile0 != null && modeFile0.isFile)
 
-        val prefsDir = File(ctx.applicationInfo.dataDir, "shared_prefs")
+        val prefsDir = resolvePrefsDir(ctx)
+                ?: throw IllegalStateException("no_prefs_dir")
         val mainPage = File(prefsDir, "main_page.xml")
 
         var homeSeen = false
@@ -320,7 +343,10 @@ object Baseline {
             val hasGood = st != null && "true" == st.getProperty(K_CAPTURED + code)
             if (!hasGood) {
                 try {
-                    deleteRecursively(File(File(ctx.filesDir, DIR), version))
+                    val filesDir = resolveFilesDir(ctx)
+                    if (filesDir != null) {
+                        deleteRecursively(File(File(filesDir, DIR), version))
+                    }
                 } catch (ignored: Throwable) { }
             }
             H.log(Log.WARN, TAG, "event=baseline_capture_retry files=" + files
@@ -434,7 +460,8 @@ object Baseline {
     /** 抓下来的基线里关键文件是否齐全。 */
     private fun keyFilesComplete(ctx: Context, version: String): Boolean {
         try {
-            val keyDir = File(File(File(ctx.filesDir, DIR), version), "key")
+            val filesDir = resolveFilesDir(ctx) ?: return false
+            val keyDir = File(File(File(filesDir, DIR), version), "key")
             for (name in KEY_FILES) {
                 if (!File(keyDir, name).isFile) {
                     H.log(Log.WARN, TAG, "event=baseline_incomplete missing=" + name)
@@ -450,7 +477,8 @@ object Baseline {
     /** 真正做复制；返回复制的 prefs 文件数。 */
     @Throws(Exception::class)
     private fun capture(ctx: Context, version: String, code: Int, srcPrefs: File, fallback: Boolean): Int {
-        val out = File(File(ctx.filesDir, DIR), version)
+        val filesDir = resolveFilesDir(ctx) ?: throw java.io.IOException("no_files_dir")
+        val out = File(File(filesDir, DIR), version)
         val outPrefs = File(out, "shared_prefs")
         deleteRecursively(out)
         if (!outPrefs.isDirectory && !outPrefs.mkdirs()) {
@@ -525,7 +553,11 @@ object Baseline {
                 o.put("hostPackage", ctx.packageName)
                 val pi: PackageInfo = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
                 o.put("hostVersionName", pi.versionName)
-                o.put("hostVersionCode", pi.versionCode)
+                val verCode = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else {
+                    @Suppress("DEPRECATION")
+                    pi.versionCode.toLong()
+                }
+                o.put("hostVersionCode", verCode)
             } catch (ignored: Throwable) { }
             writeText(File(out, "meta.json"), o.toString(2))
         } catch (t: Throwable) {
@@ -647,17 +679,21 @@ object Baseline {
         // 用户就永久没有基线（真机反馈「抓取一直失败」有一部分就是它）。
         if (!ok) {
             try {
-                val dir = File(File("/data/data/com.autonavi.minimap", "files"), DIR)
-                val req = File(dir, "recapture.request")
-                val cmd = "mkdir -p '" + dir.absolutePath + "'" +
-                        " && date +%s > '" + req.absolutePath + "'" +
-                        " && chmod 666 '" + req.absolutePath + "'"
-                val p = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
-                if (p.waitFor() == 0) {
-                    ok = true
-                    sLastRequestError = null
-                } else if (sLastRequestError == null) {
-                    sLastRequestError = "su_denied"
+                val dir = resolveHostBaselineDir(resolveAppContext(), MainHook.PKG_AMAP)
+                if (dir != null) {
+                    val req = File(dir, "recapture.request")
+                    val cmd = "mkdir -p " + shellQuote(dir.absolutePath) +
+                            " && chmod 777 " + shellQuote(dir.absolutePath) +
+                            " && date +%s > " + shellQuote(req.absolutePath) +
+                            " && chmod 666 " + shellQuote(req.absolutePath)
+                    val res = runSu(cmd)
+                    if (res != null && res.exitCode == 0) {
+                        ok = true
+                        sLastRequestError = null
+                        sLastSuProbeAt = 0L
+                    } else if (sLastRequestError == null) {
+                        sLastRequestError = if (res == null) "su_unavailable" else "su_denied"
+                    }
                 }
             } catch (t: Throwable) {
                 if (sLastRequestError == null) sLastRequestError = "su_unavailable"
@@ -689,20 +725,34 @@ object Baseline {
             val p = readState()
             if (p != null) return "true" == p.getProperty(K_CAPTURED + moduleVersionCode())
         } catch (ignored: Throwable) { }
+        val appCtx = resolveAppContext()
+        if (HostInfo.isEmbedded() || (appCtx != null && MainHook.PKG_AMAP == appCtx.packageName)) {
+            return false
+        }
+        val now = SystemClock.uptimeMillis()
+        if (sLastSuProbeAt != 0L && now - sLastSuProbeAt < SU_PROBE_COOLDOWN_MS) {
+            return sLastSuCaptured
+        }
         try {
-            val st = File(File(File("/data/data/com.autonavi.minimap", "files"), DIR), STATE_FILE)
-            val pr = Runtime.getRuntime().exec(arrayOf("su", "-c", "cat '" + st.absolutePath + "'"))
+            val dir = resolveHostBaselineDir(appCtx, MainHook.PKG_AMAP) ?: return false
+            val st = File(dir, STATE_FILE)
             val key = K_CAPTURED + moduleVersionCode() + "=true"
-            // ★ 原来这里既不关流也不销毁进程：每次面板探测都漏一个 fd + 一个 su 子进程。
-            BufferedReader(InputStreamReader(pr.inputStream)).use { r ->
-                var line = r.readLine()
-                while (line != null) {
-                    if (line.trim() == key) return true
-                    line = r.readLine()
+            val res = runSu("cat " + shellQuote(st.absolutePath))
+            sLastSuProbeAt = now
+            var found = false
+            if (res != null && res.exitCode == 0) {
+                for (line in res.lines) {
+                    if (line.trim() == key) {
+                        found = true
+                        break
+                    }
                 }
             }
-            return false
+            sLastSuCaptured = found
+            return found
         } catch (t: Throwable) {
+            sLastSuProbeAt = now
+            sLastSuCaptured = false
             return false
         }
     }
@@ -789,33 +839,37 @@ object Baseline {
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
                 .format(java.util.Date())
         val name = "Mapadkiller-baseline-" + version + "-" + stamp + ".zip"
-        var download = File("/sdcard/Download")
+        val download = resolveDownloadDir(appCtx) ?: return null
         try {
-            if (!download.isDirectory) download = File("/storage/emulated/0/Download")
             if (!download.isDirectory && !download.mkdirs()) return null
             val target = File(download, name)
+            val ctx = appCtx ?: resolveAppContext()
+            val base = resolveHostBaselineDir(ctx, MainHook.PKG_AMAP)
             // 1) 同 UID（内置版）能直接读宿主目录 ⇒ 进程内打 zip
             try {
-                val base = File(File("/data/data/com.autonavi.minimap/files"), DIR)
-                if (base.isDirectory && base.canRead() && zipDir(base, target, DIR)) {
+                if (base != null && base.isDirectory && base.canRead() && zipDir(base, target, DIR)) {
                     SafeLog.i(TAG, "event=baseline_export_done mode=direct path=" + target.absolutePath)
                     return target.absolutePath
                 }
             } catch (ignored: Throwable) { }
             // 2) root 兜底：先拷到 Download 临时目录，再打 zip
+            if (base == null) return null
             val tmp = File(download, ".mak-baseline-tmp-" + stamp)
-            deleteRecursively(tmp)
-            val cmd = "rm -rf '" + tmp.absolutePath + "' && cp -r /data/data/com.autonavi.minimap/files/" +
-                    DIR + " '" + tmp.absolutePath + "'"
-            val p = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
-            if (p.waitFor() != 0 || !tmp.isDirectory) return null
-            val ok = zipDir(tmp, target, DIR)
-            deleteRecursively(tmp)
-            if (ok) {
-                SafeLog.i(TAG, "event=baseline_export_done mode=root path=" + target.absolutePath)
-                return target.absolutePath
+            try {
+                deleteRecursively(tmp)
+                val cmd = "rm -rf " + shellQuote(tmp.absolutePath) +
+                        " && cp -r " + shellQuote(base.absolutePath) + " " + shellQuote(tmp.absolutePath)
+                val res = runSu(cmd, 8_000L)
+                if (res == null || res.exitCode != 0 || !tmp.isDirectory) return null
+                val ok = zipDir(tmp, target, DIR)
+                if (ok) {
+                    SafeLog.i(TAG, "event=baseline_export_done mode=root path=" + target.absolutePath)
+                    return target.absolutePath
+                }
+                return null
+            } finally {
+                deleteRecursively(tmp)
             }
-            return null
         } catch (t: Throwable) {
             SafeLog.w(TAG, "event=baseline_export_failed", t)
             return null
@@ -930,21 +984,172 @@ object Baseline {
     }
 
     /**
-     * 状态目录：`/data/data/<当前进程包>/files/baseline`。
+     * 状态目录：优先取宿主 Context 的 `filesDir/baseline`，其次按当前用户与 `PackageManager`
+     * 动态解析宿主数据目录（兼容多用户 / 工作资料 / OEM 沙盒路径）。
      *
      * <p>onPackageReady 极早期 `ActivityThread.currentPackageName()` 可能拿不到，
-     * 所以解析失败时回退到宿主包名（本闸门只对高德生效）。两条路径都试一遍取存在的那个。
+     * 所以解析失败时回退到宿主包名（本闸门只对高德生效）。
      */
     private fun stateDir(): File? {
-        val a = stateDirFor(processPackage())
+        val ctx = resolveHostContext()
+        val procPkg = processPackage()
+        if (ctx != null && (procPkg == null || procPkg == ctx.packageName)) {
+            val fd = resolveFilesDir(ctx)
+            if (fd != null) return File(fd, DIR)
+        }
+        val a = stateDirFor(procPkg)
         if (a != null && a.exists()) return a
         val b = stateDirFor(MainHook.PKG_AMAP)
+        if (b != null && b.exists()) return b
         return a ?: b
     }
 
     private fun stateDirFor(pkg: String?): File? {
         if (pkg == null || pkg.isEmpty()) return null
-        return File("/data/data/" + pkg + "/files/" + DIR)
+        val candidates = baselineDirCandidates(resolveHostContext(), pkg)
+        for (dir in candidates) {
+            if (dir.exists()) return dir
+        }
+        return candidates.firstOrNull()
+    }
+
+    private fun resolveHostContext(): Context? {
+        try {
+            val c = org.navkit.core.HostPrefs.hostContext()
+            if (c != null) return c
+        } catch (_: Throwable) { }
+        try {
+            val c = Config.hostCtx()
+            if (c != null) return c
+        } catch (_: Throwable) { }
+        try {
+            val at = Class.forName("android.app.ActivityThread")
+            val c = at.getMethod("currentApplication").invoke(null)
+            if (c is Context) return c
+        } catch (_: Throwable) { }
+        return null
+    }
+
+    private fun resolveAppContext(): Context? {
+        try {
+            val c = org.navkit.core.App.ctx()
+            if (c != null) return c
+        } catch (_: Throwable) { }
+        return resolveHostContext()
+    }
+
+    private fun resolveFilesDir(ctx: Context): File? {
+        try {
+            val f = ctx.filesDir
+            if (f != null) return f
+        } catch (_: Throwable) { }
+        return resolveDataDir(ctx)?.let { File(it, "files") }
+    }
+
+    private fun resolvePrefsDir(ctx: Context): File? {
+        val data = resolveDataDir(ctx)
+        if (data != null) return File(data, "shared_prefs")
+        return resolveFilesDir(ctx)?.parentFile?.let { File(it, "shared_prefs") }
+    }
+
+    private fun resolveDataDir(ctx: Context): File? {
+        try {
+            val d = ctx.applicationInfo?.dataDir
+            if (!d.isNullOrEmpty()) return File(d)
+        } catch (_: Throwable) { }
+        try {
+            val f = ctx.filesDir?.parentFile
+            if (f != null) return f
+        } catch (_: Throwable) { }
+        return null
+    }
+
+    private fun baselineDirCandidates(ctx: Context?, pkg: String): List<File> {
+        val out = ArrayList<File>()
+        val seen = LinkedHashSet<String>()
+        fun addBaseline(dir: File?) {
+            if (dir == null) return
+            val path = try { dir.canonicalPath } catch (_: Throwable) { dir.absolutePath }
+            if (seen.add(path)) out.add(File(path))
+        }
+        if (ctx != null) {
+            if (pkg == ctx.packageName) {
+                resolveFilesDir(ctx)?.let { addBaseline(File(it, DIR)) }
+            } else {
+                try {
+                    val ai = ctx.packageManager.getApplicationInfo(pkg, 0)
+                    if (!ai.dataDir.isNullOrEmpty()) {
+                        addBaseline(File(File(ai.dataDir, "files"), DIR))
+                    }
+                } catch (_: Throwable) { }
+            }
+        }
+        val dataRoot = try { Environment.getDataDirectory() } catch (_: Throwable) { null }
+            ?: File("/data")
+        val uid = try { Process.myUid() / 100000 } catch (_: Throwable) { 0 }
+        addBaseline(File(File(File(dataRoot, "user/" + uid + "/" + pkg), "files"), DIR))
+        if (uid != 0) {
+            addBaseline(File(File(File(dataRoot, "user/0/" + pkg), "files"), DIR))
+        }
+        addBaseline(File(File(File(dataRoot, "data/" + pkg), "files"), DIR))
+        return out
+    }
+
+    private fun resolveHostBaselineDir(ctx: Context?, pkg: String): File? {
+        val candidates = baselineDirCandidates(ctx, pkg)
+        for (dir in candidates) {
+            if (dir.isDirectory) return dir
+        }
+        return candidates.firstOrNull()
+    }
+
+    private fun resolveDownloadDir(appCtx: Context?): File? {
+        try {
+            @Suppress("DEPRECATION")
+            val pub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            if (pub != null && (pub.isDirectory || pub.mkdirs())) return pub
+        } catch (_: Throwable) { }
+        try {
+            val ext = appCtx?.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            if (ext != null && (ext.isDirectory || ext.mkdirs())) return ext
+        } catch (_: Throwable) { }
+        for (path in arrayOf("/sdcard/Download", "/storage/emulated/0/Download")) {
+            val f = File(path)
+            if (f.isDirectory) return f
+        }
+        return null
+    }
+
+    private class SuResult(val exitCode: Int, val lines: List<String>)
+
+    private fun runSu(cmd: String, timeoutMs: Long = SU_TIMEOUT_MS): SuResult? {
+        var proc: java.lang.Process? = null
+        try {
+            val pb = ProcessBuilder("su", "-c", cmd)
+            pb.redirectErrorStream(true)
+            proc = pb.start()
+            val lines = ArrayList<String>()
+            BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                var line = reader.readLine()
+                while (line != null) {
+                    if (lines.size < 256) lines.add(line)
+                    line = reader.readLine()
+                }
+            }
+            if (!proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+                proc.destroyForcibly()
+                return null
+            }
+            return SuResult(proc.exitValue(), lines)
+        } catch (_: Throwable) {
+            return null
+        } finally {
+            try { proc?.destroy() } catch (_: Throwable) { }
+        }
+    }
+
+    private fun shellQuote(path: String): String {
+        return "'" + path.replace("'", "'\\''") + "'"
     }
 
     private fun stateFile(): File? {

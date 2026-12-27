@@ -152,6 +152,72 @@ class H private constructor() {
         }
 
         @JvmStatic
+        fun hookAll(c: Class<*>?, name: String, idPrefix: String, hk: XposedInterface.Hooker): Int {
+            if (c == null) return 0
+            val all: Array<Method> = try {
+                c.declaredMethods
+            } catch (_: Throwable) {
+                return 0
+            }
+            var n = 0
+            for (i in all.indices) {
+                val m = all[i]
+                if (m.name != name || Modifier.isAbstract(m.modifiers)) continue
+                if (hook(m, idPrefix + "_" + i, hk)) n++
+            }
+            return n
+        }
+
+        @JvmStatic
+        fun hostDataRoots(pkg: String): List<String> {
+            val roots = java.util.LinkedHashSet<String>()
+            fun addRoot(raw: String?) {
+                if (raw == null) return
+                val trimmed = raw.trim()
+                if (trimmed.isEmpty()) return
+                val resolved = try {
+                    java.io.File(trimmed).canonicalPath
+                } catch (_: Throwable) {
+                    trimmed
+                }.trimEnd('/')
+                if (resolved.isNotEmpty()) roots.add(resolved)
+            }
+            fun collectFromContext(ctx: android.content.Context?) {
+                if (ctx == null) return
+                val ctxPkg = try { ctx.packageName } catch (_: Throwable) { null }
+                if (pkg.isNotEmpty() && ctxPkg != pkg) return
+                try { addRoot(ctx.applicationInfo?.dataDir) } catch (_: Throwable) {}
+                try { addRoot(ctx.filesDir?.parentFile?.canonicalPath) } catch (_: Throwable) {}
+            }
+            try { collectFromContext(org.navkit.core.HostPrefs.hostContext()) } catch (_: Throwable) {}
+            val currentApp = try {
+                Class.forName("android.app.ActivityThread")
+                    .getMethod("currentApplication").invoke(null) as? android.content.Context
+            } catch (_: Throwable) { null }
+            collectFromContext(currentApp)
+            if (pkg.isNotEmpty()) {
+                val userId = try { android.os.Process.myUid() / 100000 } catch (_: Throwable) { 0 }
+                addRoot("/data/user/$userId/$pkg")
+                addRoot("/data/user_de/$userId/$pkg")
+                addRoot("/data/user/0/$pkg")
+                addRoot("/data/data/$pkg")
+            }
+            return java.util.ArrayList(roots)
+        }
+
+        @JvmStatic
+        fun isWithinHostSubdir(canonicalPath: String, pkg: String, relSubdir: String): Boolean {
+            if (canonicalPath.isEmpty()) return false
+            val normPath = canonicalPath.trimEnd('/')
+            val normRel = relSubdir.trim('/')
+            for (root in hostDataRoots(pkg)) {
+                val base = if (normRel.isEmpty()) root.trimEnd('/') else root.trimEnd('/') + "/" + normRel
+                if (normPath == base || normPath.startsWith(base + "/")) return true
+            }
+            return false
+        }
+
+        @JvmStatic
         fun done(pkg: String) {
             log(Log.INFO, MainHook.TAG, "event=install_done pkg=" + pkg
                     + " ok=" + ok.get() + " miss=" + miss.get())

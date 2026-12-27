@@ -297,6 +297,9 @@ class Cfg private constructor() {
          * 现在失败只是「这次没有」，下次 {@link org.navkit.core.HostPrefs#mayProbe()}
          * 放行后重试。
          */
+        private val REMOTE_ERR_SEEN: MutableSet<String> =
+                java.util.Collections.synchronizedSet(java.util.HashSet<String>())
+
         private fun remote(): SharedPreferences? {
             val cached = remoteCache
             if (cached != null) return cached
@@ -308,6 +311,10 @@ class Cfg private constructor() {
                     val mod = H.module
                     p = if (mod == null) null else mod.getRemotePreferences(GROUP)
                 } catch (t: Throwable) {
+                    val sig = t.javaClass.simpleName + ":" + (t.message ?: "")
+                    if (REMOTE_ERR_SEEN.add(sig)) {
+                        H.log(Log.WARN, MainHook.TAG, "event=bgeo_remote_prefs_err err=" + sig)
+                    }
                     p = null
                 }
                 if (p != null) {
@@ -535,7 +542,7 @@ class Cfg private constructor() {
                 val editor = p.edit().putBoolean(key, value)
                 // An enabled child must not remain silently gated by a disabled parent.
                 if (value && Spec.isCommuteChild(key)) editor.putBoolean(Spec.K_HC, true)
-                if (value && Spec.isMineChild(key)) editor.putBoolean(Spec.K_MINE_APPLY, true)
+                if (Spec.isMineChild(key)) editor.putBoolean(Spec.K_MINE_APPLY, true)
                 editor.commit()
             } catch (t: Throwable) {
                 false

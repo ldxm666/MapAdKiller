@@ -28,8 +28,8 @@ object AmapPlaceAds {
         val module = H.cls(cl, "com.autonavi.minimap.ajx3.modules.AbstractModule")
         val context = H.cls(cl, "com.autonavi.minimap.ajx3.context.IAjxContext")
         if (request == null || callback == null || module == null || context == null) return
-        val getContext: Method = module.getMethod("getContext")
-        val getPath: Method = context.getMethod("getJsPath")
+        val getContext: Method = H.method(module, "getContext") ?: return
+        val getPath: Method = H.method(context, "getJsPath") ?: return
         val register = object : XposedInterface.Hooker {
             override fun intercept(chain: XposedInterface.Chain): Any? {
                 try {
@@ -116,7 +116,7 @@ object AmapPlaceAds {
                     return chain.proceed()
                 val raw = chain.getArg(3) as String
                 val filtered = AmapPlaceData.response(AmapPlaceData.DETAIL_PATH, raw, false)
-                if (raw == filtered) return chain.proceed()
+                if (filtered == null || raw == filtered) return chain.proceed()
                 val args = chain.getArgs().toTypedArray()
                 args[3] = filtered
                 if (reported.compareAndSet(false, true)) H.log("event=amap_place_feed_drop modules=WaterFeedTitle,WaterFeed")

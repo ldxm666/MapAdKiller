@@ -207,6 +207,9 @@ class Cfg private constructor() {
          * <p>⚠ <b>不缓存 null 的失败态</b>：2.2.8 以前把 {@code null} 永久写进 {@code cached}，
          * 只要首次调用赶在框架初始化之前，整个进程就再也拿不到配置。
          */
+        private val REMOTE_ERR_SEEN: MutableSet<String> =
+            java.util.Collections.synchronizedSet(java.util.HashSet<String>())
+
         private fun remote(): SharedPreferences? {
             val cached = remoteCache
             if (cached != null) return cached
@@ -218,6 +221,10 @@ class Cfg private constructor() {
                     val module = H.module
                     created = if (module == null) null else module.getRemotePreferences(GROUP)
                 } catch (t: Throwable) {
+                    val sig = t.javaClass.simpleName + ":" + (t.message ?: "")
+                    if (REMOTE_ERR_SEEN.add(sig)) {
+                        H.log(Log.WARN, MainHook.TAG, "event=tgeo_remote_prefs_err err=" + sig)
+                    }
                     created = null
                 }
                 val p = created
@@ -497,7 +504,11 @@ class Cfg private constructor() {
                         if (p != null) {
                             try {
                                 copy.putAll(p.all)
-                            } catch (ignored: Throwable) {
+                            } catch (t: Throwable) {
+                                val sig = "all:" + t.javaClass.simpleName + ":" + (t.message ?: "")
+                                if (REMOTE_ERR_SEEN.add(sig)) {
+                                    H.log(Log.WARN, MainHook.TAG, "event=tgeo_prefs_read_err err=" + sig)
+                                }
                             }
                         }
                         if (embedded() && resolved == null) {

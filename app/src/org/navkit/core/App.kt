@@ -9,6 +9,7 @@ import io.github.libxposed.service.XposedServiceHelper
 
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 合并版（v2.0.0）里**唯一真正的 Application**。
@@ -51,6 +52,8 @@ class App : Application(), XposedServiceHelper.OnServiceListener {
         @Volatile
         private var embeddedMode: Boolean = false
 
+        private val defaultsEpoch = AtomicLong(0L)
+
         /**
          * 防重入标记：worker 正在跑的时候不重复起线程。
          *
@@ -82,6 +85,12 @@ class App : Application(), XposedServiceHelper.OnServiceListener {
 
         @JvmStatic
         fun embedded(): Boolean = embeddedMode
+
+        @JvmStatic
+        fun defaultsRevision(): Long = defaultsEpoch.get()
+
+        @JvmStatic
+        internal fun notifyDefaultsCompleted(): Long = defaultsEpoch.incrementAndGet()
 
         @JvmStatic
         internal fun hasEmbeddedService(): Boolean = boundService != null

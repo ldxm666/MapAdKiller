@@ -76,6 +76,7 @@ object AmapHooks {
             AmapCruise.install(cl)
             AmapCruise.installProbe(cl)
         }
+        feature("live_telemetry") { AmapLiveTelemetry.install(cl) }
         feature("place_recommend") {
             try {
                 AmapPlaceAds.install(cl)

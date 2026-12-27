@@ -16,14 +16,23 @@ class BaiduMineCards private constructor() {
         private const val SIGN_ATTR_PLAIN = "isShowNewSignBtn=\"{{phoneInfo.gk !== '0' && isCarPlay !== 1}}\""
         private const val SIGN_AST = "{name:\"isShowNewSignBtn\",expr:{type:8,operator:76,segs:[{type:8,operator:155,segs:[{type:4,paths:[{type:1,value:\"phoneInfo\"},{type:1,value:\"gk\"}]},{type:1,value:\"0\"}]},{type:8,operator:155,segs:[{type:4,paths:[{type:1,value:\"isCarPlay\"}]},{type:2,value:1}]}]}}"
         private val runtimes = WeakHashMap<Any, Boolean>()
+        private val missedAnchors: MutableSet<String> =
+                java.util.Collections.synchronizedSet(java.util.HashSet<String>())
         private var handler: Handler? = null
         private val update = Runnable { publish() }
+
+        private fun logAnchorMiss(reason: String, hidden: List<String>) {
+            if (missedAnchors.add(reason)) {
+                H.log(android.util.Log.WARN, MainHook.TAG,
+                        "event=baidu_mine_anchor_miss reason=" + reason + " hidden=" + hidden.size)
+            }
+        }
 
         @JvmStatic
         fun hidden(): List<String> {
             val out = ArrayList<String>()
             // 纯广告/推广/签到卡片始终去除，不受 K_MINE_APPLY 或旧版开关影响
-            out.addAll(listOf("goldCoin", "dxmFinance", "userOperation", "shop", "gold", "banner", "sign"))
+            out.addAll(listOf("goldCoin", "dxmFinance", "userOperation", "digitalAssets", "shop", "gold", "banner", "sign"))
             if (!Spec.mineEnabled()) return out
             fun add(key: String, vararg names: String) {
                 if (!Cfg.visible(key, Spec.defaultVisible(key))) out.addAll(names)
@@ -90,28 +99,57 @@ class BaiduMineCards private constructor() {
             if (source.contains(BIND)) return source
             val model = "processCardList:function("
             val server = "processServerData:function("
-            if (source.indexOf(model) < 0 || source.indexOf(model) != source.lastIndexOf(model)
-                    || source.indexOf(server) < 0 || source.indexOf(server) != source.lastIndexOf(server)) return source
+            if (source.indexOf(model) < 0 || source.indexOf(server) < 0) {
+                logAnchorMiss("missing_container", hidden)
+                return source
+            }
+            if (source.indexOf(model) != source.lastIndexOf(model)
+                    || source.indexOf(server) != source.lastIndexOf(server)) {
+                logAnchorMiss("ambiguous_container", hidden)
+                return source
+            }
             val end = source.indexOf(model)
             val init = source.lastIndexOf("initData:function(", end)
             val created = source.indexOf("created:function(){", init)
             val detached = source.indexOf("detached:function(){", created)
-            if (init < 0 || created <= init || created >= end || detached <= created || detached >= end) return source
-            val textLoop = "s-for=\"cardName in cardList\""
-            val compiledLoop = "for:{item:\"cardName\",value:{type:4,paths:[{type:1,value:\"cardList\"}]}}"
-            val loop = when {
-                source.contains(textLoop) -> textLoop
-                source.contains(compiledLoop) -> compiledLoop
-                else -> return source
+            if (init < 0 || created <= init || created >= end || detached <= created || detached >= end) {
+                logAnchorMiss("missing_lifecycle", hidden)
+                return source
             }
-            if (source.indexOf(loop) != source.lastIndexOf(loop)) return source
+            // Support legacy userCore (cardList), 22.3.0 OTA userCore 1.1.3.1+ (showCardList trackBy cardName),
+            // and compiled San AST userCenter templates.
+            val loopCandidates = arrayOf(
+                Pair("s-for=\"cardName in showCardList trackBy cardName\"", "showCardList"),
+                Pair("s-for=\"cardName in showCardList\"", "showCardList"),
+                Pair("s-for=\"cardName in cardList trackBy cardName\"", "cardList"),
+                Pair("s-for=\"cardName in cardList\"", "cardList"),
+                Pair("for:{item:\"cardName\",value:{type:4,paths:[{type:1,value:\"showCardList\"}]}}", "showCardList"),
+                Pair("for:{item:\"cardName\",value:{type:4,paths:[{type:1,value:\"cardList\"}]}}", "cardList")
+            )
+            var matchedLoop: Pair<String, String>? = null
+            for (cand in loopCandidates) {
+                if (source.contains(cand.first)) {
+                    matchedLoop = cand
+                    break
+                }
+            }
+            if (matchedLoop == null) {
+                logAnchorMiss("missing_loop", hidden)
+                return source
+            }
+            val loop = matchedLoop.first
+            val listExpr = matchedLoop.second
+            if (source.indexOf(loop) != source.lastIndexOf(loop)) {
+                logAnchorMiss("ambiguous_loop", hidden)
+                return source
+            }
             // All insertion offsets refer to the original source. Apply from right to left.
             var result = source.substring(0, detached + "detached:function(){".length) +
                     "this.__nkMineDispose237&&this.__nkMineDispose237();" +
                     source.substring(detached + "detached:function(){".length)
             result = result.substring(0, created + "created:function(){".length) + "$BIND(this);" +
                     result.substring(created + "created:function(){".length)
-            result = result.replace(loop, loop.replace("cardList", FIELD))
+            result = result.replace(loop, loop.replace(listExpr, FIELD))
             if (source.indexOf(SIGN_ATTR_ESCAPED) >= 0 && source.indexOf(SIGN_ATTR_ESCAPED) == source.lastIndexOf(SIGN_ATTR_ESCAPED)) {
                 result = result.replace(SIGN_ATTR_ESCAPED, "isShowNewSignBtn=\"{{${SIGN_FIELD} && phoneInfo.gk !== \\'0\\' && isCarPlay !== 1}}\"")
             } else if (source.indexOf(SIGN_ATTR_PLAIN) >= 0 && source.indexOf(SIGN_ATTR_PLAIN) == source.lastIndexOf(SIGN_ATTR_PLAIN)) {

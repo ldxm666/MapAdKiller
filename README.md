@@ -4,7 +4,7 @@
 
 **高德、百度、腾讯地图的广告精简与界面定制。**
 
-[![Version](https://img.shields.io/badge/version-2.4.1.1-2ea44f?style=flat-square)](https://github.com/ldxm666/MapAdKiller/releases/tag/v2.4.1.1)
+[![Version](https://img.shields.io/badge/version-2.4.2-2ea44f?style=flat-square)](https://github.com/ldxm666/MapAdKiller/releases/tag/v2.4.2)
 [![libxposed](https://img.shields.io/badge/libxposed-API%20102-0969da?style=flat-square)](https://github.com/libxposed/api)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
 [![Telegram 交流群](https://img.shields.io/badge/Telegram-交流群-26A5E4?style=flat-square)](https://t.me/MapAdkiller)
@@ -14,9 +14,17 @@
 
 ## 当前版本
 
-**2.4.1.1 · versionCode 24101 · 2026-12-20**。在 2.4.1 基础上紧急去除高德「我的」页新增的整图活动推广横幅（如「水豚噜噜全景地图 首发上线 / 抢先用」），并对同类活动/横幅卡片同步在网络响应、本地缓存与页面渲染层彻底拦截；完整承接 2.4.1 全部修复。支持免 root 内置版和现代 Xposed 模块版，各地图单独配置，可备份与恢复。
+**2.4.2 · versionCode 24200 · 2026-12-27**。新增系统级实况活动通知（支持小米 HyperOS 超级岛、OPPO ColorOS 流体云与 Android 原生实况）；全面修复百度地图「我的」页去卡片失效与地点页漏网广告；新增高德「你的操作过于频繁」风控页无感拦截（不影响正常联网加载）；全面升级可直接定位问题的 5 段式诊断日志导出，并完成全库代码审计与子进程收敛。支持免 root 内置版和现代 Xposed 模块版，各地图单独配置，可备份与恢复。
 
-## 2.4.1.1 更新重点
+## 2.4.2 更新重点
+
+- **新增全场景、分阶段系统级实况活动通知（灵动岛 / 超级岛 / 流体云，免 Root 亦可上岛）**：支持小米 HyperOS 超级岛、OPPO ColorOS 流体云和 Android 16+ 原生实况，覆盖高德、百度、腾讯三家地图的**驾车、步行、骑行、公交、地铁与混合换乘**全出行场景——驾车显示转向箭头、下个路口距离与路名、剩余时间、红绿灯读秒和车道引导；公交/地铁/混合路线自动按「步行去车站 → 候车倒计时 → 乘车剩余站数与下车提醒 → 站内换乘 → 出站步行」分阶段切换信息，且自动清理同进程多余通知杜绝双岛。**免 Root 内置版在 Android 16+（小米澎湃 OS 3+ 等）已支持直接上岛**（打包自动补齐原生实况权限，安装即生效，无需 Root / Shizuku；Android 15 及以下国行机型受系统签名白名单限制仍需 Root + LSPosed）。设置页和悬浮面板支持总开关、平台模式切换、本机能力检测和一键测试。
+- **全面修复百度地图 22.3.0 问题与漏网广告**：适配百度 22.3.0 热更版「我的」页模板（彻底修好去卡片不生效并新增清理「星光伙伴 / 星星福利社」推广卡）、双开/多用户路径与服务未连接提示；去掉地点详情页里的游玩攻略、本地推荐、领券卡片，以及地图上滑动的「顺风车/酒店大促」横幅和无关「饭店」紫标推荐，同时保留「地点报错」与正常搜饭店/酒店体验。
+- **修复高德频繁操作弹出「你的操作过于频繁，请稍后再试」**：新增默认开启的「屏蔽操作过于频繁风控弹窗」，只拦住全屏限流拦截页并自动放行后台正常联网刷新，既不被风控打断操作，也不再出现「网络好像开小差了」。
+- **诊断日志导出全面升级**：修好导出日志看不到地图真实报错的问题，现在模块版和内置版都能一键导出包含机型/框架/实况能力、地图版本与签名、生效配置、真实地图运行日志的完整诊断报告，反馈问题一发就能定位。
+- **全库代码审计与稳定性优化**：跳过三家地图无意义后台子进程挂钩，降低后台开销与日志干扰，并修好默认配置初始化后设置页开关未即时刷新的小问题。
+
+## 2.4.1.1 更新重点（历史版本）
 
 - **紧急去除高德「我的」页活动推广横幅**：直接去除高德「我的」页里新出现的推广横幅（如「水豚噜噜全景地图 首发上线」等活动图），并在网络数据、本地缓存与页面层同步拦住同类活动横幅，不影响「语音包/车标」「足迹」「编辑资料」等正常卡片。
 - **承接 2.4.1 全部更新**：三家地图纯广告默认全部去除、适配高德 17.06 / 腾讯 11.9.0 / 百度 22.3.0、修复高德 #80/#81/#83 与顶部蓝条/气泡广告、腾讯 #82 全量问题及百度闪退。
@@ -127,29 +135,29 @@
 
 ## 下载
 
-完整安装包、官方原版对照包与源码统一从 [主仓库 v2.4.0.3](https://github.com/ldxm666/MapAdKiller/releases/tag/v2.4.0.3) 下载，模块仓库另提供 [模块版 24003-2.4.0.3](https://github.com/Xposed-Modules-Repo/io.github.ldxm666.mapadkiller/releases/tag/24003-2.4.0.3)。
+完整安装包、官方原版对照包与源码统一从 [主仓库 v2.4.2](https://github.com/ldxm666/MapAdKiller/releases/tag/v2.4.2) 下载，模块仓库另提供 [模块版 24200-2.4.2](https://github.com/Xposed-Modules-Repo/io.github.ldxm666.mapadkiller/releases/tag/24200-2.4.2)。
 
 | 文件 | 安装方式 |
 | --- | --- |
-| `Mapadkiller-lsp-v2.4.0.3.apk` | 模块版：配合 LSPosed / 支持现代 API 102 的框架，三家地图共用 |
-| `Amap-2.4.0.3-nonroot-embedded.apk` | 免 root 内置版：高德国内版单 APK（基于 17.06.0.2020） |
-| `Amap-Play-2.4.0.3-nonroot-embedded.apks` | 免 root 内置版：高德 Google Play 分包合集（基于 17.06.0.2022，可用 MT 管理器/SAI 直接装，或解压后 `adb install-multiple`） |
-| `Baidu-2.4.0-nonroot-embedded.apk` | 免 root 内置版：百度地图单 APK（基于 22.3.0，未改动沿用 2.4.0） |
-| `Tencent-2.4.0-nonroot-embedded.apk` | 免 root 内置版：腾讯地图单 APK（基于 11.8.1，未改动沿用 2.4.0） |
+| `Mapadkiller-lsp-v2.4.2.apk` | 模块版：配合 LSPosed / 支持现代 API 102 的框架，三家地图共用 |
+| `Amap-2.4.2-nonroot-embedded.apk` | 免 root 内置版：高德国内版单 APK（基于 17.06.0.2020） |
+| `Amap-Play-2.4.2-nonroot-embedded.apks` | 免 root 内置版：高德 Google Play 分包合集（基于 17.06.0.2022，可用 MT 管理器/SAI 直接装，或解压后 `adb install-multiple`） |
+| `Baidu-2.4.2-nonroot-embedded.apk` | 免 root 内置版：百度地图单 APK（基于 22.3.0） |
+| `Tencent-2.4.2-nonroot-embedded.apk` | 免 root 内置版：腾讯地图单 APK（基于 11.9.0） |
 | `amap-17.06.0.2020-official.apk` | 原版官方未修改安装包：高德国内版 17.06.0.2020（供模块版搭配或核对） |
 | `amap-play-17.06.0.2022-official.apks` | 原版官方未修改分包合集：高德 Play 版 17.06.0.2022（供模块版搭配或核对） |
 | `baidu-22.3.0-official.apk` | 原版官方未修改安装包：百度地图 22.3.0（供模块版搭配或核对） |
-| `tencent-11.8.1-official.apk` | 原版官方未修改安装包：腾讯地图 11.8.1（供模块版搭配或核对） |
-| `MapAdKiller-2.4.0.3-source.zip` | 源码及编译依赖，不含签名私钥和地图原始 APK |
+| `tencent-11.9.0-official.apk` | 原版官方未修改安装包：腾讯地图 11.9.0（供模块版搭配或核对） |
+| `MapAdKiller-2.4.2-source.zip` | 源码及编译依赖，不含签名私钥和地图原始 APK |
 | `SHA256SUMS.txt` | 下载文件 SHA-256 校验值 |
 
-**模块版与内置版选择一种。** 模块 APK 约 5.4 MiB；内置版包含完整宿主，体积明显更大。模块依赖框架注入，不重新签名官方地图；内置版是重新签名的地图安装包，不需要框架。不要对内置地图重复启用外部模块。
+**模块版与内置版选择一种。** 模块 APK 约 5.5 MiB；内置版包含完整宿主，体积明显更大。模块依赖框架注入，不重新签名官方地图；内置版是重新签名的地图安装包，不需要框架。不要对内置地图重复启用外部模块。
 
 ## 安装与升级
 
 ### 模块版
 
-1. 安装 `Mapadkiller-lsp-v2.4.0.3.apk`。
+1. 安装 `Mapadkiller-lsp-v2.4.2.apk`。
 2. 在框架中启用模块，勾选需要处理的地图作用域。
 3. 强制停止并重新打开对应地图。可以打开模块 App 配置，也可以从地图里的悬浮球进入面板。
 
@@ -191,7 +199,7 @@ adb install-multiple -r base.apk split_config.arm64_v8a.apk split_config.xxxhdpi
 
 ## 已知限制与验证边界
 
-- **灵动岛**：已修正部分误拦截，但 HyperOS 高德导航通知存在时系统卡片仍未显示；ColorOS 和手表联动尚未完成实机验证。
+- **灵动岛 / 超级岛 / 流体云**：高德、百度、腾讯三家在小米 HyperOS 3（Android 16）已完成实机多场景（驾车、步行、公交/地铁混合）验收，且免 root 内置版已支持在 Android 16+ / HyperOS 3+ 自动通过原生 Promoted Ongoing 上岛；Android 15 及以下国行系统受厂商签名白名单限制，免 root 重签包暂无法上岛（需使用 Root + LSPosed 模式）；OPPO ColorOS 流体云与手表联动已按协议兼容实现，尚未在 OPPO 实机验收。
 - **百度打车支付**：针对浮层和通知路径作兼容修正，无待支付订单，微信/支付宝点击无响应尚未确认根因及完整修复。
 - **标注分类**：2.3.5 的分类开关只过滤已识别的原生业务样式；未知样式、通用楼宇及特殊运营标注可能保留，不按地点文字或邻近位置猜测类别。高德分类需重开地图，腾讯主页分类支持运行中应用。
 - **导航/巡航**：横屏模拟导航与定位回放已验证；未完成真实道路和所有车机的驾驶验证。请在安全停车状态调整设置。

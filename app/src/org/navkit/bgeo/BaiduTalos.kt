@@ -101,8 +101,7 @@ class BaiduTalos private constructor() {
                 val requested = File(path)
                 val source = File(requested.parentFile, "index.android.bundle")
                 val canonical = source.canonicalPath
-                if (!canonical.startsWith("/data/user/0/com.baidu.BaiduMap/files/talos/dpmbundles/")
-                        && !canonical.startsWith("/data/data/com.baidu.BaiduMap/files/talos/dpmbundles/")) return path
+                if (!H.isWithinHostSubdir(canonical, MainHook.PKG_BMAP, "files/talos/dpmbundles")) return path
                 if (!source.isFile || source.length() > 4 * 1024 * 1024) return path
                 val original = read(source)
                 val key = sourceKey(module, canonical, original)

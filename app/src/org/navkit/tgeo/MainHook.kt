@@ -339,6 +339,7 @@ object MainHook {
         TmapMapIcons.install(cl)
         TmapPoi.install(cl)
         TmapSeekChips.install(cl)
+        TmapLiveTelemetry.install(cl)
     }
 
     /**

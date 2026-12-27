@@ -191,7 +191,43 @@ def align_descriptor_flags(source: Path, destination: Path) -> int:
     return len(repairs)
 
 
-def build_slim_standard_zip(source: Path, destination: Path, tmp_dir: Path) -> set[str]:
+def patch_manifest_permissions(
+    manifest_bytes: bytes,
+    permissions: list[str],
+    *,
+    java: Path,
+    manifest_editor_jar: Path,
+    tmp_dir: Path,
+) -> bytes:
+    """Inject `<uses-permission>` entries into binary AndroidManifest.xml via ManifestEditorMain."""
+    if not permissions:
+        return manifest_bytes
+    src_xml = tmp_dir / "manifest-orig.xml"
+    dst_xml = tmp_dir / "manifest-patched.xml"
+    src_xml.write_bytes(manifest_bytes)
+    cmd: list[str | Path] = [
+        java, "-cp", manifest_editor_jar,
+        "com.wind.meditor.ManifestEditorMain",
+    ]
+    for perm in permissions:
+        cmd.extend(["-up", perm])
+    cmd.extend(["-f", "-o", dst_xml, src_xml])
+    run(cmd)
+    if not dst_xml.is_file() or dst_xml.stat().st_size == 0:
+        raise ValueError("ManifestEditorMain produced empty AndroidManifest.xml")
+    patched = dst_xml.read_bytes()
+    src_xml.unlink(missing_ok=True)
+    dst_xml.unlink(missing_ok=True)
+    return patched
+
+
+def build_slim_standard_zip(
+    source: Path,
+    destination: Path,
+    tmp_dir: Path,
+    *,
+    manifest_override: bytes | None = None,
+) -> set[str]:
     """Rewrite a compact LSPatch APK into a clean non-overlapping slim ZIP.
 
     - Prunes duplicate outer host assets (`assets/*` outside `assets/lspatch/*`)
@@ -216,7 +252,10 @@ def build_slim_standard_zip(source: Path, destination: Path, tmp_dir: Path) -> s
                     pruned.add(name)
                     continue
                 zi = zipfile.ZipInfo(name, date_time=entry.date_time)
-                if name == ORIGIN:
+                if name == "AndroidManifest.xml" and manifest_override is not None:
+                    zi.compress_type = zipfile.ZIP_DEFLATED
+                    out.writestr(zi, manifest_override)
+                elif name == ORIGIN:
                     zi.compress_type = zipfile.ZIP_DEFLATED
                     start = offset(source, entry)
                     with source.open("rb") as raw_src, out.open(zi, "w") as raw_dst:
@@ -240,7 +279,8 @@ def build_slim_standard_zip(source: Path, destination: Path, tmp_dir: Path) -> s
 
 def repack(source: Path, destination: Path, *, java: Path, apksigner: Path, keystore: Path,
            password_env: str = "NAVKIT_HOST_KS_PASS", zipalign: Path | None = None,
-           slim_outer: bool = True) -> dict:
+           slim_outer: bool = True, extra_permissions: list[str] | None = None,
+           manifest_editor_jar: Path | None = None) -> dict:
     source, destination = source.resolve(), destination.resolve()
     if source == destination or destination.exists():
         raise ValueError("output must be a new path distinct from input")
@@ -266,9 +306,20 @@ def repack(source: Path, destination: Path, *, java: Path, apksigner: Path, keys
                       "--v3-signing-enabled", "true", "--v4-signing-enabled", "false"]
         pruned: set[str] = set()
         descriptor_repairs = 0
+        manifest_override: bytes | None = None
+        if extra_permissions and manifest_editor_jar is not None:
+            with zipfile.ZipFile(source) as src_arc:
+                orig_manifest = src_arc.read("AndroidManifest.xml")
+            manifest_override = patch_manifest_permissions(
+                orig_manifest,
+                list(extra_permissions),
+                java=java,
+                manifest_editor_jar=manifest_editor_jar,
+                tmp_dir=tmp_dir,
+            )
         if slim_outer:
             slimmed = tmp_dir / "slimmed.apk"
-            pruned = build_slim_standard_zip(source, slimmed, tmp_dir)
+            pruned = build_slim_standard_zip(source, slimmed, tmp_dir, manifest_override=manifest_override)
             run([zipalign_bin, "-P", "16", "-f", "4", slimmed, aligned])
             slimmed.unlink(missing_ok=True)
         else:
@@ -295,6 +346,8 @@ def repack(source: Path, destination: Path, *, java: Path, apksigner: Path, keys
             raise ValueError("zipalign reported ZIP header mismatch warnings after compatibility normalization")
         after = payloads(output, standard=True)
         expected = {k: v for k, v in before.items() if k not in pruned}
+        if manifest_override is not None and slim_outer:
+            expected["AndroidManifest.xml"] = hashlib.sha256(manifest_override).hexdigest()
         if after != expected:
             missing = sorted(expected.keys() - after.keys())
             added = sorted(after.keys() - expected.keys())

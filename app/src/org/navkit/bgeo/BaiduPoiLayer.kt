@@ -190,10 +190,17 @@ class BaiduPoiLayer private constructor() {
                 add(paths, File(cfg, relative(style)), destination, style)
                 if (resources != null) add(paths, File(resources, relative(style)), destination, style)
                 val canonical = style.canonicalPath
-                val data = "/data/data/" + MainHook.PKG_BMAP + "/"
-                val user = "/data/user/0/" + MainHook.PKG_BMAP + "/"
-                if (canonical.startsWith(data)) add(paths, File(user + canonical.substring(data.length)), destination, style)
-                else if (canonical.startsWith(user)) add(paths, File(data + canonical.substring(user.length)), destination, style)
+                val roots = H.hostDataRoots(MainHook.PKG_BMAP)
+                for (root in roots) {
+                    val prefix = root + "/"
+                    if (canonical.startsWith(prefix)) {
+                        val rel = canonical.substring(prefix.length)
+                        for (alt in roots) {
+                            if (alt != root) add(paths, File(alt + "/" + rel), destination, style)
+                        }
+                        break
+                    }
+                }
             }
             val accepted = org.navkit.core.NativeLabelAssets.prepareBaidu(
                     paths.keys.toTypedArray(), paths.values.toTypedArray())

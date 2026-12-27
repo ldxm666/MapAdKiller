@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from repack_install_compat import ORIGIN, align_descriptor_flags, payloads, repack
 from module_prune import source_path, MODULE_DROP, KEEP_GUARD
+import build_variant
 
 
 class PackagingTest(unittest.TestCase):
@@ -175,6 +176,75 @@ class PackagingTest(unittest.TestCase):
                 os.environ.pop("NAVKIT_HOST_KS_PASS", None)
             else:
                 os.environ["NAVKIT_HOST_KS_PASS"] = old_pass
+
+    def test_live_activity_core_has_zero_vendor_imports(self):
+        core_dir = Path(__file__).resolve().parents[1] / "app/src/org/navkit/core"
+        live_core_files = (
+            "NavigationTelemetryHub.kt",
+            "NavigationNotificationParser.kt",
+            "HyperIslandPayload.kt",
+            "LiveUpdateCompat.kt",
+            "LiveActivityHook.kt",
+            "LiveActivityPublisher.kt",
+            "LiveActivityConfig.kt",
+            "LiveActivityPlatform.kt",
+        )
+        forbidden_imports = re.compile(
+            r"^\s*import\s+(?:org\.navkit\.(?:geoassist|bgeo|tgeo)|com\.(?:autonavi|baidu|tencent))\b",
+            re.MULTILINE,
+        )
+        forbidden_refs = re.compile(
+            r"\borg\.navkit\.(?:geoassist|bgeo|tgeo)\b|"
+            r"\b(?:FloatingPanel|FloatingBall|FloatingController|FloatingHooks|AvatarBadge|"
+            r"AmapMineEntry|BaiduMineEntry|TmapEntry)\b"
+        )
+        for name in live_core_files:
+            path = core_dir / name
+            self.assertTrue(path.is_file(), f"missing Live Activity core file: {name}")
+            text = path.read_text(encoding="utf-8")
+            self.assertIsNone(forbidden_imports.search(text), f"vendor import in {name}")
+            code_only = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+            code_only = re.sub(r"//[^\n]*", "", code_only)
+            self.assertIsNone(forbidden_refs.search(code_only), f"vendor or pruned UI reference in {name}")
+
+        # Also check no unexpected vendor imports across org.navkit.core.* outside known guarded boundaries
+        allowed_vendor_import_files = {
+            "AmapPanel.kt", "BaiduPanel.kt", "TmapPanel.kt", "MainActivity.kt", "FloatingPanel.kt"
+        }
+        for path in sorted(core_dir.glob("*")):
+            if not path.is_file() or path.suffix not in (".kt", ".java"):
+                continue
+            if path.name in allowed_vendor_import_files:
+                continue
+            text = path.read_text(encoding="utf-8")
+            self.assertIsNone(forbidden_imports.search(text), f"unexpected vendor import in {path.name}")
+
+    def test_build_variant_required_banned_integrity(self):
+        root = Path(__file__).resolve().parents[1]
+        app_src = root / "app/src"
+        stubs_dir = root / "tools/variant-stubs"
+        floating_req = set(build_variant.FLOATING_REQUIRED)
+        self.assertIn(b"Lorg/navkit/core/LiveActivityHook;", floating_req)
+        self.assertIn(b"Lorg/navkit/core/LiveActivityPublisher;", floating_req)
+        self.assertIn(b"Lorg/navkit/core/NavigationTelemetryHub;", floating_req)
+        self.assertIn(b"Lorg/navkit/geoassist/AmapLiveTelemetry;", build_variant.TARGETS["amap"]["required"])
+        self.assertIn(b"Lorg/navkit/bgeo/BaiduLiveTelemetry;", build_variant.TARGETS["baidu"]["required"])
+        self.assertIn(b"Lorg/navkit/tgeo/TmapLiveTelemetry;", build_variant.TARGETS["tmap"]["required"])
+
+        for target_name, cfg in build_variant.TARGETS.items():
+            req = set(cfg["required"])
+            banned = set(cfg["banned"])
+            self.assertTrue(floating_req.issubset(req), f"{target_name} missing FLOATING_REQUIRED entries")
+            overlap = req & banned
+            self.assertFalse(overlap, f"{target_name} required/banned overlap: {overlap}")
+
+            for desc in sorted(req):
+                if not desc.startswith(b"Lorg/navkit/"):
+                    continue
+                rel_stem = desc[1:-1].decode("utf-8")
+                has_src = any((app_src / f"{rel_stem}{ext}").is_file() for ext in (".kt", ".java"))
+                has_stub = any((stubs_dir / f"{rel_stem}{ext}").is_file() for ext in (".kt", ".java"))
+                self.assertTrue(has_src or has_stub, f"{target_name} required descriptor {desc!r} has no source or stub")
 
 
 if __name__ == "__main__": unittest.main()

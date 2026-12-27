@@ -79,7 +79,7 @@ class BaiduPoiAds private constructor() {
     companion object {
 
         /** 本地 H5 模板的补丁 schema；动画/结构变了改这个值即可强制重建缓存。 */
-        private const val SCHEMA = "poi-detail-cards-v3"
+        private const val SCHEMA = "poi-detail-cards-v4"
         /** 单次复制的模板体积上限（实测 web 目录 5.8MB）。 */
         private const val MAX_BYTES = 48L * 1024 * 1024
         /** 模板目录特征：必须是 component3/runtime 下的详情模板。 */
@@ -97,31 +97,64 @@ class BaiduPoiAds private constructor() {
          * <p>{@code houseabout} / {@code housebasenew} 是「在线房源」的两种实现
          * （普通点 / 小区点各取其一），所以同一个开关下挂两个名字。
          */
+        /**
+         * Explicit allowlist checked BEFORE any blocklist or pattern/substring match.
+         * {@code ugcbgccard} ("地点报错") must always stay visible to users.
+         */
+        @JvmField
+        val ALLOWED_CARDS: Set<String> = java.util.Collections.unmodifiableSet(
+                java.util.HashSet(listOf("ugcbgccard"))
+        )
+
+        private const val DOM_PREFIX = "phoenix_dom_"
+
+        @JvmStatic
+        fun normalizeCardName(raw: String?): String {
+            if (raw == null) return ""
+            val trimmed = raw.trim().lowercase(java.util.Locale.US)
+            return if (trimmed.startsWith(DOM_PREFIX)) trimmed.substring(DOM_PREFIX.length) else trimmed
+        }
+
+        @JvmStatic
+        fun isCardAllowed(raw: String?): Boolean {
+            val norm = normalizeCardName(raw)
+            return norm.isNotEmpty() && ALLOWED_CARDS.contains(norm)
+        }
+
+        @JvmStatic
+        fun shouldDropCard(raw: String?): Boolean {
+            if (isCardAllowed(raw)) return false
+            val norm = normalizeCardName(raw)
+            if (norm.isEmpty()) return false
+            val rawLower = raw!!.trim().lowercase(java.util.Locale.US)
+            for (card in hiddenCards()) {
+                val cLower = card.lowercase(java.util.Locale.US)
+                if (rawLower == cLower || norm == normalizeCardName(cLower)) return true
+            }
+            return false
+        }
+
         private val CARDS: Array<Array<String>> = arrayOf(
                 // 22.1.20 把「猜你想搜」换了实现：老名字 querycard 在这一版**已经不存在**，
                 // 同一个 UI 位改成 commonnearbyrecomm（真机回读 g= 列表里只有后者）。
                 // 两个名字都留着：22.1.0 及以前命 querycard，22.1.20 起命 commonnearbyrecomm。
                 //
-                // ⚠ **现状（2026-11-06 真机实测）：摘掉它页面没有任何可见变化。**
-                // r= 通道证明它确实从渲染列表里消失了（g−r 里能看到它），但「AI推荐·你可能想搜」
-                // 那一块照旧显示 ⇒ 那块不是它渲染的。同类情况还有 faqcard、poilocalrec、
-                // commentareacard、ctservicecardnew、overlaycard、carcouponsnew —— 一共 7 个名字
-                // 逐个屏蔽，五次截图逐像素没变。结论：那几块来自另一个模板（同屏还加载了
-                // searchList / startPage），不是卡片名的锅。判据见 logs 的 poi_tmpl_seen。
-                //
-                // 保留这个名字的理由：它在别的 POI 类型下可能真的渲染「你可能想搜」，而我们只验过
-                // 广场类一种。等 poi_tmpl_seen 证明「看错模板」之后，再决定去留 —— 现在删掉等于
-                // 丢掉一种可能性。
-                // 22.3.0 真机实证（#73）：
-                //   ampicquerycard       = 「AI推荐·为你整理出以下行前实用信息 / 你可能想搜 + 问一问」
-                //   recommendaicard      = 景区类 POI「AI推荐·为你找到以下值得关注的热点内容 + 问一问」
-                //   aicommentcard        = 「AI总结」（commentareacard 为真实用户评论，保留）
-                //   mediaslidenewcardv2  = 「AI推荐」下方横向 UGC 攻略卡片流
-                //   hotelnearbyhotsale2  = 「✦ 附近酒店推荐」
-                //   hotelbookingsuite    = 「附近酒景套餐推荐 / 预售套餐」
-                //   detailpagebanner     = 底部「开通商户年付最高返300 / 借款」推广横幅
+                // 22.3.0 真机实证（#73 & 2.4.2）：
+                //   ampicquerycard          = 「AI推荐·为你整理出以下行前实用信息 / 你可能想搜 + 问一问」
+                //   recommendaicard         = 景区类 POI「AI推荐·为你找到以下值得关注的热点内容 + 问一问」
+                //   aicommentcard           = 「AI总结」（commentareacard 为真实用户评论，保留）
+                //   mediaslidenewcardv2     = 「AI推荐」下方横向 UGC 攻略卡片流
+                //   hotelnearbyhotsale2     = 「✦ 附近酒店推荐」
+                //   hotelbookingsuite       = 「附近酒景套餐推荐 / 预售套餐」
+                //   detailpagebanner        = 底部「开通商户年付最高返300 / 借款」推广横幅
+                //   phoenix_dom_travelguide = 旅游攻略推荐流
+                //   phoenix_dom_poilocalrec = 本地/周边推荐流
+                //   ctservicecardnew        = 携程/第三方服务推广卡
+                //   carcouponsnew           = 车主优惠券/加油洗车推广卡
+                //   ugcbgccard              = 「地点报错」（在 ALLOWED_CARDS 中强制保留）
                 arrayOf(Spec.K_POI_GUESS, "querycard", "commonnearbyrecomm", "ampicquerycard", "recommendaicard", "aicommentcard"),
-                arrayOf(Spec.K_POI_REC, "surroundingrecom", "hotelnearbyhotsale2", "hotelbookingsuite"),
+                arrayOf(Spec.K_POI_REC, "surroundingrecom", "hotelnearbyhotsale2", "hotelbookingsuite",
+                        "phoenix_dom_travelguide", "travelguide", "phoenix_dom_poilocalrec", "poilocalrec"),
                 arrayOf(Spec.K_POI_CARDS, "mediafeedcard", "mediaslidenewcardv2"),
                 arrayOf(Spec.K_POI_HOUSE, "houseabout", "housebasenew"),
                 arrayOf(Spec.K_POI_ESTATE, "houseaboutheat"),
@@ -137,10 +170,10 @@ class BaiduPoiAds private constructor() {
                         "merchantaimergeqapop",
                         // 房价总览（15125元/m² / 在售16套）+「立即咨询」CTA —— 用户选定连数据一起摘。
                         "houseoverview",
-                        // faqcard：22.1.20 的新名字，摘掉后 r= 里确实消失，但页面上
-                        // 「停车怎么收费 / 附近有什么地道美食」那组仍显示 —— 与 commonnearbyrecomm
-                        // 同因（见上）。保留待用 poi_tmpl_seen 定性。
-                        "faqcard")
+                        // faqcard：22.1.20 的新名字
+                        "faqcard",
+                        // 22.3.0 新增推广卡
+                        "ctservicecardnew", "carcouponsnew")
         )
 
         private val PREPARED: MutableMap<String, String> = java.util.LinkedHashMap<String, String>()
@@ -201,7 +234,7 @@ class BaiduPoiAds private constructor() {
                     "android.webkit.WebView")
             for (name in classes) {
                 val type = H.cls(cl, name)
-                BaiduHooks.hook(type, "loadUrl", "poi_webview_" + type,
+                BaiduHooks.hook(type, "loadUrl", "poi_webview_" + (type?.simpleName ?: name),
                         XposedInterface.Hooker { chain -> intercept(chain) }, String::class.java)
             }
         }
@@ -228,7 +261,10 @@ class BaiduPoiAds private constructor() {
             val out = ArrayList<String>()
             for (row in CARDS) {
                 if (Cfg.visible(row[0], Spec.defaultVisible(row[0]))) continue
-                for (i in 1 until row.size) if (!out.contains(row[i])) out.add(row[i])
+                for (i in 1 until row.size) {
+                    val card = row[i]
+                    if (!isCardAllowed(card) && !out.contains(card)) out.add(card)
+                }
             }
             return out.toArray(arrayOf<String>())
         }
@@ -339,9 +375,14 @@ class BaiduPoiAds private constructor() {
             return accept
         }
 
+        @JvmStatic
+        fun acceptTemplatePath(canonical: String): Boolean {
+            return rejectReason(canonical) == null
+        }
+
         /** @return {@code null} 表示接受；否则是不接受的原因（进 {@code poi_tmpl_rule} 日志） */
         private fun rejectReason(canonical: String): String? {
-            if (!canonical.startsWith("/data/user/0/") && !canonical.startsWith("/data/data/")) {
+            if (!H.isWithinHostSubdir(canonical, MainHook.PKG_BMAP, "files/component3/runtime")) {
                 return "outside_app_data"
             }
             val at = canonical.indexOf(RUNTIME_MARK)
@@ -846,10 +887,24 @@ class BaiduPoiAds private constructor() {
          */
         private fun preamble(names: Array<String>, rendered: Boolean): String {
             val out = StringBuilder(1024)
-            out.append("window.__mcB={")
-            for (i in 0 until names.size) {
-                if (i > 0) out.append(',')
-                out.append('"').append(names[i]).append("\":1")
+            out.append("window.__mcA={")
+            var firstAllowed = true
+            for (allowed in ALLOWED_CARDS) {
+                if (!firstAllowed) out.append(',')
+                firstAllowed = false
+                out.append(org.json.JSONObject.quote(normalizeCardName(allowed))).append(":1")
+            }
+            out.append("};window.__mcB={")
+            var firstBlocked = true
+            for (name in names) {
+                if (isCardAllowed(name)) continue
+                if (!firstBlocked) out.append(',')
+                firstBlocked = false
+                out.append(org.json.JSONObject.quote(name)).append(":1")
+                val norm = normalizeCardName(name)
+                if (norm.isNotEmpty() && norm != name) {
+                    out.append(',').append(org.json.JSONObject.quote(norm)).append(":1")
+                }
             }
             out.append("};window.__mcG={};window.__mcF={};window.__mcR={};")
             // 回读通道：g=groupDataList（**真正会被 v-for 渲染**的清单），
@@ -863,13 +918,16 @@ class BaiduPoiAds private constructor() {
                     .append(";}catch(e){}};")
             out.append("window.__mcFN=function(l){try{")
             out.append("if(!l||!l.length)return l;var o=[];")
+            out.append("var norm=function(s){if(!s)return '';s=(''+s).toLowerCase();return s.indexOf('phoenix_dom_')===0?s.slice(12):s;};")
             out.append("var take=function(c,flat){var n1=(c&&c.card_info&&c.card_info.name)||'';")
             out.append("var n2=(c&&c.info&&c.info.id)||'';var n=n1||n2;")
+            out.append("var a1=norm(n1),a2=norm(n2);")
             // __mcG/__mcF 记录「检查过」（过滤前），__mcR 记录「留下了」（过滤后）。
             // 三者的差集才是「我们漏了什么」的精确来源 —— 详见 docs/POI-CARD-READBACK.md。
             out.append("if(n1)(flat?window.__mcF:window.__mcG)[n1]=1;")
             out.append("if(n2&&n2!==n1)(flat?window.__mcF:window.__mcG)[n2]=1;")
-            out.append("var k=!(window.__mcB[n1]||window.__mcB[n2]);if(k&&n)window.__mcR[n]=1;return k;};")
+            out.append("if((a1&&window.__mcA[a1])||(a2&&window.__mcA[a2])){if(n)window.__mcR[n]=1;return true;}")
+            out.append("var k=!(window.__mcB[n1]||window.__mcB[n2]||(a1&&window.__mcB[a1])||(a2&&window.__mcB[a2]));if(k&&n)window.__mcR[n]=1;return k;};")
             out.append("for(var i=0;i<l.length;i++){var g=l[i];if(!g)continue;var cs=g.groupCards;")
             out.append("if(cs&&cs.length){var k=[];for(var j=0;j<cs.length;j++){if(take(cs[j],false))k.push(cs[j]);}")
             out.append("if(!k.length)continue;")           // 整组被摘空 ⇒ 连组壳一起丢掉，不留白

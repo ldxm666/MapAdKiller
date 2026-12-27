@@ -1472,15 +1472,31 @@ class MainActivity : Activity() {
                 addSwitch(sec.card, "调试日志（框架输出协议适配错误）", Config.K_DEBUG_LOG)
             }
             addActionButton(sec.card, "抓取前 10 分钟（立即生成 txt）", Runnable {
+                val appCtx = applicationContext ?: this@MainActivity
                 toast("正在导出最近十分钟的数据…")
-                var path: String? = null
-                try {
-                    path = CaptureLog.dumpRecent(this@MainActivity)
-                } catch (t: Throwable) {
-                    android.util.Log.w("NKEmbedded", "event=capture_dump_fail err=" +
-                            t.javaClass.name)
-                }
-                toast(if (path != null) "已保存：" + path else "导出失败：系统拒绝写文件，见 logcat")
+                Thread(Runnable {
+                    var path: String? = null
+                    var errMsg: String? = null
+                    try {
+                        path = CaptureLog.dumpRecent(appCtx)
+                    } catch (t: Throwable) {
+                        errMsg = "${t.javaClass.simpleName}:${t.message ?: "err"}"
+                        CaptureLog.note(android.util.Log.WARN, "NKApp", "event=capture_dump_fail err=$errMsg")
+                        android.util.Log.w("NKEmbedded", "event=capture_dump_fail", t)
+                    }
+                    val reason = errMsg ?: CaptureLog.lastPublishError()
+                    val msg = if (path != null) {
+                        "已保存：$path"
+                    } else {
+                        "导出失败：" + (if (!reason.isNullOrEmpty()) reason else "系统拒绝写文件，见 logcat")
+                    }
+                    android.os.Handler(android.os.Looper.getMainLooper()).post(Runnable {
+                        try {
+                            Toast.makeText(appCtx, msg, Toast.LENGTH_LONG).show()
+                        } catch (_: Throwable) {
+                        }
+                    })
+                }, "nk-recent-export").start()
             })
             addActionButton(sec.card, if (CaptureLog.running())
                     "正在抓取最近十分钟的数据…（点此结束）" else "抓取后 10 分钟（从现在开始录）",
@@ -1743,8 +1759,13 @@ class MainActivity : Activity() {
                 var ok = false
                 try {
                     ok = org.navkit.bgeo.App.write(key, toWrite)
-                    if (ok && toWrite && org.navkit.bgeo.Spec.isCommuteChild(key)) {
-                        bmapSwitches[org.navkit.bgeo.Spec.K_HC]?.setChecked(true, true)
+                    if (ok) {
+                        if (toWrite && org.navkit.bgeo.Spec.isCommuteChild(key)) {
+                            bmapSwitches[org.navkit.bgeo.Spec.K_HC]?.setChecked(true, true)
+                        }
+                        if (org.navkit.bgeo.Spec.isMineChild(key)) {
+                            bmapSwitches[org.navkit.bgeo.Spec.K_MINE_APPLY]?.setChecked(true, true)
+                        }
                     }
                 } catch (ignored: Throwable) {
                 }
@@ -2034,10 +2055,12 @@ class MainActivity : Activity() {
             renderStatus()
             // 服务是异步绑定的：绑定前 readState() 只能回退默认 true，
             // 若此时就把开关画成"开"，用户重开设置页会以为配置全丢了。
-            // 所以绑定成功后立刻按真实存储重刷一遍开关。
+            // 所以绑定成功后立刻按真实存储重刷一遍开关；DefaultConfig.applyOnce() 完成后也要再同步一次。
             val bound = App.svc() != null
-            if (bound && !synced) {
+            val defaultsRev = org.navkit.core.App.defaultsRevision()
+            if (bound && (!synced || defaultsRev != lastDefaultsRev)) {
                 synced = true
+                lastDefaultsRev = defaultsRev
                 syncSwitches()
             } else if (!bound && synced) {
                 synced = false // 服务掉了：下次绑定要重新对齐一遍开关
@@ -2051,6 +2074,8 @@ class MainActivity : Activity() {
 
     @Volatile
     private var synced = false
+    @Volatile
+    private var lastDefaultsRev = -1L
 
     private fun syncSwitches() {
         try {
@@ -2093,6 +2118,7 @@ class MainActivity : Activity() {
                 }
             } catch (ignored: Throwable) {
             }
+            refreshLiveActivityUi()
             refreshSdkRow()
         } catch (ignored: Throwable) {
         }
@@ -2251,9 +2277,21 @@ class MainActivity : Activity() {
         amap.add(Config.K_CRUISE_SEC)
         // Keep old card keys importable after removing their individual UI rows.
         amap.addAll(FeedCardConfig.LEGACY_KEYS)
+        amap.add(LiveActivityConfig.K_LIVE_ACTIVITY_ENABLED)
+        amap.add(LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM)
         if (!embedded() || embeddedAmap()) schema[ConfigBackup.AMAP] = amap
-        if (!embedded() || !embeddedAmap()) schema[ConfigBackup.BAIDU] = LinkedHashSet(bmapSwitches.keys)
-        if (!embedded()) schema[ConfigBackup.TMAP] = LinkedHashSet(tmapSwitches.keys)
+        if (!embedded() || !embeddedAmap()) {
+            val bmap: MutableSet<String> = LinkedHashSet(bmapSwitches.keys)
+            bmap.add(LiveActivityConfig.K_LIVE_ACTIVITY_ENABLED)
+            bmap.add(LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM)
+            schema[ConfigBackup.BAIDU] = bmap
+        }
+        if (!embedded()) {
+            val tmap: MutableSet<String> = LinkedHashSet(tmapSwitches.keys)
+            tmap.add(LiveActivityConfig.K_LIVE_ACTIVITY_ENABLED)
+            tmap.add(LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM)
+            schema[ConfigBackup.TMAP] = tmap
+        }
         if (!embedded()) schema[ConfigBackup.UI] = LinkedHashSet(java.util.Arrays.asList(App.K_HIDE_ICON))
         return schema
     }
@@ -3326,6 +3364,9 @@ class MainActivity : Activity() {
         tools.addView(update)
         root.addView(tools, skin!!.matchWrap())
 
+        addSectionTitle(root, "实况活动通知")
+        root.addView(buildLiveActivityCard(), skin!!.matchWrap())
+
         val foot = skin!!.footnote("免费开源 · 禁止倒卖")
         foot.gravity = Gravity.CENTER
         root.addView(foot, withTop(skin!!, 20))
@@ -3869,53 +3910,380 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 运行日志入口：内置版直接读环形缓冲；模块版事件在宿主进程，走 root 从 logcat 捞一份。 */
+    private var liveActivitySwitch: GlassSwitch? = null
+    private var liveActivityModeSub: TextView? = null
+    private var liveActivityCapsSub: TextView? = null
+
+    private fun buildLiveActivityCard(): LinearLayout {
+        val card = newSurfaceCard()
+
+        // 1) 启用开关
+        val toggleRow = newCardRow(true)
+        val toggleTexts = skin!!.rowText("开启实况活动通知", "导航中自动增强小米超级岛、OPPO 流体云与 Android 原生实况")
+        toggleRow.addView(toggleTexts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            rightMargin = dp(Skin.S2.toFloat())
+        })
+        val sw = makeSwitch()
+        sw.setLabel("开启实况活动通知")
+        sw.setChecked(LiveActivityConfig.readEnabled(embeddedHost), false)
+        sw.setOnCheckedChange(object : GlassSwitch.OnCheckedChange {
+            override fun onCheckedChanged(view: GlassSwitch, next: Boolean) {
+                val ok = LiveActivityConfig.writeEnabled(embeddedHost, next)
+                if (!ok) {
+                    view.setChecked(!next, true)
+                    Toast.makeText(this@MainActivity, "LSPosed 服务未连接，请稍后重试", Toast.LENGTH_SHORT).show()
+                } else {
+                    refreshLiveActivityUi()
+                }
+            }
+        })
+        liveActivitySwitch = sw
+        toggleRow.addView(sw, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        toggleRow.setOnClickListener { sw.performClick() }
+        card.addView(toggleRow)
+
+        // 2) 平台模式选择器（0..4）
+        val modeRow = newCardRow(true)
+        val modeCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        modeCol.addView(skin!!.rowTitle("实况通知平台模式"))
+        val modeSub = skin!!.caption("").apply {
+            setTextColor(skin!!.accent)
+        }
+        liveActivityModeSub = modeSub
+        modeCol.addView(modeSub, withTop(skin!!, 2))
+        modeRow.addView(modeCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        modeRow.addView(Icon(this, Icon.CHEVRON, skin!!.text3), fixed(skin!!, 16, 16))
+        modeRow.setOnClickListener { showLiveActivityModeDialog() }
+        card.addView(modeRow)
+
+        // 3) 能力状态说明
+        val capsRow = newCardRow(true)
+        capsRow.isClickable = false
+        val capsCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        capsCol.addView(skin!!.rowTitle("设备实况能力检测"))
+        val capsSub = skin!!.caption("").apply {
+            maxLines = 4
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        liveActivityCapsSub = capsSub
+        capsCol.addView(capsSub, withTop(skin!!, 2))
+        capsRow.addView(capsCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(capsRow)
+
+        // 4) 发送测试实况通知
+        val testRow = newCardRow(true)
+        val testCol = skin!!.rowText("发送测试实况通知", "验证超级岛 / 流体云 / 原生 Live Updates 样式与系统支持情况")
+        testRow.addView(testCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        testRow.addView(Icon(this, Icon.CHEVRON, skin!!.text3), fixed(skin!!, 16, 16))
+        testRow.setOnClickListener {
+            ensureNotifyPermission()
+            try {
+                val res = LiveActivityPublisher.postTestNotification(this@MainActivity)
+                toast(res.message)
+                refreshLiveActivityUi(res.message)
+            } catch (t: Throwable) {
+                toast("发送测试实况通知失败：" + (t.message ?: t.javaClass.simpleName))
+            }
+        }
+        card.addView(testRow)
+
+        refreshLiveActivityUi()
+        return card
+    }
+
+    private fun showLiveActivityModeDialog() {
+        val labels = Array(5) { idx -> LiveActivityConfig.platformLabel(idx) }
+        val current = LiveActivityConfig.normalizePlatform(LiveActivityConfig.readPlatform(embeddedHost))
+        AlertDialog.Builder(this)
+            .setTitle("选择实况通知平台模式")
+            .setSingleChoiceItems(labels, current) { dlg, which ->
+                val ok = LiveActivityConfig.writePlatform(embeddedHost, which)
+                if (!ok) {
+                    toast("LSPosed 服务未连接，请稍后重试")
+                } else {
+                    refreshLiveActivityUi()
+                    toast("已切换为：${LiveActivityConfig.platformLabel(which)}")
+                }
+                dlg.dismiss()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun refreshLiveActivityUi(extraStatus: String? = null) {
+        try {
+            val enabled = LiveActivityConfig.readEnabled(embeddedHost)
+            liveActivitySwitch?.setChecked(enabled, false)
+            val mode = LiveActivityConfig.normalizePlatform(LiveActivityConfig.readPlatform(embeddedHost))
+            liveActivityModeSub?.text = LiveActivityConfig.platformLabel(mode)
+            val caps = LiveActivityPlatform.probeCapabilities(this, embeddedHost, mode)
+            val summary = if (extraStatus.isNullOrEmpty()) caps.summaryText() else "$extraStatus\n${caps.summaryText()}"
+            liveActivityCapsSub?.text = summary
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** 运行日志入口：模块版异步抓取宿主/框架 logcat + 跨端诊断摘要；内置版也附带完整诊断头。 */
     private fun showLogDialog() {
+        val appCtx = applicationContext ?: this@MainActivity
         var count = 0
-        var body: String? = ""
         try {
             count = CaptureLog.recentCount()
-            body = CaptureLog.recentText(400)
         } catch (ignored: Throwable) {
         }
-        if (body == null) body = ""
-        if (body.length > 0 || embedded()) {
-            showLogSheet(body, count)
-            return
-        }
-        toast("正在读取宿主日志…")
+        toast(if (embedded()) "正在整理诊断日志…" else "正在读取宿主与框架日志…")
         Thread(Runnable {
-            var text = ""
-            try {
-                val pr = Runtime.getRuntime().exec(arrayOf("su", "-c",
-                        "logcat -d -t 400 -s NKGeo:V NKBGeo:V NKTGeo:V NKCore:V NKPrefs:V NKFloat:V NKCapture:V"))
-                val r = java.io.BufferedReader(
-                        java.io.InputStreamReader(pr.inputStream))
-                val b = StringBuilder(32 * 1024)
-                var line: String? = r.readLine()
-                while (line != null) {
-                    b.append(line).append('\n')
-                    line = r.readLine()
-                }
-                pr.waitFor()
-                text = b.toString()
-            } catch (ignored: Throwable) {
+            val hostLogcat = try {
+                CaptureLog.fetchHostLogcat(if (embedded()) 250 else 500)
+            } catch (t: Throwable) {
+                CaptureLog.note(android.util.Log.WARN, "NKApp", "event=fetch_logcat_fail err=${t.javaClass.simpleName}:${t.message}")
+                android.util.Log.w("NKApp", "event=fetch_logcat_fail", t)
+                ""
             }
-            val result = text
-            runOnUiThread(Runnable { showLogSheet(result, 0) })
+            val header = try {
+                buildDiagnosticHeader(appCtx)
+            } catch (t: Throwable) {
+                CaptureLog.note(android.util.Log.WARN, "NKApp", "event=diag_header_fail err=${t.javaClass.simpleName}:${t.message}")
+                android.util.Log.w("NKApp", "event=diag_header_fail", t)
+                "[诊断摘要构建失败: ${t.javaClass.simpleName}: ${t.message}]"
+            }
+            val fullReport = try {
+                CaptureLog.buildDiagnosticsText(header, hostLogcat, 400)
+            } catch (t: Throwable) {
+                CaptureLog.note(android.util.Log.WARN, "NKApp", "event=diag_build_fail err=${t.javaClass.simpleName}:${t.message}")
+                android.util.Log.w("NKApp", "event=diag_build_fail", t)
+                header + "\n\n" + hostLogcat
+            }
+            runOnUiThread(Runnable {
+                if (isFinishing || isDestroyed) return@Runnable
+                showLogSheet(fullReport, header, hostLogcat, count)
+            })
         }, "nk-host-log").start()
     }
 
-    /** 日志弹层：等宽只读文本 + 复制 / 导出 txt。 */
-    private fun showLogSheet(body: String?, count: Int) {
+    private fun buildDiagnosticHeader(ctx: Context): String {
+        val sb = StringBuilder(4096)
+
+        // [1. 环境与框架状态]
+        sb.append("[1. 环境与框架状态]\n")
+        sb.append("module=").append(Version.NAME).append(" (").append(Version.CODE).append(")\n")
+        sb.append("process_mode=").append(if (embedded()) "embedded host=$embeddedHost" else "module pkg=$packageName").append('\n')
+        sb.append("device=").append(android.os.Build.MANUFACTURER).append(' ')
+            .append(android.os.Build.MODEL)
+            .append(" brand=").append(android.os.Build.BRAND)
+            .append(" rom=").append(android.os.Build.DISPLAY)
+            .append(" android=").append(android.os.Build.VERSION.RELEASE)
+            .append(" sdk=").append(android.os.Build.VERSION.SDK_INT).append('\n')
+        val fw = org.navkit.core.App.frameworkStatus()
+        sb.append("framework_connected=").append(fw.connected)
+            .append(" loaded=").append(fw.loaded)
+            .append(" label=").append(fw.frameworkLabel())
+            .append(" api=").append(fw.apiVersion)
+            .append(" scope_known=").append(fw.scopeKnown)
+            .append(" scope=").append(fw.scope)
+        if (fw.scopeError.isNotEmpty()) sb.append(" scope_error=").append(fw.scopeError)
+        sb.append('\n')
         try {
-            var content = body ?: ""
-            val shown = content
-            if (content.length == 0) {
-                content = if (embedded())
-                    "还没有日志事件。\n\n模块加载、hook 安装、巡航判定、抓取流程都会实时写进这里。"
-                else
-                    "还没有日志事件。\n\n没能读到宿主日志（需要 root）。\n点下方「导出 txt」可让宿主侧导出一份最近 10 分钟的运行日志。"
+            val liveEnabled = LiveActivityConfig.readEnabled(embeddedHost)
+            val liveMode = LiveActivityConfig.readPlatform(embeddedHost)
+            val caps = LiveActivityPlatform.probeCapabilities(ctx, embeddedHost, liveMode)
+            sb.append("live_activity: enabled=").append(liveEnabled)
+                .append(" mode=").append(liveMode)
+                .append(" (").append(LiveActivityConfig.platformLabel(liveMode)).append(")")
+                .append(" | ").append(caps.summaryText()).append('\n')
+        } catch (t: Throwable) {
+            sb.append("live_activity: probe_err=").append(t.javaClass.simpleName).append('\n')
+        }
+        sb.append('\n')
+
+        // [2. 宿主地图安装与签名诊断]
+        sb.append("[2. 宿主地图安装与签名诊断]\n")
+        val hosts = arrayOf(
+            Pair(MainHook.PKG_AMAP, "高德地图"),
+            Pair(MainHook.PKG_BMAP, "百度地图"),
+            Pair(MainHook.PKG_TMAP, "腾讯地图")
+        )
+        for ((pkg, label) in hosts) {
+            sb.append(pkg).append(" (").append(label).append("): ")
+                .append(describeHostPackage(ctx, pkg)).append('\n')
+        }
+        try {
+            val cr = ctx.getSharedPreferences(org.navkit.geoassist.CaptureReport.P, Context.MODE_PRIVATE)
+            sb.append("amap_capture_report: known=").append(cr.getBoolean(org.navkit.geoassist.CaptureReport.K_KNOWN, false))
+                .append(" stage=").append(cr.getString(org.navkit.geoassist.CaptureReport.K_STAGE, "-"))
+                .append(" captured=").append(cr.getBoolean(org.navkit.geoassist.CaptureReport.K_CAPTURED, false))
+                .append(" files=").append(cr.getInt(org.navkit.geoassist.CaptureReport.K_FILES, 0))
+                .append(" ver=").append(cr.getString(org.navkit.geoassist.CaptureReport.K_VERSION, "-"))
+                .append(" err=").append(cr.getString(org.navkit.geoassist.CaptureReport.K_ERROR, "-"))
+                .append('\n')
+        } catch (t: Throwable) {
+            sb.append("amap_capture_report: err=").append(t.javaClass.simpleName).append('\n')
+        }
+        try {
+            val localSdk = LearnedProvider.readLocal(ctx).size
+            val totalSdk = SdkAutoBlock.learnedListForApp().size
+            sb.append("amap_learned_sdk: local=").append(localSdk).append(" total=").append(totalSdk).append('\n')
+        } catch (t: Throwable) {
+            sb.append("amap_learned_sdk: err=").append(t.javaClass.simpleName).append('\n')
+        }
+        try {
+            val br = ctx.getSharedPreferences(org.navkit.bgeo.ReportReceiver.P, Context.MODE_PRIVATE)
+            sb.append("bgeo_report: stage=").append(br.getString("stage", "-"))
+                .append(" count=").append(br.getInt("count", 0))
+                .append(" hook_ts=").append(br.getLong("hook_ts", 0L))
+                .append(" scan_ts=").append(br.getLong("scan_ts", 0L))
+                .append(" detail=").append(br.getString("detail", "-"))
+                .append('\n')
+        } catch (t: Throwable) {
+            sb.append("bgeo_report: err=").append(t.javaClass.simpleName).append('\n')
+        }
+        try {
+            val tr = ctx.getSharedPreferences(org.navkit.tgeo.ReportReceiver.P, Context.MODE_PRIVATE)
+            val catCount = org.navkit.tgeo.ReportReceiver.catalog(ctx)?.getOrNull(0)?.size ?: 0
+            sb.append("tgeo_report: stage=").append(tr.getString("stage", "-"))
+                .append(" count=").append(tr.getInt("count", 0))
+                .append(" hook_ts=").append(tr.getLong("hook_ts", 0L))
+                .append(" scan_ts=").append(tr.getLong("scan_ts", 0L))
+                .append(" catalog=").append(catCount)
+                .append(" detail=").append(tr.getString("detail", "-"))
+                .append('\n')
+        } catch (t: Throwable) {
+            sb.append("tgeo_report: err=").append(t.javaClass.simpleName).append('\n')
+        }
+        sb.append('\n')
+
+        // [3. 当前配置摘要]
+        sb.append("[3. 当前配置摘要]\n")
+        val svc = App.svc()
+        sb.append("service_bound=").append(svc != null)
+            .append(" defaults_rev=").append(org.navkit.core.App.defaultsRevision()).append('\n')
+        appendPrefsSummary(sb, ctx, "amap", Config.PREF_GROUP, "nk_local_prefs", svc) { k -> Config.defaultVisible(k) }
+        appendPrefsSummary(sb, ctx, "baidu", org.navkit.bgeo.Cfg.GROUP, org.navkit.bgeo.Cfg.GROUP, svc) { k -> org.navkit.bgeo.Spec.defaultVisible(k) }
+        appendPrefsSummary(sb, ctx, "tmap", org.navkit.tgeo.Cfg.GROUP, org.navkit.tgeo.Cfg.GROUP, svc) { k -> org.navkit.tgeo.Spec.defaultVisible(k) }
+        return sb.toString().trim()
+    }
+
+    private fun describeHostPackage(ctx: Context, pkg: String): String {
+        return try {
+            val pm = ctx.packageManager
+            val flags = if (android.os.Build.VERSION.SDK_INT >= 28) {
+                android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                @Suppress("DEPRECATION")
+                android.content.pm.PackageManager.GET_SIGNATURES
+            }
+            val pi = pm.getPackageInfo(pkg, flags)
+            val vName = pi.versionName ?: "?"
+            val vCode = if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
+            val apkPath = pi.applicationInfo?.sourceDir
+            var isLspatch = false
+            if (!apkPath.isNullOrEmpty()) {
+                try {
+                    java.util.zip.ZipFile(apkPath).use { z ->
+                        isLspatch = z.getEntry("assets/lspatch/config.json") != null
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            var rawSig: ByteArray? = null
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                val si = pi.signingInfo
+                if (si != null) {
+                    val arr = si.apkContentsSigners ?: si.signingCertificateHistory
+                    if (arr != null && arr.isNotEmpty()) rawSig = arr[0].toByteArray()
+                }
+            }
+            if (rawSig == null) {
+                @Suppress("DEPRECATION")
+                val arr = pi.signatures
+                if (arr != null && arr.isNotEmpty()) rawSig = arr[0].toByteArray()
+            }
+            var sigHash = "-"
+            var dn = "-"
+            if (rawSig != null) {
+                try {
+                    val d = java.security.MessageDigest.getInstance("SHA-256").digest(rawSig)
+                    val hex = StringBuilder(16)
+                    for (i in 0 until minOf(8, d.size)) {
+                        val b = d[i].toInt() and 0xff
+                        if (b < 16) hex.append('0')
+                        hex.append(Integer.toHexString(b))
+                    }
+                    sigHash = hex.toString()
+                } catch (_: Throwable) {
+                }
+                try {
+                    val cert = java.security.cert.CertificateFactory.getInstance("X.509")
+                        .generateCertificate(java.io.ByteArrayInputStream(rawSig)) as java.security.cert.X509Certificate
+                    dn = cert.subjectX500Principal.name
+                } catch (_: Throwable) {
+                    dn = "?"
+                }
+            }
+            "v$vName ($vCode) embedded=$isLspatch sig=$sigHash dn=\"$dn\""
+        } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+            "not_installed"
+        } catch (t: Throwable) {
+            "err=${t.javaClass.simpleName}:${t.message}"
+        }
+    }
+
+    private inline fun appendPrefsSummary(
+        sb: StringBuilder,
+        ctx: Context,
+        label: String,
+        remoteGroup: String,
+        localGroup: String,
+        svc: io.github.libxposed.service.XposedService?,
+        defaultOf: (String) -> Boolean
+    ) {
+        try {
+            val map: Map<String, *>? = if (embedded()) {
+                if (embeddedHost == null || LiveActivityConfig.prefGroupForPkg(embeddedHost, true) == localGroup) {
+                    ctx.getSharedPreferences(localGroup, Context.MODE_PRIVATE).all
+                } else null
+            } else {
+                svc?.getRemotePreferences(remoteGroup)?.all
+            }
+            if (map == null) {
+                sb.append("  ").append(label).append(": unavailable\n")
+                return
+            }
+            val overrides = ArrayList<String>()
+            val notable = ArrayList<String>()
+            for ((k, v) in java.util.TreeMap(map)) {
+                if (k == "_defaults_applied" || k == "_defaults_rev" || k == "debug_log" ||
+                    k == "mine_apply" || k == "amap_fc_bypass" || k == "amap_fc_freq_bypass" ||
+                    k == "amap_fake_login" || k == LiveActivityConfig.K_LIVE_ACTIVITY_ENABLED ||
+                    k == LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM
+                ) {
+                    notable.add("$k=$v")
+                } else if (v is Boolean && !k.startsWith("tool_") && v != defaultOf(k)) {
+                    if (overrides.size < 30) overrides.add("$k=$v")
+                }
+            }
+            sb.append("  ").append(label).append(" (keys=").append(map.size).append("): ")
+                .append(if (notable.isEmpty()) "(no key flags)" else notable.joinToString(", "))
+                .append('\n')
+            if (overrides.isNotEmpty()) {
+                sb.append("    non_default: ").append(overrides.joinToString(", ")).append('\n')
+            }
+        } catch (t: Throwable) {
+            sb.append("  ").append(label).append(": err=").append(t.javaClass.simpleName).append('\n')
+        }
+    }
+
+    /** 日志弹层：等宽只读文本 + 复制 / 导出 txt。 */
+    private fun showLogSheet(fullReport: String, header: String, hostLogcat: String, count: Int) {
+        val appCtx = applicationContext ?: this@MainActivity
+        if (isFinishing || isDestroyed) return
+        try {
+            val content = if (fullReport.isNotEmpty()) {
+                fullReport
+            } else if (embedded()) {
+                "还没有日志事件。\n\n模块加载、hook 安装、巡航判定、抓取流程都会实时写进这里。"
+            } else {
+                "还没有日志事件。\n\n没能读到宿主日志（需要 root）。\n点下方「导出 txt」可导出当前诊断摘要。"
             }
 
             val dlg = AlertDialog.Builder(this).create()
@@ -3925,9 +4293,13 @@ class MainActivity : Activity() {
             box.background = skin!!.glassFor(box, GLASS_R.toFloat())
             box.setPadding(dp(18), dp(16), dp(18), dp(8))
 
-            box.addView(text("运行日志", 17f, Typeface.BOLD, cTxP()))
-            val sub = text((if (count > 0) "最近 " + count + " 条事件" else "暂无事件") +
-                    " · 环形缓冲保留 10 分钟", 11.5f, Typeface.NORMAL, cTxS())
+            box.addView(text("运行日志与诊断", 17f, Typeface.BOLD, cTxP()))
+            val subText = if (embedded()) {
+                (if (count > 0) "宿主事件 $count 条" else "暂无宿主事件") + " · 含环境与实况诊断"
+            } else {
+                "含环境/签名/配置诊断 + 宿主 Logcat" + (if (count > 0) " · 模块事件 $count 条" else "")
+            }
+            val sub = text(subText, 11.5f, Typeface.NORMAL, cTxS())
             val subLp = skin!!.matchWrap()
             subLp.topMargin = dp(3)
             box.addView(sub, subLp)
@@ -3963,8 +4335,7 @@ class MainActivity : Activity() {
             btns.addView(sheetButton("复制", dlg, Runnable {
                 try {
                     val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-                    val text = if (shown.length > 0) shown else CaptureLog.recentText(400)
-                    cm.setPrimaryClip(ClipData.newPlainText("NKLog", text))
+                    cm.setPrimaryClip(ClipData.newPlainText("NKDiag", content))
                     toast("已复制到剪贴板")
                 } catch (t: Throwable) {
                     toast("复制失败：" + t.message)
@@ -3972,12 +4343,34 @@ class MainActivity : Activity() {
             }), btnMargin())
 
             btns.addView(sheetButton("导出 txt", dlg, Runnable {
-                var path: String? = null
-                try {
-                    path = CaptureLog.dumpRecent(this@MainActivity)
-                } catch (ignored: Throwable) {
-                }
-                toast(if (path == null) "导出失败：请稍后重试" else "已导出：" + path)
+                Thread(Runnable {
+                    var path: String? = null
+                    var errMsg: String? = null
+                    try {
+                        path = CaptureLog.dumpDiagnostics(appCtx, header, hostLogcat)
+                    } catch (t: Throwable) {
+                        errMsg = "${t.javaClass.simpleName}:${t.message ?: "err"}"
+                        CaptureLog.note(android.util.Log.WARN, "NKApp", "event=diag_export_fail err=$errMsg")
+                        android.util.Log.w("NKApp", "event=diag_export_fail", t)
+                    }
+                    val reason = errMsg ?: CaptureLog.lastPublishError()
+                    if (path == null && !reason.isNullOrEmpty()) {
+                        CaptureLog.note(android.util.Log.WARN, "NKApp", "event=diag_export_fail reason=$reason")
+                        android.util.Log.w("NKApp", "event=diag_export_fail reason=$reason")
+                    }
+                    val msg = if (path != null) {
+                        "已导出：$path"
+                    } else {
+                        "导出失败：" + (if (!reason.isNullOrEmpty()) reason else "请稍后重试")
+                    }
+                    android.os.Handler(android.os.Looper.getMainLooper()).post(Runnable {
+                        try {
+                            Toast.makeText(appCtx, msg, Toast.LENGTH_LONG).show()
+                        } catch (t: Throwable) {
+                            android.util.Log.w("NKApp", "event=diag_export_toast_fail", t)
+                        }
+                    })
+                }, "nk-diag-export").start()
             }), btnMargin())
 
             btns.addView(sheetButton("关闭", dlg, null), btnMargin())
@@ -3993,7 +4386,14 @@ class MainActivity : Activity() {
                 w.setAttributes(lp)
             }
         } catch (t: Throwable) {
-            toast("打开日志失败：" + t.message)
+            CaptureLog.note(android.util.Log.WARN, "NKApp", "event=show_log_sheet_fail err=${t.javaClass.simpleName}:${t.message}")
+            android.util.Log.w("NKApp", "event=show_log_sheet_fail", t)
+            android.os.Handler(android.os.Looper.getMainLooper()).post(Runnable {
+                try {
+                    Toast.makeText(appCtx, "打开日志失败：" + t.message, Toast.LENGTH_LONG).show()
+                } catch (_: Throwable) {
+                }
+            })
         }
     }
 

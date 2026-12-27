@@ -105,7 +105,13 @@ class MainHook : XposedModule() {
     }
 
     override fun onPackageReady(param: XposedModuleInterface.PackageReadyParam) {
-        val pkg = param.packageName ?: return
+        val pkg: String? = param.packageName
+        if (pkg == null) return
+        val process = loadedProcess
+        if (isUtilitySubprocess(process)) {
+            return
+        }
+
         var dataDir: String? = null
         try {
             val info = param.javaClass.getMethod("getApplicationInfo").invoke(param)
@@ -116,9 +122,21 @@ class MainHook : XposedModule() {
         }
         HostPrefs.hintPackage(pkg, dataDir)
 
+        val isSubprocess = process != null && process.contains(":")
+        if (isSubprocess) {
+            if (shouldForwardSubprocess(pkg, process!!)) {
+                try {
+                    org.navkit.geoassist.MainHook.onPackageReady(this, param)
+                } catch (t: Throwable) {
+                    Log.e(TAG, "subprocess forward failed", t)
+                }
+            }
+            return
+        }
+
         retryNativeLabels(param)
 
-        EmbeddedSettings.install(this, param, loadedProcess)
+        EmbeddedSettings.install(this, param, process)
 
         // 免 root 内置版：把悬浮窗入口挂进地图自己的窗口。
         // 只在集成模式下有意义（LSPatch 把模块并进宿主），普通 LSPosed 安装时
@@ -141,7 +159,7 @@ class MainHook : XposedModule() {
         //   `baidu_mine_entry_skipped reason=not_baidu host=com.tencent.map`。
         //   排障时这些噪音还会盖住真正有用的行；一个字符串比较就能全省掉。
         // 仅在百度主进程挂载 UI 入口（避免 :SandBoxProcess / :bdservice_v1 子进程挂载无效 UI 钩子）。
-        if (org.navkit.geoassist.MainHook.PKG_BMAP == pkg && loadedProcess?.contains(":") != true) {
+        if (org.navkit.geoassist.MainHook.PKG_BMAP == pkg) {
             try {
                 BaiduMineEntry.install(this, pkg, param.classLoader)
             } catch (t: Throwable) {
@@ -158,10 +176,20 @@ class MainHook : XposedModule() {
             Log.e(TAG, "amap install failed", t)
         }
 
+        // 实况活动通知增强（小米 HyperOS 超级岛 / OPPO ColorOS 流体云 / Android 16+ Live Updates）：
+        // 仅在三大地图主进程安装，子进程不挂。
+        if (EmbeddedSettingsPolicy.isHostPackage(pkg)) {
+            try {
+                LiveActivityHook.install(this, param)
+            } catch (t: Throwable) {
+                Log.w(TAG, "live activity install failed", t)
+            }
+        }
+
         // #81-2 修复：在普通 LSPosed 模式下不装 FloatingHooks，导致 Application 创建后
         // HostPrefs.remember(app) 未及时触发，实验特性（3D 建筑去除/锁帧）可能因冷启早期拿不到
         // Context/配置而偶发漏装。挂一次 callApplicationOnCreate 即可在 Application 就绪瞬间补检。
-        if (org.navkit.geoassist.MainHook.PKG_AMAP == pkg && loadedProcess?.contains(":") != true
+        if (org.navkit.geoassist.MainHook.PKG_AMAP == pkg
                 && appCreateHooked.compareAndSet(false, true)) {
             try {
                 val m = Instrumentation::class.java.getDeclaredMethod(
@@ -183,6 +211,31 @@ class MainHook : XposedModule() {
                 Log.w(TAG, "amap app create hook failed", t)
             }
         }
+    }
+
+    private fun isUtilitySubprocess(process: String?): Boolean {
+        if (process == null) return false
+        val colon = process.indexOf(':')
+        if (colon < 0) return false
+        val suffix = process.substring(colon + 1).lowercase(java.util.Locale.ROOT)
+        return suffix == "pushservice" ||
+            suffix.contains("crash") ||
+            suffix.startsWith("lite") ||
+            suffix.startsWith("download") ||
+            suffix.startsWith("remote") ||
+            suffix == "qqplayerprocess" ||
+            suffix == "installerror" ||
+            suffix.startsWith("bdservice")
+    }
+
+    private fun shouldForwardSubprocess(pkg: String, process: String): Boolean {
+        if (org.navkit.geoassist.MainHook.PKG_AMAP == pkg) {
+            return process.endsWith(":locationservice") || process.endsWith(":widgetProvider")
+        }
+        if (org.navkit.geoassist.MainHook.PKG_BMAP == pkg) {
+            return process.endsWith(":SandBoxProcess")
+        }
+        return false
     }
 
     companion object {

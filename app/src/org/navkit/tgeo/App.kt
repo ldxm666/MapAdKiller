@@ -52,17 +52,23 @@ class App private constructor() : XposedServiceHelper.OnServiceListener {
             //   宿主自己的 SharedPreferences（nk_tgeo_prefs.xml）永远可写，且 hook 侧读同一个文件。
             if (Cfg.embedded()) return Cfg.write(key, value)
             val s = service
-            if (s != null) {
-                try {
-                    if (s.getRemotePreferences(Cfg.GROUP).edit().putBoolean(key, value).commit()) {
-                        Cfg.invalidate()
-                        return true
-                    }
-                } catch (ignored: Throwable) {
-                }
+            if (s == null) {
+                H.log(android.util.Log.WARN, MainHook.TAG, "remote_write_failed reason=service_null key=" + key)
+                return false
             }
-            // 服务未连上（模块版首启 / 内置版降级）：本地后端兜底，不再直接返回 false。
-            return Cfg.write(key, value)
+            return try {
+                if (s.getRemotePreferences(Cfg.GROUP).edit().putBoolean(key, value).commit()) {
+                    Cfg.invalidate()
+                    true
+                } else {
+                    H.log(android.util.Log.WARN, MainHook.TAG, "remote_write_failed reason=commit_false key=" + key)
+                    false
+                }
+            } catch (t: Throwable) {
+                H.log(android.util.Log.WARN, MainHook.TAG,
+                    "remote_write_failed reason=" + t.javaClass.simpleName + " key=" + key)
+                false
+            }
         }
 
         /** 设置页读开关（服务未连上时按调用方给的缺省返回，与 hook 侧失效安全一致）。 */
@@ -206,14 +212,31 @@ class App private constructor() : XposedServiceHelper.OnServiceListener {
 
         @JvmStatic
         fun resetAll(): Boolean {
+            var ok = false
+            val tk = token()
+            if (Cfg.embedded()) {
+                try {
+                    val lp = Cfg.prefs()
+                    if (lp != null) {
+                        val e = lp.edit().clear()
+                        if (tk.isNotEmpty()) e.putString(K_TOKEN, tk)
+                        ok = e.commit()
+                        Cfg.invalidate()
+                    }
+                } catch (t: Throwable) {
+                    android.util.Log.w(TAG, "resetAll local failed: " + t)
+                }
+                return ok
+            }
             val s = service ?: return false
-            try {
-                val tk = token()
+            return try {
                 val e = s.getRemotePreferences(Cfg.GROUP).edit().clear()
-                if (tk != null && tk.length > 0) e.putString(K_TOKEN, tk) // token 保留
-                return e.commit()
+                if (tk.isNotEmpty()) e.putString(K_TOKEN, tk) // token 保留
+                val committed = e.commit()
+                if (committed) Cfg.invalidate()
+                committed
             } catch (t: Throwable) {
-                return false
+                false
             }
         }
 

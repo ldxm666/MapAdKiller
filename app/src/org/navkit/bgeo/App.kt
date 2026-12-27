@@ -65,19 +65,26 @@ class App : Application(), XposedServiceHelper.OnServiceListener {
             //   （nk_bgeo_prefs.xml）永远可写，且 hook 侧读的就是同一个文件，所以直接走本地。
             if (Cfg.embedded()) return Cfg.write(key, value)
             val s = service
-            if (s != null) {
-                try {
-                    val editor = s.getRemotePreferences(Cfg.GROUP).edit().putBoolean(key, value)
-                    if (value && Spec.isCommuteChild(key)) editor.putBoolean(Spec.K_HC, true)
-                    if (value && Spec.isMineChild(key)) editor.putBoolean(Spec.K_MINE_APPLY, true)
-                    if (editor.commit()) {
-                        Cfg.invalidate(key)
-                        return true
-                    }
-                } catch (ignored: Throwable) { }
+            if (s == null) {
+                H.log(android.util.Log.WARN, MainHook.TAG, "remote_write_failed reason=service_null key=" + key)
+                return false
             }
-            // 服务未连上（模块版首启 / 内置版降级）：本地后端兜底，不再直接返回 false。
-            return Cfg.write(key, value)
+            return try {
+                val editor = s.getRemotePreferences(Cfg.GROUP).edit().putBoolean(key, value)
+                if (value && Spec.isCommuteChild(key)) editor.putBoolean(Spec.K_HC, true)
+                if (Spec.isMineChild(key)) editor.putBoolean(Spec.K_MINE_APPLY, true)
+                if (editor.commit()) {
+                    Cfg.invalidate(key)
+                    true
+                } else {
+                    H.log(android.util.Log.WARN, MainHook.TAG, "remote_write_failed reason=commit_false key=" + key)
+                    false
+                }
+            } catch (t: Throwable) {
+                H.log(android.util.Log.WARN, MainHook.TAG,
+                        "remote_write_failed reason=" + t.javaClass.simpleName + " key=" + key)
+                false
+            }
         }
 
         /** 设置页读开关（服务未连上时按「可见」返回，与 hook 侧失效安全一致）。 */

@@ -18,7 +18,7 @@ public final class BaiduMineCardsTest {
     private static final String[][] FUNC_CARDS={{"common"},{"car"},{"voice","oldVoice"},{"carLogo"},
         {"sport"},{"contribution","ugc"}};
     private static final List<String> ALWAYS_HIDDEN=Arrays.asList(
-        "goldCoin","dxmFinance","userOperation","shop","gold","banner","sign");
+        "goldCoin","dxmFinance","userOperation","digitalAssets","shop","gold","banner","sign");
     private static void check(boolean ok,String label){checks++;if(!ok)throw new AssertionError(label);}
     private static void set(String name,Object value)throws Exception{
         Field f=Cfg.class.getDeclaredField(name);f.setAccessible(true);f.set(null,value);
@@ -69,10 +69,14 @@ public final class BaiduMineCardsTest {
             "processServerData:function(e){this.processCardList(e.data)},"+
             "processCardList:function(e){this.data.set(\"cardList\",[].concat(e))}};"+
             "var template='s-for=\"cardName in cardList\"';";
+        String showCardListTrackBy=plain.replace("s-for=\"cardName in cardList\"",
+            "s-for=\"cardName in showCardList trackBy cardName\"");
         String compiled=plain.replace("s-for=\"cardName in cardList\"",
             "for:{item:\"cardName\",value:{type:4,paths:[{type:1,value:\"cardList\"}]}}");
+        String compiledShow=plain.replace("s-for=\"cardName in cardList\"",
+            "for:{item:\"cardName\",value:{type:4,paths:[{type:1,value:\"showCardList\"}]}}");
         List<String> hidden=Arrays.asList("car","voice");
-        for(String source:Arrays.asList(plain,compiled)){
+        for(String source:Arrays.asList(plain,showCardListTrackBy,compiled,compiledShow)){
             String adapted=BaiduMineCards.script(source,hidden);
             check(!adapted.equals(source),"known template adapted");
             check(adapted.contains("this.data.set(\"cardList\",[].concat(e))"),"native model assignment preserved");
@@ -92,9 +96,23 @@ public final class BaiduMineCardsTest {
         check(userCenterAdapted.contains("paths:[{type:1,value:\"__nkMineSign238\"}]"), "userCenter sign AST rewritten");
         for(String key:FUNC_KEYS){
             values.put(Spec.K_MINE_APPLY,false);
-            check(App.write(key,true),"child commits through actual embedded settings path");
-            check(Boolean.TRUE.equals(values.get(Spec.K_MINE_APPLY)),"individual card enables master");
+            check(App.write(key,false),"child off commits through actual embedded settings path");
+            check(Boolean.TRUE.equals(values.get(Spec.K_MINE_APPLY)),"disabling individual card enables master");
+            values.put(Spec.K_MINE_APPLY,false);
+            check(App.write(key,true),"child on commits through actual embedded settings path");
+            check(Boolean.TRUE.equals(values.get(Spec.K_MINE_APPLY)),"enabling individual card enables master");
         }
+        // Non-embedded mode with service == null must return false instead of writing local prefs.
+        set("embState",0);
+        Field svcField=App.class.getDeclaredField("service");svcField.setAccessible(true);
+        Object prevSvc=svcField.get(null);svcField.set(null,null);
+        Field hostEmb=org.navkit.geoassist.HostInfo.class.getDeclaredField("embedded");hostEmb.setAccessible(true);
+        // HostInfo.isEmbedded() returns false in full-module tests when package is not embedded.
+        values.put("test_non_emb_key",true);
+        check(!App.write("test_non_emb_key",false),"non-embedded write with null service returns false");
+        check(Boolean.TRUE.equals(values.get("test_non_emb_key")),"non-embedded null service does not mutate local prefs");
+        svcField.set(null,prevSvc);
+        set("embState",1);
         Runtime runtime=new Runtime();BaiduMineCards.track(runtime);
         Method publish=BaiduMineCards.Companion.getClass().getDeclaredMethod("publish");publish.setAccessible(true);
         values.put(Spec.K_MINE_APPLY,true);

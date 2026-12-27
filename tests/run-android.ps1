@@ -65,7 +65,11 @@ $testClasses = @(
     'org.navkit.core.CompatibilityTest',
     'org.navkit.core.EmbeddedSettingsPolicyTest',
     'org.navkit.core.FrameworkStatusTest',
-    'org.navkit.core.V241RegressionTest'
+    'org.navkit.core.V241RegressionTest',
+    'org.navkit.geoassist.AmapFakeLoginFcTest',
+    'org.navkit.bgeo.BaiduPoiAdsTest',
+    'org.navkit.core.DiagnosticsSyncTest',
+    'org.navkit.core.LiveActivityTest'
 )
 if ($TestFilter) {
     $testClasses = @($testClasses | Where-Object { $_ -match $TestFilter })

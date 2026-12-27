@@ -284,12 +284,14 @@ object Config {
     const val K_AMAP_FPS_ON = "amap_fps_on"
     const val K_AMAP_FPS_TARGET = "amap_fps_target"
     const val K_AMAP_BUILDING_ON = "amap_building_on"
-    // ── 伪登录态 / 风控处置旁路（2.4.0.2 新增，默认开启，面板可关闭）────────────
-    // 语义为正：true = 功能开启；两键均不在 defaultVisible() 中列出，走兜底 true。
-    // amap_fake_login：未登录时伪造本地登录态 + 抑制登录页入口/预登录页拦截（已登录真实账号时透传真实值）。
-    // amap_fc_bypass  ：旁路阿里安全 FC 响应处理（LOGIN/DENY 等动作）与 DSPC 处置响应（461 / x-amap-dspc）。
+    // ── 伪登录态 / 风控处置旁路 ────────────────────────────────────────────────
+    // amap_fake_login    ：默认关闭（2.4.0.3 起用户按需开启）。未登录时伪造本地登录态 + 抑制登录页入口/预登录页拦截（真实登录透传）。
+    // amap_fc_bypass     ：默认关闭（#83）。旁路强制登录（FCSubAction.LOGIN / AccountProvider.login）与 DSPC 处置（461 / x-amap-dspc）。
+    // amap_fc_freq_bypass：默认开启（2.4.2）。旁路阿里安全交互式频控/滑块/阻断弹窗（FL/NC/DENY 与 Baxia 容器页）并立即释放 FCProcessor 锁，
+    //                      同时严格保留静默 x5sec / WUA（1L）与 FCMainAction.RETRY 通路（#83）。
     const val K_AMAP_FAKE_LOGIN = "amap_fake_login"
     const val K_AMAP_FC_BYPASS = "amap_fc_bypass"
+    const val K_AMAP_FC_FREQ_BYPASS = "amap_fc_freq_bypass"
     const val K_VOICE_CLASSIC = "voice_classic"
     const val K_LIGHT_RUNTIME = "light_runtime"
     // The map's default page is kept; removing it invalidates navigation return targets.
@@ -538,6 +540,8 @@ object Config {
         // 服务端对未登录/高风控设备下发 FCSubAction.LOGIN 时，默认放行真实登录页而非静默返回失败，
         // 避免地点详情页与搜索被伪装成「咿…网络好像开小差了 / 未找到信息」；需要屏蔽弹窗的用户可主动开启。
         if (K_AMAP_FAKE_LOGIN == key || K_AMAP_FC_BYPASS == key || K_HOME_MSG_BAR == key) return false
+        // 交互式频繁操作/滑块/阻断风控弹窗（FL/NC/DENY）默认开启拦截，同时严格保留 WUA(1L)/RETRY 静默令牌刷新（#83）。
+        if (K_AMAP_FC_FREQ_BYPASS == key) return true
         if (K_DEBUG_LOG == key || K_TOOLS_ALLOWLIST == key || K_MAP_POI == key
                 || K_TOOL_COLOR_ICON == key || K_PLACE_RECOMMEND == key) return false
         if (key == K_TAXI_ACTIVITY || key == K_TAXI_COUPON || key == K_TAXI_AD

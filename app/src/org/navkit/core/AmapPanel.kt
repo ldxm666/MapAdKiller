@@ -248,6 +248,12 @@ class AmapPanel private constructor() {
                                     "服务端校验真实账号凭证的功能（订单、云同步等）不在此开关范围内。"
                         ),
                         PanelTypes.Item(
+                            Config.K_AMAP_FC_FREQ_BYPASS,
+                            "屏蔽操作过于频繁风控弹窗",
+                            "默认开启：拦截「你的操作过于频繁，请稍后再试」等交互式频控/滑块弹窗（FCSubAction FL/NC/DENY 与 Baxia 容器页）并立即释放风控锁；" +
+                                    "保留静默 x5sec / WUA 令牌刷新（#83），不影响正常地点详情与搜索。关闭后恢复高德原生频控弹窗（即时生效）。"
+                        ),
+                        PanelTypes.Item(
                             Config.K_AMAP_FC_BYPASS,
                             "屏蔽风控处置与强制登录弹窗",
                             "默认关闭：开启后屏蔽强制登录弹窗（AccountProvider.login）与 x-amap-dspc / 461 处置弹窗，" +

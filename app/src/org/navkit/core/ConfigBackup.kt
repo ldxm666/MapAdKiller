@@ -41,7 +41,8 @@ class ConfigBackup private constructor() {
             "amap_fps_target",
             "navi_info_percent",
             "cruise_min_kmh",
-            "cruise_drive_sec"
+            "cruise_drive_sec",
+            LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM
         ))
 
         /**

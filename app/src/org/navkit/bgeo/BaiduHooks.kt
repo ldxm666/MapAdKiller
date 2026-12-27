@@ -96,6 +96,8 @@ class BaiduHooks private constructor() {
             BaiduSdkBlock.installBmad(cl)
             // 版本更新：检查不发、弹窗不弹。默认生效，无开关（用户明确要求）。
             BaiduUpdateBlock.install(cl)
+            // M2b: 百度实时导航/巡航/公交地铁遥测采集（仅观察，不阻塞宿主）
+            BaiduLiveTelemetry.install(cl)
 
             // Native home tools/tabs still use HomeClean. Mine cards use the single Talos
             // render binding below; never mix it with legacy gk or Array.prototype filters.

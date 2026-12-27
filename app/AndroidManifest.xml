@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.navkit.geoassist"
-    android:versionCode="24101"
-    android:versionName="2.4.1.1">
+    android:versionCode="24200"
+    android:versionName="2.4.2">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
@@ -17,6 +17,8 @@
         用户看到的就是「抓完什么都不提示」。运行时申请在 MainActivity#ensureNotifyPermission()。
     -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Android 16+ 原生实况通知（Live Updates / ColorOS 流体云）权限 -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
 
     <!-- Android 11+ 包可见性：设置页要读三家地图的版本号/作用域做状态自检 -->
     <queries>

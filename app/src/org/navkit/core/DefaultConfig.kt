@@ -165,6 +165,17 @@ class DefaultConfig private constructor() {
         }
 
         private fun apply(force: Boolean, context: Context?): Result {
+            try {
+                return applyInternal(force, context)
+            } finally {
+                try {
+                    App.notifyDefaultsCompleted()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        private fun applyInternal(force: Boolean, context: Context?): Result {
             val service = service()
             // ★ 2.3.0：宿主包名必须先算，它决定「没有框架服务能不能继续」。
             //   免 root 内置版（LSPatch）里服务通道本来就起不来，而 hook 读的是**宿主本地**文件，

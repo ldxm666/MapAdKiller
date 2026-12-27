@@ -167,6 +167,8 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
 
     /** 面板重建时会被置空；倒计时线程只在还挂着窗口时才继续刷。 */
     private var captureLogButton: TextView? = null
+    private var liveModeValueView: TextView? = null
+    private var liveCapsView: TextView? = null
 
     private var hdCache: HyperDesign? = null
 
@@ -1102,6 +1104,8 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         aboutUpdateRow = null
         aboutMirrorRow = null
         captureLogButton = null
+        liveModeValueView = null
+        liveCapsView = null
         body.removeAllViews()
         // The old rows (and their sliders / switches) are gone with the body; drop the refs so
         // sync() can never poke a detached view.
@@ -1175,6 +1179,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
                 // 服务器公告：一行开关 + 一行入口。排在版本行上面 —— 公告是作者要用户
                 // 立刻看到的东西，版本号是查资料时才看的。
                 body.addView(buildAnnounceRows())
+                body.addView(buildLiveActivityRows())
                 body.addView(buildCaptureLogRow())
                 body.addView(buildAboutRows())
             }
@@ -1326,8 +1331,16 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
                 if (ok) {
                     // Same-process readers cache for 2s; drop it so the next read agrees.
                     FloatingConfig.invalidate()
-                    if (Vendor.baidu() && next && key in arrayOf("hc_home", "hc_company", "hc_setting")) {
-                        switches["ui_home_company"]?.setChecked(true, true)
+                    if (Vendor.baidu()) {
+                        if (next && key in arrayOf("hc_home", "hc_company", "hc_setting")) {
+                            switches["ui_home_company"]?.setChecked(true, true)
+                        }
+                        if (key in BAIDU_MINE_CHILD_KEYS) {
+                            switches["mine_apply"]?.setChecked(true, true)
+                        }
+                    }
+                    if (key == LiveActivityConfig.K_LIVE_ACTIVITY_ENABLED) {
+                        refreshLiveActivityViews()
                     }
                 } else {
                     view.setChecked(!next, true)
@@ -2107,6 +2120,8 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
             keys.addAll(FeedCardConfig.LEGACY_KEYS)
             keys.addAll(ConfigBackup.INT_KEYS)
         }
+        keys.add(LiveActivityConfig.K_LIVE_ACTIVITY_ENABLED)
+        keys.add(LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM)
         return java.util.Collections.singletonMap(groupKey, keys)
     }
 
@@ -2250,6 +2265,128 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         builder.show()
     }
 
+    private fun buildLiveActivityRows(): View {
+        val wrap = LinearLayout(ctx)
+        wrap.orientation = LinearLayout.VERTICAL
+        wrap.setPadding(UiKit.dp(ctx, 6f), UiKit.dp(ctx, 4f),
+                UiKit.dp(ctx, 6f), 0)
+
+        wrap.addView(sectionHeader("系统实况活动通知", 3))
+        wrap.addView(buildRow(PanelTypes.Item(
+            LiveActivityConfig.K_LIVE_ACTIVITY_ENABLED,
+            "开启实况活动通知",
+            "导航进行中自动增强小米超级岛、OPPO 流体云或 Android 原生实况胶囊。"
+        )))
+
+        // 平台模式选择器（0..4）
+        val modeRow = LinearLayout(ctx)
+        modeRow.orientation = LinearLayout.HORIZONTAL
+        modeRow.gravity = Gravity.CENTER_VERTICAL
+        modeRow.minimumHeight = UiKit.dp(ctx, HyperDesign.ROW_H.toFloat())
+        modeRow.setPadding(
+            UiKit.dp(ctx, HyperDesign.ROW_PAD.toFloat()), UiKit.dp(ctx, HyperDesign.S2.toFloat()),
+            UiKit.dp(ctx, HyperDesign.ROW_PAD.toFloat()), UiKit.dp(ctx, HyperDesign.S2.toFloat())
+        )
+        modeRow.background = UiKit.rippleBare(cRipple(), UiKit.dpf(ctx, HyperDesign.R_CONTROL))
+        modeRow.isClickable = true
+        UiKit.pressable(modeRow, HyperDesign.PRESS_ROW)
+
+        val modeTexts = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val modeTitle = TextView(ctx).apply {
+            text = "实况通知平台模式"
+            setTextSize(HyperDesign.T_BODY1)
+            setLineSpacing(0f, 1.2f)
+            setTextColor(cTxP())
+            typeface = Skin.MEDIUM
+        }
+        modeTexts.addView(modeTitle)
+        val modeVal = TextView(ctx).apply {
+            setTextSize(HyperDesign.T_BODY3)
+            setLineSpacing(0f, 1.2f)
+            setTextColor(cAccent())
+        }
+        liveModeValueView = modeVal
+        modeTexts.addView(modeVal, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = UiKit.dp(ctx, 3f) })
+        modeRow.addView(modeTexts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        modeRow.addView(TextView(ctx).apply {
+            text = "›"
+            setTextSize(HyperDesign.T_SUBTITLE)
+            setTextColor(cTxS())
+        })
+        modeRow.setOnClickListener { showLivePlatformDialog() }
+        wrap.addView(modeRow, matchWrap())
+
+        val capsView = TextView(ctx).apply {
+            setTextSize(HyperDesign.T_LABEL)
+            setLineSpacing(0f, 1.25f)
+            setTextColor(cTxS())
+            setPadding(
+                UiKit.dp(ctx, HyperDesign.ROW_PAD.toFloat()), UiKit.dp(ctx, 2f),
+                UiKit.dp(ctx, HyperDesign.ROW_PAD.toFloat()), UiKit.dp(ctx, 8f)
+            )
+        }
+        liveCapsView = capsView
+        wrap.addView(capsView, matchWrap())
+
+        val testBtn = captureButton("发送测试实况通知")
+        testBtn.setOnClickListener {
+            try {
+                val res = LiveActivityPublisher.postTestNotification(ctx)
+                toast(res.message)
+                refreshLiveActivityViews()
+            } catch (t: Throwable) {
+                toast("发送测试通知失败：" + (t.message ?: t.javaClass.simpleName))
+            }
+        }
+        val testWrap = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(UiKit.dp(ctx, 14f), 0, UiKit.dp(ctx, 14f), UiKit.dp(ctx, 6f))
+            addView(testBtn, matchWrap())
+        }
+        wrap.addView(testWrap, matchWrap())
+        refreshLiveActivityViews()
+        return wrap
+    }
+
+    private fun showLivePlatformDialog() {
+        val modes = IntArray(5) { it }
+        val labels = Array(5) { i -> LiveActivityConfig.platformLabel(modes[i]) }
+        val cur = LiveActivityConfig.normalizePlatform(
+            FloatingConfig.readInt(LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM, LiveActivityConfig.DEFAULT_PLATFORM)
+        )
+        android.app.AlertDialog.Builder(ctx)
+            .setTitle("选择实况通知平台模式")
+            .setSingleChoiceItems(labels, cur) { dlg, which ->
+                val ok = FloatingConfig.writeInt(LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM, which)
+                if (ok) {
+                    FloatingConfig.invalidate()
+                    refreshLiveActivityViews()
+                    toast("已切换为：${LiveActivityConfig.platformLabel(which)}")
+                } else {
+                    toast(writeFailedHint())
+                    refreshStatus()
+                }
+                dlg.dismiss()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun refreshLiveActivityViews() {
+        val mode = LiveActivityConfig.normalizePlatform(
+            FloatingConfig.readInt(LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM, LiveActivityConfig.DEFAULT_PLATFORM)
+        )
+        liveModeValueView?.text = LiveActivityConfig.platformLabel(mode)
+        val caps = try {
+            LiveActivityPlatform.probeCapabilities(ctx, ctx.packageName, mode).summaryText()
+        } catch (t: Throwable) {
+            "capability_probe_failed: ${t.javaClass.simpleName}"
+        }
+        liveCapsView?.text = "设备能力：$caps"
+    }
+
     /* ------------------------------------------------------------ 主动抓包（诊断） */
 
     /**
@@ -2277,17 +2414,24 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         capTitle.setPadding(UiKit.dp(ctx, 2f), 0, UiKit.dp(ctx, 2f), UiKit.dp(ctx, 8f))
         wrap.addView(capTitle, matchWrap())
 
-        val before = captureButton("抓取前 10 分钟日志（立即生成 txt）")
+        val before = captureButton("导出完整诊断日志（立即生成 txt）")
         before.setOnClickListener(object : View.OnClickListener {
             override fun onClick(v: View) {
-                toast("正在导出最近十分钟的数据…")
-                var path: String? = null
-                try {
-                    path = CaptureLog.dumpRecent(ctx)
-                } catch (t: Throwable) {
-                    Log.w(TAG, "event=capture_dump_fail err=" + t.javaClass.name)
-                }
-                toast(if (path != null) "已保存：" + path else "导出失败：系统拒绝写文件，见 logcat")
+                toast("正在整理完整诊断日志…")
+                Thread(Runnable {
+                    var path: String? = null
+                    try {
+                        val header = buildEmbeddedDiagnosticHeader()
+                        val logcat = try { CaptureLog.fetchHostLogcat(200) } catch (_: Throwable) { "" }
+                        path = CaptureLog.dumpDiagnostics(ctx, header, logcat)
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "event=capture_dump_fail err=" + t.javaClass.name)
+                    }
+                    val savedPath = path
+                    post(Runnable {
+                        toast(if (savedPath != null) "已保存：" + savedPath else "导出失败：系统拒绝写文件，见 logcat")
+                    })
+                }, "nk-float-diag").start()
             }
         })
         wrap.addView(before, matchWrap())
@@ -2323,6 +2467,103 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         wrap.addView(hint, matchWrap())
         if (CaptureLog.running()) tickCaptureLog(after)
         return wrap
+    }
+
+    private fun buildEmbeddedDiagnosticHeader(): String {
+        val sb = StringBuilder(2048)
+        sb.append("[1. 环境与框架状态]\n")
+        sb.append("module=").append(Version.NAME).append(" (").append(Version.CODE).append(")\n")
+        sb.append("process_mode=embedded host=").append(ctx.packageName)
+            .append(" isEmbedded=").append(FloatingConfig.isEmbedded())
+            .append(" backend=").append(FloatingConfig.backend())
+            .append(" writePath=").append(FloatingConfig.writePath()).append('\n')
+        sb.append("device=").append(android.os.Build.MANUFACTURER).append(' ')
+            .append(android.os.Build.MODEL)
+            .append(" brand=").append(android.os.Build.BRAND)
+            .append(" rom=").append(android.os.Build.DISPLAY)
+            .append(" android=").append(android.os.Build.VERSION.RELEASE)
+            .append(" sdk=").append(android.os.Build.VERSION.SDK_INT).append('\n')
+        try {
+            val liveEnabled = LiveActivityConfig.readEnabled(ctx.packageName)
+            val liveMode = LiveActivityConfig.readPlatform(ctx.packageName)
+            val caps = LiveActivityPlatform.probeCapabilities(ctx, ctx.packageName, liveMode)
+            sb.append("live_activity: enabled=").append(liveEnabled)
+                .append(" mode=").append(liveMode)
+                .append(" (").append(LiveActivityConfig.platformLabel(liveMode)).append(")")
+                .append(" | ").append(caps.summaryText()).append('\n')
+        } catch (t: Throwable) {
+            sb.append("live_activity: probe_err=").append(t.javaClass.simpleName).append('\n')
+        }
+        sb.append("\n[2. 宿主地图安装与签名诊断]\n")
+        try {
+            val pm = ctx.packageManager
+            val flags = if (android.os.Build.VERSION.SDK_INT >= 28) {
+                android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                @Suppress("DEPRECATION")
+                android.content.pm.PackageManager.GET_SIGNATURES
+            }
+            val pi = pm.getPackageInfo(ctx.packageName, flags)
+            val vName = pi.versionName ?: "?"
+            val vCode = if (android.os.Build.VERSION.SDK_INT >= 28) {
+                pi.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                pi.versionCode.toLong()
+            }
+            var rawSig: ByteArray? = null
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                val arr = pi.signingInfo?.apkContentsSigners ?: pi.signingInfo?.signingCertificateHistory
+                if (arr != null && arr.isNotEmpty()) rawSig = arr[0].toByteArray()
+            }
+            if (rawSig == null) {
+                @Suppress("DEPRECATION")
+                val arr = pi.signatures
+                if (arr != null && arr.isNotEmpty()) rawSig = arr[0].toByteArray()
+            }
+            var sigHash = "-"
+            var dn = "-"
+            if (rawSig != null) {
+                try {
+                    val d = java.security.MessageDigest.getInstance("SHA-256").digest(rawSig)
+                    val hex = StringBuilder(16)
+                    for (i in 0 until minOf(8, d.size)) {
+                        val b = d[i].toInt() and 0xff
+                        if (b < 16) hex.append('0')
+                        hex.append(Integer.toHexString(b))
+                    }
+                    sigHash = hex.toString()
+                } catch (_: Throwable) {
+                }
+                try {
+                    val cert = java.security.cert.CertificateFactory.getInstance("X.509")
+                        .generateCertificate(java.io.ByteArrayInputStream(rawSig)) as java.security.cert.X509Certificate
+                    dn = cert.subjectX500Principal.name
+                } catch (_: Throwable) {
+                    dn = "?"
+                }
+            }
+            sb.append(ctx.packageName).append(": v").append(vName).append(" (").append(vCode)
+                .append(") sig=").append(sigHash).append(" dn=\"").append(dn).append("\"\n")
+        } catch (t: Throwable) {
+            sb.append(ctx.packageName).append(": err=").append(t.javaClass.simpleName).append('\n')
+        }
+        sb.append("\n[3. 当前配置摘要]\n")
+        try {
+            val group = LiveActivityConfig.prefGroupForPkg(ctx.packageName, true)
+            if (group != null) {
+                val sp = ctx.getSharedPreferences(group, Context.MODE_PRIVATE)
+                val map = java.util.TreeMap(sp.all)
+                sb.append("group=").append(group).append(" keys=").append(map.size).append('\n')
+                for ((k, v) in map) {
+                    if (k.startsWith("tool_id_")) continue
+                    sb.append("  ").append(k).append('=').append(v).append('\n')
+                }
+            }
+        } catch (t: Throwable) {
+            sb.append("prefs_err=").append(t.javaClass.simpleName).append('\n')
+        }
+        return sb.toString().trim()
     }
 
     private fun captureButton(text: String): TextView {
@@ -2739,6 +2980,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
             row.slider.contentDescription = row.metric.title + "，" + row.metric.labelAt(position)
         }
         applyAppearance()
+        refreshLiveActivityViews()
         refreshStatus()
     }
 
@@ -3196,6 +3438,11 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
             System.arraycopy(range, 0, out, 1, range.size)
             return out
         }
+
+        private val BAIDU_MINE_CHILD_KEYS = setOf(
+            "mine_grid", "mine_car", "mine_voice", "mine_carnav",
+            "mine_sport", "mine_build", "mine_ops", "mine_ad", "mine_sign"
+        )
 
         /** Gesture axis lock constants for [swipeAxis]. */
         private const val AXIS_NONE = 0

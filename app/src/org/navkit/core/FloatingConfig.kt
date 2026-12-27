@@ -149,7 +149,9 @@ class FloatingConfig private constructor() {
         @JvmStatic
         fun readInt(key: String, fallback: Int): Int {
             try {
-                if (Vendor.tmap() || Vendor.baidu()) return readIntViaService(key, fallback)
+                if (Vendor.tmap() || Vendor.baidu()) {
+                    return readIntViaService(key, fallback, intGroupFor(key))
+                }
                 return AmapPanel.readInt(key, fallback)
             } catch (t: Throwable) {
                 return fallback
@@ -167,33 +169,46 @@ class FloatingConfig private constructor() {
         @JvmStatic
         fun writeInt(key: String, value: Int): Boolean {
             try {
-                if (Vendor.tmap() || Vendor.baidu()) return writeIntViaService(key, value)
+                if (Vendor.tmap() || Vendor.baidu()) {
+                    val ok = writeIntViaService(key, value, intGroupFor(key))
+                    if (ok && key == LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM) {
+                        if (Vendor.tmap()) TmapPanel.invalidate() else BaiduPanel.invalidate()
+                    }
+                    return ok
+                }
                 return AmapPanel.writeInt(key, value)
             } catch (t: Throwable) {
                 return false
             }
         }
 
-        private fun readIntViaService(key: String, fallback: Int): Int {
+        private fun intGroupFor(key: String): String {
+            if (key == LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM) {
+                return if (Vendor.tmap()) LiveActivityConfig.GROUP_TMAP else LiveActivityConfig.GROUP_BAIDU
+            }
+            return FLOAT_GROUP
+        }
+
+        private fun readIntViaService(key: String, fallback: Int, group: String = FLOAT_GROUP): Int {
             if (isEmbedded()) {
-                val local = try { HostPrefs.local(FLOAT_GROUP) } catch (_: Throwable) { null }
+                val local = try { HostPrefs.local(group) } catch (_: Throwable) { null }
                 if (local != null && local.contains(key)) return local.getInt(key, fallback)
             }
             val service = App.service() ?: return fallback
-            return service.getRemotePreferences(FLOAT_GROUP).getInt(key, fallback)
+            return service.getRemotePreferences(group).getInt(key, fallback)
         }
 
-        private fun writeIntViaService(key: String, value: Int): Boolean {
+        private fun writeIntViaService(key: String, value: Int, group: String = FLOAT_GROUP): Boolean {
             var ok = false
             if (isEmbedded()) {
-                val local = try { HostPrefs.local(FLOAT_GROUP) } catch (_: Throwable) { null }
+                val local = try { HostPrefs.local(group) } catch (_: Throwable) { null }
                 if (local != null) {
                     ok = local.edit().putInt(key, value).commit()
                 }
             }
             try {
                 val service = App.service()
-                if (service != null && service.getRemotePreferences(FLOAT_GROUP).edit().putInt(key, value).commit()) {
+                if (service != null && service.getRemotePreferences(group).edit().putInt(key, value).commit()) {
                     ok = true
                 }
             } catch (_: Throwable) {

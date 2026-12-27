@@ -3,9 +3,11 @@ package org.navkit.geoassist
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
 
@@ -18,6 +20,7 @@ import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
 import java.util.TreeMap
+import java.util.concurrent.TimeUnit
 
 /**
  * 主动抓包（诊断用）。两种取法，都落一个 txt 到「内部存储/Download/Mapadkiller/」——
@@ -54,6 +57,9 @@ object CaptureLog {
     private const val RING_MS = 10 * 60 * 1000L
     private const val RING_MAX = 6000
     private const val SAMPLE_MS = 5000L
+    private const val HOST_LOGCAT_TAGS =
+        "NKGeo:V NKBGeo:V NKTGeo:V NKCore:V NKPrefs:V NKFloat:V NKCapture:V NKApp:V NKDefaults:V NKLive:V NKStyle:V NKGeom:V NKEmbedded:V LSPosedFramework:V LSPosed:V LSPosed-Bridge:V AndroidRuntime:E"
+    private const val LOGCAT_TIMEOUT_MS = 4500L
 
     private val LOCK = Any()
     /** 每条都带 epoch 毫秒前缀：「1700000000123|11:33:20.123|I|tag|msg」。 */
@@ -85,6 +91,10 @@ object CaptureLog {
     private var prefsStart: Map<String, String>? = null
     @Volatile
     private var lines = 0
+    @Volatile
+    private var lastPublishError: String? = null
+    private val SAFE_EXPORT_NAME_REGEX = Regex("^[A-Za-z0-9._-]+$")
+    private const val SU_PUBLISH_TIMEOUT_MS = 2000L
 
     /**
      * 唯一的写盘线程。
@@ -170,13 +180,175 @@ object CaptureLog {
             b.append("\n===== 结束 =====\n")
             b.append("source=ring events=").append(n).append('\n')
             val path = publish(ctx, name, b.toString())
-            H.log(Log.INFO, MainHook.TAG, "event=capture_dump kind=last10m events=" + n
-                    + " path=" + path)
+            ev(Log.INFO, "event=capture_dump kind=last10m events=" + n + " path=" + path)
             return path
         } catch (t: Throwable) {
-            H.log(Log.WARN, MainHook.TAG, "event=capture_dump_fail err=" + t)
+            ev(Log.WARN, "event=capture_dump_fail err=" + t)
             return null
         }
+    }
+
+    /**
+     * Fetch host & framework logcat via daemon-side `-s` filtering WITHOUT pre-filter `-t`
+     * (Android logcat applies `-t` to the raw unfiltered buffer before `-s`, which drops older
+     * startup/hook lines on busy ROMs like HyperOS). Keeps the last [limitLines] matching lines
+     * in memory and filters `LSPosedFramework` entries to this module (`org.navkit.geoassist`).
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun fetchHostLogcat(limitLines: Int = 500): String {
+        val n = Math.max(50, Math.min(limitLines, 5000))
+        val suCmd = arrayOf("su", "-c", "logcat -d -v threadtime -s $HOST_LOGCAT_TAGS")
+        val rootRes = execLogcatCommand(suCmd, LOGCAT_TIMEOUT_MS, n)
+        if (rootRes.first == 0 && rootRes.second.isNotEmpty()) {
+            return rootRes.second
+        }
+        val localCmd = arrayOf(
+            "logcat", "-d", "-v", "threadtime", "-s",
+            "NKGeo:V", "NKBGeo:V", "NKTGeo:V", "NKCore:V", "NKPrefs:V",
+            "NKFloat:V", "NKCapture:V", "NKApp:V", "NKDefaults:V", "NKLive:V",
+            "NKStyle:V", "NKGeom:V", "NKEmbedded:V", "LSPosedFramework:V",
+            "LSPosed:V", "LSPosed-Bridge:V", "AndroidRuntime:E"
+        )
+        val localRes = execLogcatCommand(localCmd, 2500L, n)
+        if (localRes.second.isNotEmpty()) {
+            return if (rootRes.first == 0) {
+                localRes.second
+            } else {
+                "[non-root logcat fallback; su_rc=${rootRes.first}]\n" + localRes.second
+            }
+        }
+        return if (rootRes.first == 0) {
+            ""
+        } else {
+            "[logcat unavailable; su_rc=${rootRes.first}, local_rc=${localRes.first}]"
+        }
+    }
+
+    /** Assemble structured 5-section diagnostic report (header 1..3 -> logcat 4 -> CaptureLog 5). */
+    @JvmStatic
+    @JvmOverloads
+    fun buildDiagnosticsText(header: String, hostLogcat: String, maxEvents: Int = 400): String {
+        val now = System.currentTimeMillis()
+        val b = StringBuilder(64 * 1024)
+        b.append("===== Mapadkiller 诊断报告 =====\n")
+        b.append("generated=").append(ts(now)).append('\n')
+        b.append("device=").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
+            .append(" android=").append(Build.VERSION.RELEASE)
+            .append(" sdk=").append(Build.VERSION.SDK_INT).append('\n')
+        b.append("module=").append(moduleVersion()).append("\n\n")
+
+        val cleanHeader = header.trim()
+        if (cleanHeader.isNotEmpty()) {
+            b.append(cleanHeader).append("\n\n")
+        }
+
+        b.append("[4. 宿主及框架日志 (Logcat)]\n")
+        val cleanLogcat = hostLogcat.trim()
+        if (cleanLogcat.isNotEmpty()) {
+            b.append(cleanLogcat).append("\n\n")
+        } else {
+            b.append("(无宿主 Logcat 输出：可能需要 Root 权限或宿主进程尚未输出日志)\n\n")
+        }
+
+        b.append("[5. 模块进程最近事件 (CaptureLog)]\n")
+        val events = recentText(maxEvents).trim()
+        if (events.isNotEmpty()) {
+            b.append(events).append('\n')
+        } else {
+            b.append("(暂无模块进程事件)\n")
+        }
+        b.append("\n===== 报告结束 =====\n")
+        return b.toString()
+    }
+
+    /** 最近一次 publish() 失败原因（成功时为 null）。 */
+    @JvmStatic
+    fun lastPublishError(): String? = lastPublishError
+
+    /** Export structured UTF-8 diagnostics report (`Mapadkiller_diag_<timestamp>.txt`). */
+    @JvmStatic
+    fun dumpDiagnostics(context: Context?, header: String, hostLogcat: String): String? {
+        return try {
+            appCtx = context?.applicationContext
+            val now = System.currentTimeMillis()
+            val name = "Mapadkiller_diag_" +
+                SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(now)) + ".txt"
+            val report = buildDiagnosticsText(header, hostLogcat, 400)
+            val path = publish(context, name, report)
+            if (path != null) {
+                ev(Log.INFO, "event=diag_dump file=$name len=${report.length} path=$path")
+            } else {
+                ev(Log.WARN, "event=diag_dump_fail file=$name err=${lastPublishError ?: "unknown"}")
+            }
+            path
+        } catch (t: Throwable) {
+            lastPublishError = "${t.javaClass.simpleName}:${t.message ?: "err"}"
+            ev(Log.WARN, "event=diag_dump_fail err=$t")
+            null
+        }
+    }
+
+    private fun execLogcatCommand(cmd: Array<String>, timeoutMs: Long, maxLines: Int = 500): Pair<Int, String> {
+        var proc: Process? = null
+        try {
+            proc = ProcessBuilder(*cmd).redirectErrorStream(true).start()
+            val tail = ArrayDeque<String>(Math.min(maxLines + 8, 1024))
+            val stream = proc.inputStream
+            val readerThread = Thread({
+                try {
+                    val reader = java.io.BufferedReader(
+                        java.io.InputStreamReader(stream, Charset.forName("UTF-8"))
+                    )
+                    var line: String? = reader.readLine()
+                    while (line != null) {
+                        if (shouldKeepLogcatLine(line)) {
+                            tail.addLast(line)
+                            while (tail.size > maxLines) tail.removeFirst()
+                        }
+                        line = reader.readLine()
+                    }
+                } catch (_: Throwable) {
+                }
+            }, "nk-logcat-read")
+            readerThread.isDaemon = true
+            readerThread.start()
+            val finished = proc.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (!finished) {
+                try {
+                    proc.destroyForcibly()
+                } catch (_: Throwable) {
+                    try { proc.destroy() } catch (_: Throwable) {}
+                }
+                try { readerThread.join(250L) } catch (_: Throwable) {}
+                return Pair(-1, joinTail(tail))
+            }
+            try { readerThread.join(350L) } catch (_: Throwable) {}
+            val rc = try { proc.exitValue() } catch (_: Throwable) { -1 }
+            return Pair(rc, joinTail(tail))
+        } catch (_: Throwable) {
+            try { proc?.destroy() } catch (_: Throwable) {}
+            return Pair(-1, "")
+        }
+    }
+
+    private fun shouldKeepLogcatLine(line: String): Boolean {
+        if (line.startsWith("--------- beginning of")) return false
+        if (line.contains("LSPosedFramework:")) {
+            return line.contains("org.navkit.geoassist") ||
+                line.contains("NKGeo") || line.contains("NKBGeo") || line.contains("NKTGeo")
+        }
+        return true
+    }
+
+    private fun joinTail(lines: ArrayDeque<String>): String {
+        if (lines.isEmpty()) return ""
+        val sb = StringBuilder(Math.min(lines.size * 120, 256 * 1024))
+        for (ln in lines) {
+            if (sb.length + ln.length + 1 > 256 * 1024) break
+            sb.append(ln).append('\n')
+        }
+        return sb.toString().trim()
     }
 
     /** 首页「运行日志」面板用：内存环形缓冲里最近 max 条事件（时间升序，已排版）。 */
@@ -537,59 +709,215 @@ object CaptureLog {
 
     /**
      * 把内容发布成用户找得到的文件。顺序：
-     * 1) MediaStore「下载」集合 → 内部存储/Download/Mapadkiller/（API 29+，免权限，文件管理器可见）
+     * 1) MediaStore「下载」集合 → 内部存储/Download/Mapadkiller/（API 29+，IS_PENDING + 失败清理）
      * 2) 直接写 /sdcard/Download/Mapadkiller/（有全盘权限时）
-     * 3) App 自己的外部目录 Android/data/<pkg>/files/MapClean/（免权限）
-     * 4) filesDir/capture（兜底）
-     * @return 给用户看的路径（成功）或 null（全失败）
+     * 3) 非主线程限时的 su 兜底写 /sdcard/Download/Mapadkiller/（<=2000ms，校验 -s 后触发媒体扫描）
+     * 4) App 自己的外部目录 Android/data/<pkg>/files/NavKit/（免权限）
+     * 5) filesDir/capture（兜底）
+     * @return 给用户看的路径（成功）或 null（全失败，原因记在 [lastPublishError]）
      */
     fun publish(ctx: Context?, name: String, text: String): String? {
+        lastPublishError = null
+        val errors = ArrayList<String>(4)
         val data = text.toByteArray(Charset.forName("UTF-8"))
-        // 1) MediaStore Downloads
-        try {
-            if (Build.VERSION.SDK_INT >= 29 && ctx != null) {
-                val v = ContentValues()
-                v.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                v.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
-                v.put(MediaStore.MediaColumns.RELATIVE_PATH,
-                        Environment.DIRECTORY_DOWNLOADS + "/Mapadkiller")
-                val uri: Uri? = ctx.contentResolver
-                        .insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v)
-                if (uri != null) {
-                    // try-with-resources：os.write() 抛异常（磁盘满 / provider 中途死亡）时，
-                    // 原来的写法不关流也不删行 —— 每失败一次就留一个 0 字节的下载条目 + 一个
-                    // 泄漏的 fd；反复抓包会累积成一排空文件。
-                    val os: OutputStream? = ctx.contentResolver.openOutputStream(uri)
-                    if (os != null) {
-                        os.use { out ->
-                            out.write(data)
-                            return "内部存储/Download/Mapadkiller/" + name
+
+        // 1) MediaStore Downloads (API 29+)
+        if (Build.VERSION.SDK_INT >= 29 && ctx != null) {
+            val resolver = try { ctx.contentResolver } catch (_: Throwable) { null }
+            if (resolver != null) {
+                var uri: Uri? = null
+                var completed = false
+                try {
+                    val v = ContentValues()
+                    v.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    v.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                    v.put(MediaStore.MediaColumns.RELATIVE_PATH,
+                            Environment.DIRECTORY_DOWNLOADS + "/Mapadkiller")
+                    v.put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v)
+                    if (uri == null) {
+                        recordPublishError(errors, "mediastore:insert_null")
+                    } else {
+                        val os: OutputStream? = try {
+                            resolver.openOutputStream(uri, "wt") ?: resolver.openOutputStream(uri)
+                        } catch (wtErr: Throwable) {
+                            Log.w(TAG_RESULT, "event=capture_publish_mediastore_wt_fallback err=${wtErr.javaClass.simpleName}:${wtErr.message}")
+                            resolver.openOutputStream(uri)
+                        }
+                        if (os == null) {
+                            recordPublishError(errors, "mediastore:open_stream_null")
+                        } else {
+                            os.use { out ->
+                                out.write(data)
+                                out.flush()
+                            }
+                            val done = ContentValues()
+                            done.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                            val updated = resolver.update(uri, done, null, null)
+                            if (updated <= 0) {
+                                throw IllegalStateException("is_pending_update_rows=$updated")
+                            }
+                            completed = true
+                            lastPublishError = null
+                            return "内部存储/Download/Mapadkiller/$name"
+                        }
+                    }
+                } catch (t: Throwable) {
+                    recordPublishError(errors, "mediastore:${t.javaClass.simpleName}:${t.message ?: "err"}")
+                } finally {
+                    if (!completed && uri != null) {
+                        try {
+                            resolver.delete(uri, null, null)
+                        } catch (delErr: Throwable) {
+                            Log.w(TAG_RESULT, "event=capture_publish_mediastore_delete_fail err=${delErr.javaClass.simpleName}:${delErr.message}")
                         }
                     }
                 }
+            } else {
+                recordPublishError(errors, "mediastore:null_resolver")
             }
-        } catch (t: Throwable) {
-            Log.w(MainHook.TAG, "event=capture_publish_mediastore_fail err=" + t)
         }
+
         // 2) 直接路径
         try {
             val f = File("/sdcard/Download/Mapadkiller", name)
-            if (write(f, data)) return "内部存储/Download/Mapadkiller/" + name
-        } catch (ignored: Throwable) {}
-        // 3) App 外部目录
+            val err = writeDetailed(f, data)
+            if (err == null) {
+                lastPublishError = null
+                return "内部存储/Download/Mapadkiller/$name"
+            }
+            recordPublishError(errors, "direct:$err")
+        } catch (t: Throwable) {
+            recordPublishError(errors, "direct:${t.javaClass.simpleName}:${t.message ?: "err"}")
+        }
+
+        // 3) Bounded Root Fallback (non-main-thread only)
+        val mainLooper = try { Looper.getMainLooper() } catch (_: Throwable) { null }
+        val isMainThread = mainLooper != null && Looper.myLooper() == mainLooper
+        if (!isMainThread && ctx != null && SAFE_EXPORT_NAME_REGEX.matches(name)) {
+            val suPath = publishViaSu(ctx, name, data, errors)
+            if (suPath != null) {
+                lastPublishError = null
+                return suPath
+            }
+        }
+
+        // 4) App 外部目录
         try {
             val ext = ctx?.getExternalFilesDir(null)
             if (ext != null) {
                 val f = File(File(ext, "NavKit"), name)
-                if (write(f, data)) return f.absolutePath
+                val err = writeDetailed(f, data)
+                if (err == null) {
+                    lastPublishError = null
+                    return f.absolutePath
+                }
+                recordPublishError(errors, "ext:$err")
             }
-        } catch (ignored: Throwable) {}
-        // 4) 兜底
+        } catch (t: Throwable) {
+            recordPublishError(errors, "ext:${t.javaClass.simpleName}:${t.message ?: "err"}")
+        }
+
+        // 5) 兜底
         try {
-            val f = File(File(ctx!!.filesDir, "capture"), name)
-            if (write(f, data)) return f.absolutePath
-        } catch (ignored: Throwable) {}
+            val filesDir = ctx?.filesDir
+            if (filesDir != null) {
+                val f = File(File(filesDir, "capture"), name)
+                val err = writeDetailed(f, data)
+                if (err == null) {
+                    lastPublishError = null
+                    return f.absolutePath
+                }
+                recordPublishError(errors, "files:$err")
+            } else {
+                recordPublishError(errors, "files:null_dir")
+            }
+        } catch (t: Throwable) {
+            recordPublishError(errors, "files:${t.javaClass.simpleName}:${t.message ?: "err"}")
+        }
+
+        lastPublishError = if (errors.isEmpty()) "publish_failed" else errors.joinToString("; ")
         return null
+    }
+
+    private fun recordPublishError(errors: MutableList<String>, detail: String) {
+        errors.add(detail)
+        lastPublishError = detail
+        Log.w(TAG_RESULT, "event=capture_publish_step_fail detail=$detail")
+    }
+
+    private fun publishViaSu(ctx: Context, name: String, data: ByteArray, errors: MutableList<String>): String? {
+        val baseDir = try { ctx.filesDir } catch (_: Throwable) { null } ?: return null
+        if (!baseDir.isDirectory && !baseDir.mkdirs()) return null
+        val tmp = File(baseDir, ".nk_pub_${System.nanoTime()}_$name")
+        var proc: Process? = null
+        try {
+            val tmpErr = writeDetailed(tmp, data)
+            if (tmpErr != null) {
+                recordPublishError(errors, "su_tmp:$tmpErr")
+                return null
+            }
+            val dst = "/sdcard/Download/Mapadkiller/$name"
+            val srcEsc = tmp.absolutePath.replace("'", "'\\''")
+            val script = "mkdir -p /sdcard/Download/Mapadkiller && cp '$srcEsc' '$dst' && (chmod 664 '$dst' 2>/dev/null || true) && [ -s '$dst' ]"
+            proc = ProcessBuilder("su", "-c", script).redirectErrorStream(true).start()
+            val outBuf = StringBuilder(256)
+            val stream = proc.inputStream
+            val reader = Thread({
+                try {
+                    val r = java.io.BufferedReader(java.io.InputStreamReader(stream, Charset.forName("UTF-8")))
+                    var line: String? = r.readLine()
+                    while (line != null) {
+                        if (outBuf.length < 384) {
+                            if (outBuf.isNotEmpty()) outBuf.append(" | ")
+                            outBuf.append(line)
+                        }
+                        line = r.readLine()
+                    }
+                } catch (_: Throwable) {
+                }
+            }, "nk-pub-su")
+            reader.isDaemon = true
+            reader.start()
+            val finished = proc.waitFor(SU_PUBLISH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            if (!finished) {
+                try {
+                    proc.destroyForcibly()
+                } catch (_: Throwable) {
+                    try { proc.destroy() } catch (_: Throwable) {}
+                }
+                try { reader.join(100L) } catch (_: Throwable) {}
+                recordPublishError(errors, "su:timeout_${SU_PUBLISH_TIMEOUT_MS}ms")
+                return null
+            }
+            try { reader.join(150L) } catch (_: Throwable) {}
+            val rc = try { proc.exitValue() } catch (_: Throwable) { -1 }
+            if (rc == 0) {
+                try {
+                    MediaScannerConnection.scanFile(
+                        ctx.applicationContext ?: ctx,
+                        arrayOf(dst),
+                        arrayOf("text/plain"),
+                        null
+                    )
+                } catch (_: Throwable) {
+                }
+                Log.i(TAG_RESULT, "event=capture_publish_su_ok file=$name")
+                return "内部存储/Download/Mapadkiller/$name"
+            }
+            val msg = if (outBuf.isNotEmpty()) "su:rc=$rc($outBuf)" else "su:rc=$rc"
+            recordPublishError(errors, msg)
+            return null
+        } catch (t: Throwable) {
+            try { proc?.destroyForcibly() } catch (_: Throwable) {}
+            recordPublishError(errors, "su:${t.javaClass.simpleName}:${t.message ?: "err"}")
+            return null
+        } finally {
+            try {
+                if (tmp.exists()) tmp.delete()
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     /** 录制过程中反复写的临时文件（App 自己的外部目录，免权限、可反复覆盖）。 */
@@ -608,19 +936,23 @@ object CaptureLog {
         return null
     }
 
-    private fun write(f: File, data: ByteArray): Boolean {
+    private fun write(f: File, data: ByteArray): Boolean = writeDetailed(f, data) == null
+
+    private fun writeDetailed(f: File, data: ByteArray): String? {
         var o: FileOutputStream? = null
         try {
             val p = f.parentFile
-            if (p != null && !p.isDirectory && !p.mkdirs()) return false
+            if (p != null && !p.isDirectory && !p.mkdirs()) {
+                return "mkdirs_failed:${p.absolutePath}"
+            }
             val out = FileOutputStream(f, false)
             o = out
             out.write(data)
             out.flush()
-            return true
+            return null
         } catch (t: Throwable) {
-            Log.w(MainHook.TAG, "event=capture_write_fail err=" + t)
-            return false
+            Log.w(TAG_RESULT, "event=capture_write_fail err=" + t)
+            return "${t.javaClass.simpleName}:${t.message ?: "write_err"}"
         } finally {
             if (o != null) { try { o!!.close() } catch (ignored: Throwable) {} }
         }

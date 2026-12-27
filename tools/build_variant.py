@@ -140,6 +140,14 @@ FLOATING_REQUIRED = (
     b"Lorg/navkit/core/AppSlimmer;",
     b"Lorg/navkit/core/ConfigBackup;",
     b"Lorg/navkit/core/LspatchOriginGuard;",
+    b"Lorg/navkit/core/LiveActivityConfig;",
+    b"Lorg/navkit/core/LiveActivityPlatform;",
+    b"Lorg/navkit/core/NavigationNotificationParser;",
+    b"Lorg/navkit/core/HyperIslandPayload;",
+    b"Lorg/navkit/core/LiveUpdateCompat;",
+    b"Lorg/navkit/core/LiveActivityHook;",
+    b"Lorg/navkit/core/LiveActivityPublisher;",
+    b"Lorg/navkit/core/NavigationTelemetryHub;",
 )
 
 # ---- the vendor allow-list, checked in the compiled DEX ---------------------
@@ -255,6 +263,7 @@ TARGETS = {
             b"Lorg/navkit/geoassist/AmapSplashRules;",
             b"Lorg/navkit/geoassist/AmapHomeGeometry;",
             b"Lorg/navkit/geoassist/AmapMinePage;",
+            b"Lorg/navkit/geoassist/AmapLiveTelemetry;",
         ),
         "banned": vendor_classes("org.navkit.bgeo", STUBBED_CLASSES) + (
             b"Lorg/navkit/geoassist/BmapHooks;",
@@ -294,6 +303,7 @@ TARGETS = {
             b"Lorg/navkit/tgeo/TmapAnnotations;",
             b"Lorg/navkit/tgeo/TmapPoiCategories;",
             b"Lorg/navkit/tgeo/TmapPoiStyles;",
+            b"Lorg/navkit/tgeo/TmapLiveTelemetry;",
             b"Lorg/navkit/core/TmapPanel;",
             b"Lorg/navkit/geoassist/MainHook;",
         ),
@@ -361,6 +371,7 @@ TARGETS = {
             b"Lorg/navkit/bgeo/BaiduPoiMapAds;",
             b"Lorg/navkit/bgeo/BaiduSandboxKeepAlive;",
             b"Lorg/navkit/bgeo/BaiduPayment;",
+            b"Lorg/navkit/bgeo/BaiduLiveTelemetry;",
             # 百度侧唯一的配置后端。它没了 ⇒ 面板每个开关都只能退回远端通道 ⇒
             # 服务没绑上就是"只读"，这正是 2.2.8 用户报的那一条。
             b"Lorg/navkit/bgeo/Cfg;",
@@ -442,6 +453,10 @@ def kotlin_toolchain() -> tuple:
         if not found:
             raise ValueError(f"{name}-*.jar missing in {lib}")
         jars.append(found[-1])
+    for opt_name in ("kotlinx-coroutines-core-jvm",):
+        opt_found = sorted(lib.glob(opt_name + "-*.jar"))
+        if opt_found:
+            jars.append(opt_found[-1])
     return Path("java"), os.pathsep.join(str(j) for j in jars)
 
 
@@ -1093,7 +1108,9 @@ def main() -> int:
                                    apksigner=build_tools / "lib" / "apksigner.jar",
                                    zipalign=tool(build_tools, "zipalign"),
                                    keystore=compat_ks,
-                                   password_env=compat_env)
+                                   password_env=compat_env,
+                                   extra_permissions=["android.permission.POST_PROMOTED_NOTIFICATIONS"],
+                                   manifest_editor_jar=cli)
             shutil.copy2(compatible, patched_base)
             compatible.unlink(missing_ok=True)
             print(f"  repacked standard ZIP: size={compatibility['size']:,} B "
@@ -1302,6 +1319,10 @@ def verify(apk: Path, original: Path, module: Path, bypass: int,
     xml = run([tool(build_tools, "aapt2"), "dump", "xmltree", "--file", "AndroidManifest.xml", apk])
     if "org.lsposed.lspatch.metaloader.LSPAppComponentFactoryStub" not in xml:
         raise ValueError("LSPatch bootstrap factory missing")
+    if check_compat:
+        perms_dump = run([tool(build_tools, "aapt2"), "dump", "permissions", apk])
+        if "android.permission.POST_PROMOTED_NOTIFICATIONS" not in perms_dump:
+            raise ValueError("embedded APK missing android.permission.POST_PROMOTED_NOTIFICATIONS for non-root live updates")
     cert_args = [tool(build_tools, "apksigner"), "verify", "--verbose", "--min-sdk-version", "21", "--print-certs", apk]
     cert_text = run(cert_args)
     if "xiawanli" in cert_text.lower():
