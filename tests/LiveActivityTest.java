@@ -603,11 +603,21 @@ public final class LiveActivityTest {
             check(n.title.contains("260米") && n.title.contains("右转"), "route title " + n.title);
             String expected = light == TrafficLightState.RED ? "红灯15秒" : "绿灯15秒";
             check(expected.equals(n.chipText), "upstream signal priority: " + n.chipText);
+            check("right".equals(n.modeIconKey), "keep the turn on the expanded card");
+            check((light == TrafficLightState.RED ? "light_red" : "light_green").equals(
+                    ModuleLiveUpdate.INSTANCE.signalIcon(n)), "only use the reported phase");
+            check((light == TrafficLightState.RED ? "🔴15秒" : "🟢15秒").equals(
+                    ModuleLiveUpdate.INSTANCE.compactText(n)), "compact signal and countdown");
             check(n.trafficLightSeconds == 15 && n.trafficLightState == light, "keep upstream signal");
         }
+        NavigationTelemetry zero = NavigationTelemetryHub.updateTrafficLight(pkg, TrafficLightState.RED, 0);
+        check("🔴0秒".equals(ModuleLiveUpdate.INSTANCE.compactText(ModuleLiveUpdate.INSTANCE.guidance(zero))),
+                "zero is not a green phase");
         NavigationTelemetry cleared = NavigationTelemetryHub.updateTrafficLight(pkg, TrafficLightState.NONE, -1);
         check("260m".equals(ModuleLiveUpdate.INSTANCE.guidance(cleared).chipText), "resume distance after signal");
         NavigationNotificationParser.NavigationState card = ModuleLiveUpdate.INSTANCE.guidance(cleared);
+        check(ModuleLiveUpdate.INSTANCE.signalIcon(card) == null, "clearing a red light never implies green");
+        check("260m".equals(ModuleLiveUpdate.INSTANCE.compactText(card)), "no dot without a reported phase");
         check("260米后右转".equals(card.title) && "示例路".equals(card.detail), "action above road: " + card);
         check(card.progressPercent < 0, "do not invent progress from next maneuver");
         NavigationTelemetry lane = NavigationTelemetryHub.updateDriving(pkg, "进入", "drive", "384米",
@@ -625,6 +635,10 @@ public final class LiveActivityTest {
                 "", "", "", "nsdk_ic_lane_turn_left_90");
         NavigationNotificationParser.NavigationState s = ModuleLiveUpdate.INSTANCE.guidance(t);
         check("1.1km".equals(s.chipText) && !s.modeIconKey.startsWith("light_"), "distance wins over stale lights");
+        NavigationTelemetryHub.updateTrafficLight(pkg, TrafficLightState.RED, 20);
+        NavigationTelemetry missing = NavigationTelemetryHub.updateTrafficLight(pkg, TrafficLightState.NONE, -1);
+        check(!ModuleLiveUpdate.INSTANCE.guidance(missing).modeIconKey.startsWith("light_"),
+                "do not show a stale lamp when a signal disappears without a turn");
         check(!s.subContent.contains("nsdk_") && !s.detail.contains("nsdk_"), "resource names are not instructions");
         NavigationTelemetryHub.clear(pkg);
         NavigationTelemetry cruise = NavigationTelemetryHub.updateTrafficLight(pkg, TrafficLightState.RED, 17);

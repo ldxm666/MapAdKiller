@@ -65,14 +65,18 @@ internal object ModuleLiveUpdate {
                 .distinct().joinToString(" · ")
             parsed.copy(title = title, detail = body)
         } else parsed
-        if (s.trafficLightState != TrafficLightState.NONE && s.trafficLightSeconds >= 0) return s
         val key = when {
             "掉头" in turn || "调头" in turn -> "uturn"
             "左转" in turn || "左前方" in turn -> "left"
             "右转" in turn || "右前方" in turn -> "right"
             "直行" in turn -> "straight"
             "环岛" in turn -> "roundabout"
+            s.trafficLightState == TrafficLightState.NONE && s.modeIconKey.startsWith("light_") -> "nav"
             else -> if (d != null && s.modeIconKey == "drive") "nav" else s.modeIconKey
+        }
+        // A signal takes priority in the chip, not over the next manoeuvre on the card.
+        if (s.trafficLightState != TrafficLightState.NONE && s.trafficLightSeconds >= 0) {
+            return s.copy(modeIconKey = key)
         }
         val chip = if (d == null) s.chipText else d.groupValues[1].removeSuffix(".0") +
             if (d.groupValues[2].lowercase() in listOf("m", "米")) "m" else "km"
@@ -99,10 +103,12 @@ internal object ModuleLiveUpdate {
             putString("title", s.title.take(96))
             putString("text", s.detail.take(160))
             putString("sub", s.subContent.take(80))
-            putString("chip", s.chipText.take(NavigationNotificationParser.MAX_CHIP_LENGTH))
+            putString("chip", compactText(s).take(NavigationNotificationParser.MAX_CHIP_LENGTH))
             putString("icon", s.modeIconKey.take(24))
             putString("mode", s.mode.name)
             putString("accent", s.accentColorHex)
+            putString("signal", signalIcon(s))
+            putInt("seconds", s.trafficLightSeconds)
             putInt("progress", s.progressPercent)
             putBoolean("transit", s.stage != TransitStage.NONE)
             if (open != null) putParcelable("open", open)
@@ -161,6 +167,27 @@ internal object ModuleLiveUpdate {
         NavMode.SHARE, NavMode.UNKNOWN -> null
     }
 
+    fun signalIcon(s: NavigationState): String? {
+        if (s.trafficLightSeconds < 0) return null
+        return when (s.trafficLightState) {
+            TrafficLightState.RED -> "light_red"
+            TrafficLightState.YELLOW -> "light_yellow"
+            TrafficLightState.GREEN -> "light_green"
+            TrafficLightState.NONE -> null
+        }
+    }
+
+    // The system owns the chip background. Keep the phase in the card and in the lamp mask.
+    fun compactText(s: NavigationState): String {
+        val dot = when (signalIcon(s)) {
+            "light_red" -> "🔴"
+            "light_green" -> "🟢"
+            "light_yellow" -> "🟡"
+            else -> return s.chipText
+        }
+        return "$dot${s.trafficLightSeconds}秒"
+    }
+
     // Module process. The provider has already verified the Binder caller, not a package in extras.
     fun receive(ctx: Context, pkg: String, uid: Int, data: Bundle?) {
         if (Build.VERSION.SDK_INT < 36 || !EmbeddedSettingsPolicy.isHostPackage(pkg)) return
@@ -169,7 +196,8 @@ internal object ModuleLiveUpdate {
             nm.cancel(pkg, ID)
             return
         }
-        if (SystemClock.elapsedRealtime() - data.getLong("at") !in 0L..MAX_AGE ||
+        val age = SystemClock.elapsedRealtime() - data.getLong("at")
+        if (age !in 0L..MAX_AGE ||
             !LiveActivityConfig.moduleSender(pkg) || !LiveActivityConfig.readEnabled(pkg) ||
             LiveActivityPlatform.resolveStrategy(ctx, LiveActivityConfig.readPlatform(pkg), false) !=
                 LiveActivityPlatform.Strategy.ANDROID_NATIVE || !nm.areNotificationsEnabled() ||
@@ -200,8 +228,17 @@ internal object ModuleLiveUpdate {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         } ?: return
         LiveActivityPublisher.ensureChannel(ctx)
-        val mask = HyperIslandPayload.drawNavBadgeBitmap(s.modeIconKey, s.accentColorHex, mask = true)
-        val badge = HyperIslandPayload.drawNavBadgeBitmap(s.modeIconKey, s.accentColorHex, size = 144)
+        val signal = field("signal", 16).takeIf { it == "light_red" || it == "light_yellow" || it == "light_green" }
+        // Do not leave an expired signal on screen if the map stops sending callbacks.
+        val timeout = when {
+            signal != null -> (data.getInt("seconds").coerceIn(0, 59) + 1) * 1000L - age
+            data.getBoolean("transit") -> 300000L
+            else -> 60000L
+        }
+        if (timeout <= 0) return
+        val mask = HyperIslandPayload.drawNavBadgeBitmap(signal ?: s.modeIconKey, accent, mask = true)
+        val action = if (signal != null && s.modeIconKey in listOf("drive", "nav", "cruise")) signal else s.modeIconKey
+        val badge = HyperIslandPayload.drawNavBadgeBitmap(action, accent, size = 144)
         val builder = Notification.Builder(ctx, LiveActivityPublisher.CHANNEL_ID)
             .setSmallIcon(Icon.createWithBitmap(mask))
             .setLargeIcon(badge).setColor(android.graphics.Color.parseColor(accent))
@@ -210,7 +247,7 @@ internal object ModuleLiveUpdate {
             .addAction(Notification.Action.Builder(null as Icon?, "返回$map", open).build())
             .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setTimeoutAfter(if (data.getBoolean("transit")) 300000L else 60000L)
+            .setTimeoutAfter(timeout)
         val tracker = if (s.progressPercent < 0) null else trackerKey(mode, s.modeIconKey)?.let {
             Icon.createWithBitmap(HyperIslandPayload.drawNavBadgeBitmap(it, accent))
         }
