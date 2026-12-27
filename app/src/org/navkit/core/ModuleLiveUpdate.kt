@@ -20,6 +20,8 @@ internal object ModuleLiveUpdate {
     const val METHOD = "nativeNavigation"
     private const val ID = 24202
     private const val MAX_AGE = 15000L
+    private const val PLACEHOLDER = "正在为您导航"
+    private val accentFormat = Regex("#[0-9A-Fa-f]{6}")
     private val distance = Regex("""(\d+(?:\.\d+)?)\s*(公里|千米|km|米|m)""", RegexOption.IGNORE_CASE)
 
     // Host process: coalesce updates on one worker. Never call another process in notify/startForeground.
@@ -44,21 +46,34 @@ internal object ModuleLiveUpdate {
         // Tencent simulation can deliver steps with no foreground notification at all.
         val base = Notification().apply {
             category = Notification.CATEGORY_NAVIGATION
-            extras = Bundle().apply { putString(Notification.EXTRA_TITLE, "正在为您导航") }
+            extras = Bundle().apply { putString(Notification.EXTRA_TITLE, PLACEHOLDER) }
         }
-        val s = NavigationNotificationParser.parse(base, true, step) ?: return null
+        val parsed = NavigationNotificationParser.parse(base, true, step) ?: return null
+        if (parsed.stage != TransitStage.NONE || parsed.mode == NavMode.CRUISE) return parsed
+        val turn = step.maneuver.trim()
+        val d = distance.find(step.nextStepDistance)
+        // Keep the imminent action visible even with a long road name. Never use leg distance as trip progress.
+        val s = if (d != null && turn.isNotEmpty() && !distance.containsMatchIn(turn)) {
+            val action = turn.removePrefix("后")
+            val title = d.value + "后" + when (action) {
+                "进入", "驶入", "转入", "去往", "至" -> action + step.nextRoadName
+                else -> action
+            }
+            val body = listOf(step.nextRoadName, parsed.detail)
+                .filter { it.isNotBlank() && it != PLACEHOLDER &&
+                    it != parsed.subContent && !title.contains(it) }
+                .distinct().joinToString(" · ")
+            parsed.copy(title = title, detail = body)
+        } else parsed
         if (s.trafficLightState != TrafficLightState.NONE && s.trafficLightSeconds >= 0) return s
-        if (s.stage != TransitStage.NONE || s.mode == NavMode.CRUISE) return s
-        val turn = step.maneuver
         val key = when {
             "掉头" in turn || "调头" in turn -> "uturn"
             "左转" in turn || "左前方" in turn -> "left"
             "右转" in turn || "右前方" in turn -> "right"
             "直行" in turn -> "straight"
             "环岛" in turn -> "roundabout"
-            else -> s.modeIconKey
+            else -> if (d != null && s.modeIconKey == "drive") "nav" else s.modeIconKey
         }
-        val d = distance.find(step.nextStepDistance)
         val chip = if (d == null) s.chipText else d.groupValues[1].removeSuffix(".0") +
             if (d.groupValues[2].lowercase() in listOf("m", "米")) "m" else "km"
         return s.copy(modeIconKey = key, chipText = chip)
@@ -68,8 +83,12 @@ internal object ModuleLiveUpdate {
     fun send(context: Context?, pkg: String, state: NavigationState?, t: NavigationTelemetry?, open: PendingIntent?) {
         if (context == null || context.packageName != pkg) return
         val app = context.applicationContext ?: context
-        val s = if (t != null && (state == null || t.mode == NavMode.DRIVING))
-            guidance(t) ?: state ?: return else state ?: return
+        val step = t?.takeIf {
+            state == null || it.mode == NavMode.DRIVING ||
+                ((it.mode == NavMode.WALKING || it.mode == NavMode.CYCLING) && it.progressPercent >= 0 &&
+                    it.nextStepDistance.isNotBlank() && it.maneuver.isNotBlank())
+        }
+        val s = step?.let { guidance(it) } ?: state ?: return
         val now = SystemClock.uptimeMillis()
         if (s == last && open == lastOpen && now - lastAt < 20000L) return
         last = s
@@ -82,6 +101,8 @@ internal object ModuleLiveUpdate {
             putString("sub", s.subContent.take(80))
             putString("chip", s.chipText.take(NavigationNotificationParser.MAX_CHIP_LENGTH))
             putString("icon", s.modeIconKey.take(24))
+            putString("mode", s.mode.name)
+            putString("accent", s.accentColorHex)
             putInt("progress", s.progressPercent)
             putBoolean("transit", s.stage != TransitStage.NONE)
             if (open != null) putParcelable("open", open)
@@ -127,6 +148,19 @@ internal object ModuleLiveUpdate {
         }
     }
 
+    // The tracker represents the traveller, not the upcoming turn or the current signal.
+    fun trackerKey(mode: NavMode, icon: String): String? = when (mode) {
+        NavMode.DRIVING, NavMode.CRUISE -> "drive"
+        NavMode.WALKING -> "walk"
+        NavMode.CYCLING -> "bike"
+        NavMode.TAXI -> "taxi"
+        NavMode.BUS, NavMode.METRO, NavMode.MIXED -> when (icon) {
+            "walk", "metro", "bus" -> icon
+            else -> if (mode == NavMode.METRO) "metro" else "bus"
+        }
+        NavMode.SHARE, NavMode.UNKNOWN -> null
+    }
+
     // Module process. The provider has already verified the Binder caller, not a package in extras.
     fun receive(ctx: Context, pkg: String, uid: Int, data: Bundle?) {
         if (Build.VERSION.SDK_INT < 36 || !EmbeddedSettingsPolicy.isHostPackage(pkg)) return
@@ -141,8 +175,23 @@ internal object ModuleLiveUpdate {
                 LiveActivityPlatform.Strategy.ANDROID_NATIVE || !nm.areNotificationsEnabled() ||
             !LiveActivityPlatform.supportsNativePromoted(ctx)) return
         fun field(key: String, limit: Int) = data.getString(key).orEmpty().take(limit)
-        val s = NavigationState(field("title", 96), field("text", 160), field("chip", NavigationNotificationParser.MAX_CHIP_LENGTH),
-            data.getInt("progress", -1).coerceIn(-1, 100), false, field("icon", 24), field("sub", 80))
+        val map = when (pkg) {
+            EmbeddedSettingsPolicy.AMAP -> "高德地图"
+            EmbeddedSettingsPolicy.BAIDU -> "百度地图"
+            EmbeddedSettingsPolicy.TENCENT -> "腾讯地图"
+            else -> return
+        }
+        val modeName = field("mode", 16)
+        val mode = NavMode.values().firstOrNull { it.name == modeName } ?: NavMode.UNKNOWN
+        val label = "$map · ${mode.label}"
+        val title = field("title", 96)
+        val sub = field("sub", 80).takeUnless { it == title }.orEmpty()
+        val body = field("text", 160).takeUnless { it == title || it == PLACEHOLDER }.orEmpty().ifBlank { sub }
+        val accent = field("accent", 7).takeIf { accentFormat.matches(it) }
+            ?: NavigationNotificationParser.COLOR_BLUE
+        val s = NavigationState(title, body.ifBlank { label }, field("chip", NavigationNotificationParser.MAX_CHIP_LENGTH),
+            data.getInt("progress", -1).coerceIn(-1, 100), false, field("icon", 24),
+            if (body.isBlank()) "" else if (body.contains(sub)) label else sub, accentColorHex = accent)
         if (s.title.isBlank()) return
         val open = data.getParcelable("open", PendingIntent::class.java)?.takeIf {
             it.creatorUid == uid && it.creatorPackage == pkg && it.isActivity
@@ -152,14 +201,23 @@ internal object ModuleLiveUpdate {
         } ?: return
         LiveActivityPublisher.ensureChannel(ctx)
         val mask = HyperIslandPayload.drawNavBadgeBitmap(s.modeIconKey, s.accentColorHex, mask = true)
-        val n = Notification.Builder(ctx, LiveActivityPublisher.CHANNEL_ID)
+        val badge = HyperIslandPayload.drawNavBadgeBitmap(s.modeIconKey, s.accentColorHex, size = 144)
+        val builder = Notification.Builder(ctx, LiveActivityPublisher.CHANNEL_ID)
             .setSmallIcon(Icon.createWithBitmap(mask))
-            .setLargeIcon(HyperIslandPayload.drawNavBadgeBitmap(s.modeIconKey, s.accentColorHex))
+            .setLargeIcon(badge).setColor(android.graphics.Color.parseColor(accent))
             .setContentTitle(s.title).setContentText(s.detail).setSubText(s.subContent.ifBlank { null })
             .setContentIntent(open).setCategory(Notification.CATEGORY_NAVIGATION)
+            .addAction(Notification.Action.Builder(null as Icon?, "返回$map", open).build())
             .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setTimeoutAfter(if (data.getBoolean("transit")) 300000L else 60000L).build()
+            .setTimeoutAfter(if (data.getBoolean("transit")) 300000L else 60000L)
+        val tracker = if (s.progressPercent < 0) null else trackerKey(mode, s.modeIconKey)?.let {
+            Icon.createWithBitmap(HyperIslandPayload.drawNavBadgeBitmap(it, accent))
+        }
+        if (s.progressPercent < 0 || !LiveUpdateCompat.attachProgressStyle(builder, s, tracker)) {
+            builder.setStyle(Notification.BigTextStyle().bigText(s.detail))
+        }
+        val n = builder.build()
         LiveUpdateCompat.applyExtrasInPlace(n, s)
         nm.notify(pkg, ID, n)
     }

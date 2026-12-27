@@ -258,9 +258,10 @@ class LiveUpdateCompat private constructor() {
             }
         }
 
-        private fun attachProgressStyle(
+        internal fun attachProgressStyle(
             builder: Notification.Builder,
-            state: NavigationNotificationParser.NavigationState
+            state: NavigationNotificationParser.NavigationState,
+            tracker: Icon? = null
         ): Boolean {
             return try {
                 val psClass = Class.forName("android.app.Notification\$ProgressStyle")
@@ -268,6 +269,7 @@ class LiveUpdateCompat private constructor() {
                 val segColor = resolveAccentColor(state)
 
                 invokeOptional(ps, "setStyledByProgress", arrayOf(Boolean::class.javaPrimitiveType!!), true)
+                if (tracker != null) invokeOptional(ps, "setProgressTrackerIcon", arrayOf(Icon::class.java), tracker)
                 if (state.progressPercent >= 0) {
                     invokeOptional(ps, "setProgress", arrayOf(Int::class.javaPrimitiveType!!), state.progressPercent)
                 } else {

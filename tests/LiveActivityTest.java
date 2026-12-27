@@ -607,6 +607,20 @@ public final class LiveActivityTest {
         }
         NavigationTelemetry cleared = NavigationTelemetryHub.updateTrafficLight(pkg, TrafficLightState.NONE, -1);
         check("260m".equals(ModuleLiveUpdate.INSTANCE.guidance(cleared).chipText), "resume distance after signal");
+        NavigationNotificationParser.NavigationState card = ModuleLiveUpdate.INSTANCE.guidance(cleared);
+        check("260米后右转".equals(card.title) && "示例路".equals(card.detail), "action above road: " + card);
+        check(card.progressPercent < 0, "do not invent progress from next maneuver");
+        NavigationTelemetry lane = NavigationTelemetryHub.updateDriving(pkg, "进入", "drive", "384米",
+                "广顺南大街", "", "", "", "直行车道");
+        card = ModuleLiveUpdate.INSTANCE.guidance(lane);
+        check(card.title.equals("384米后进入广顺南大街") && !card.detail.contains("直行车道") &&
+                "直行车道".equals(card.subContent), "do not repeat lane: " + card);
+        NavigationTelemetry trip = NavigationTelemetryHub.updateDriving(pkg, "左转", "left", "180米",
+                "示例路", "6公里", "9分钟", "", "左转车道", 35);
+        card = ModuleLiveUpdate.INSTANCE.guidance(trip);
+        check(card.progressPercent == 35 && card.detail.contains("示例路") && card.detail.contains("6公里")
+                && card.detail.contains("9分钟") && !card.detail.contains("左转车道"), "trip summary: " + card);
+        NavigationTelemetryHub.clear(pkg);
         NavigationTelemetry t = NavigationTelemetryHub.updateDriving(pkg, "进入", "drive", "1.1公里", "鼓楼西大街",
                 "", "", "", "nsdk_ic_lane_turn_left_90");
         NavigationNotificationParser.NavigationState s = ModuleLiveUpdate.INSTANCE.guidance(t);
@@ -618,6 +632,24 @@ public final class LiveActivityTest {
         NavigationTelemetryHub.clear(pkg);
         android.graphics.Bitmap mask = HyperIslandPayload.drawNavBadgeBitmap("right", "#1A73E8", true);
         check(mask.getPixel(12, 32) == 0 && mask.getPixel(24, 32) != 0, "status icon is a mask, not a solid circle");
+        android.graphics.Bitmap badge = HyperIslandPayload.drawNavBadgeBitmap("left", "#1A73E8", false, 144);
+        check(badge.getPixel(0, 0) == 0 && badge.getPixel(143, 143) == 0 &&
+                badge.getPixel(15, 72) != 0 && badge.getPixel(129, 72) != 0, "center the large badge");
+        NavigationTelemetry walk = NavigationTelemetryHub.updateWalkBike(pkg, NavMode.WALKING, "左转", "left",
+                "120米", "示例路", "600米", "8分钟", "", 40);
+        card = ModuleLiveUpdate.INSTANCE.guidance(walk);
+        check(card.mode == NavMode.WALKING && card.progressPercent == 40 && card.chipText.equals("120m") &&
+                card.detail.contains("600米"), "walking progress is separate from turn distance: " + card);
+        ModuleLiveUpdate relay = ModuleLiveUpdate.INSTANCE;
+        check("left".equals(card.modeIconKey) && "walk".equals(relay.trackerKey(card.mode, card.modeIconKey)),
+                "walking tracker, turn badge");
+        check("drive".equals(relay.trackerKey(NavMode.DRIVING, "light_red")), "car even at a signal");
+        check("bike".equals(relay.trackerKey(NavMode.CYCLING, "right")), "bike tracker");
+        check("walk".equals(relay.trackerKey(NavMode.MIXED, "walk")), "walk to station");
+        check("bus".equals(relay.trackerKey(NavMode.BUS, "wait")), "bus tracker");
+        check("metro".equals(relay.trackerKey(NavMode.METRO, "transfer")), "metro tracker");
+        check(relay.trackerKey(NavMode.UNKNOWN, "uturn") == null, "no guessed mode");
+        NavigationTelemetryHub.clear(pkg);
     }
 
     private static void testRichModesAndTrafficLights() throws Exception {
