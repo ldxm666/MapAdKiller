@@ -175,6 +175,16 @@ internal object BaiduLiveTelemetry {
         // (d) ExtCarGuideInfoParser (f/g build ExtCarGuideInfo directly in driving guide)
         val parserCls = resolveClass(cl, "com.baidu.baidumaps.desktopwidget.walkinfo.ExtCarGuideInfoParser")
         if (parserCls != null) {
+            // e still has the name of the manoeuvre drawable. The widget only gets a bitmap.
+            count += hookAllSafe(parserCls, "e", "car_panel") { chain ->
+                val result = chain.proceed()
+                if (result != null && LiveActivityConfig.isEnabled() && LiveActivityConfig.moduleSender()) {
+                    val panel = chain.args.firstOrNull()
+                    carPanel = runCatching { readPanel(cl, panel) }.getOrNull()
+                    runCatching { handleCarGuideInfo(result, false) }
+                }
+                result
+            }
             for (mName in arrayOf("f", "g")) {
                 count += hookAllSafe(parserCls, mName, "car_parser_$mName") { chain ->
                     val result = chain.proceed()
@@ -193,8 +203,72 @@ internal object BaiduLiveTelemetry {
         return count
     }
 
+    private data class Panel(val road: String, val icon: String, val meters: Int, val time: Long,
+                             val turn: String, val leg: Leg?, val checked: Long = time)
+    data class Leg(val following: String, val at: Int, val total: Int)
+    @Volatile private var carPanel: Panel? = null
+
+    // RouteGuideInfo is a moving list. Do not search ahead for a similarly named road.
+    fun guideLeg(steps: List<*>, road: String, turn: String): Leg? {
+        val first = steps.firstOrNull() as? Bundle ?: return null
+        fun action(b: Bundle) = when (b.getInt("turnType", -1)) {
+            3 -> "右转"
+            7 -> "左转"
+            else -> ""
+        }
+        if (turn.isBlank() || turn != action(first) || road.isBlank() || road.startsWith("无名") ||
+            first.getString("roadName") != road) return null
+        val at = first.getInt("addDist", -1)
+        val end = steps.last() as? Bundle ?: return null
+        val endAt = end.getInt("addDist", -1)
+        val length = end.getInt("length", -1)
+        if (at < 0 || endAt < at || length < 0) return null
+        val total = endAt + length
+        if (total <= at) return null
+        val single = Leg("", at, total)
+        val next = steps.getOrNull(1) as? Bundle ?: return single
+        val gap = next.getInt("addDist", -1) - at
+        val following = action(next)
+        val name = next.getString("roadName").orEmpty()
+        if (gap !in 1..500 || gap != first.getInt("length") || gap >= total - at ||
+            name.isBlank() || name == road || name.startsWith("无名") || following.isEmpty()) return single
+        return Leg("${gap}米后$following", at, total)
+    }
+
+    private fun readPanel(cl: ClassLoader, panel: Any?): Panel? {
+        val road = strField(panel, "g")
+        val meters = intField(panel, "c", -1)
+        val icon = strField(panel, "b")
+        val turn = when (icon) {
+            "turn_left.png" -> "左转"
+            "turn_right.png" -> "右转"
+            "turn_front.png" -> "直行"
+            "turn_back.png" -> "掉头"
+            "turn_right_front.png" -> "向右前方行驶"
+            "turn_left_front.png" -> "向左前方行驶"
+            else -> return null
+        }
+        if (road.isBlank() || meters < 0) return null
+        val now = SystemClock.uptimeMillis()
+        val prev = carPanel
+        if (meters >= 1000 || (turn != "左转" && turn != "右转")) return Panel(road, icon, meters, now, turn, null)
+        if (prev != null && prev.road == road && prev.icon == icon && meters <= prev.meters &&
+            prev.meters < 1000 && now - prev.time in 0..2500 && now - prev.checked in 0..5000) {
+            return prev.copy(meters = meters, time = now)
+        }
+        val leg = runCatching {
+            val cls = Class.forName("com.baidu.navisdk.comapi.routeguide.BNRouteGuider", false, cl)
+            val engine = cls.getMethod("getInstance").invoke(null)
+            val steps = cls.getMethod("getRouteGuideInfo", Int::class.javaPrimitiveType)
+                .invoke(engine, 0) as? List<*> ?: return@runCatching null
+            guideLeg(steps, road, turn)
+        }.getOrNull()
+        return Panel(road, icon, meters, now, turn, leg)
+    }
+
     private fun handleCarGuideInfo(info: Any?, isEnd: Boolean) {
         if (isEnd) {
+            carPanel = null
             NavigationTelemetryHub.clear(PKG)
             return
         }
@@ -212,7 +286,14 @@ internal object BaiduLiveTelemetry {
             return
         }
 
-        val maneuver = operation.ifEmpty { mainNavInfo }
+        val panel = carPanel?.takeIf {
+            LiveActivityConfig.moduleSender() && operation == "进入" && where == it.road &&
+                SystemClock.uptimeMillis() - it.time in 0..2500 &&
+                (distance == "现在" && it.meters < 30 || distance.toIntOrNull() == it.meters && distanceUnit == "米")
+        }
+        val maneuver = panel?.turn ?: operation.ifEmpty { mainNavInfo }
+        val leg = panel?.leg?.takeIf { panel.meters <= it.at }
+        val done = if (leg != null) leg.at - panel.meters else 0
         val nextStepDist = joinNonBlank(distance, distanceUnit)
         val nextRoad = where.ifEmpty { subNavInfo }
         val remainDist = formatRemainDist(strField(info, "remainDistance"), strField(info, "remainDistanceUnit"))
@@ -229,10 +310,13 @@ internal object BaiduLiveTelemetry {
             modeIconKey = mapTurnIcon(maneuver, fallback = "drive"),
             nextStepDistance = nextStepDist,
             nextRoadName = nextRoad,
-            remainingDistance = remainDist,
+            remainingDistance = if (leg != null) formatMeters(leg.total - done) else remainDist,
             remainingTime = "",
             etaText = eta,
-            laneGuidance = lanes
+            laneGuidance = lanes,
+            progressPercent = if (leg != null) (100L * done / leg.total).toInt() else -1,
+            followingTurn = if (panel != null && panel.meters <= 500) leg?.following.orEmpty() else "",
+            retainProgress = !LiveActivityConfig.moduleSender()
         )
     }
 
@@ -352,6 +436,7 @@ internal object BaiduLiveTelemetry {
             else -> true
         }
         if (shouldClear) {
+            carPanel = null
             NavigationTelemetryHub.clear(PKG)
         }
     }

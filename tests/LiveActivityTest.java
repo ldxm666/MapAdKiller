@@ -681,6 +681,32 @@ public final class LiveActivityTest {
         check(!relay.guidance(missingTurn).title.contains("→"), "drop the previous second step");
         check(relay.turnsIn("直行车道，右转车道") == null, "lane signs are not a sequence");
         check("30米后左转".equals(relay.turnsIn("直行，然后30米后左转").getSecond()), "explicit second action");
+        org.navkit.bgeo.BaiduLiveTelemetry baidu = org.navkit.bgeo.BaiduLiveTelemetry.INSTANCE;
+        Bundle first = new Bundle(), second = new Bundle();
+        first.putInt("turnType", 7); first.putString("roadName", "山西南路");
+        first.putInt("addDist", 1565); first.putInt("length", 26);
+        second.putInt("turnType", 3); second.putString("roadName", "南苏州路");
+        second.putInt("addDist", 1591); second.putInt("length", 476);
+        java.util.List<Bundle> legs = java.util.Arrays.asList(first, second);
+        check("26米后右转".equals(baidu.guideLeg(legs, "山西南路", "左转").getFollowing()), "Baidu adjacent turns");
+        check(baidu.guideLeg(legs, "南苏州路", "右转") == null, "never skip a junction to match a road");
+        check(baidu.guideLeg(legs, "山西南路", "右转") == null, "reject a mismatched panel icon");
+        second.putInt("addDist", 1600);
+        check(baidu.guideLeg(legs, "山西南路", "左转").getFollowing().isEmpty(), "reject a gap in the leg list");
+        org.navkit.tgeo.TmapLiveTelemetry tmap = org.navkit.tgeo.TmapLiveTelemetry.INSTANCE;
+        check("110米后右转".equals(tmap.segmentTurn("右转", "右转", "右转", 110)), "two distinct rights");
+        check(tmap.segmentTurn("右转", "左转", "右转", 26).isEmpty(), "Tencent index mismatch");
+        check(tmap.segmentTurn("左转", "左转", "右转", 0).isEmpty(), "no zero-distance prediction");
+        check(tmap.segmentTurn("左转", "左转", "右转", 560).isEmpty(), "distant junction");
+        NavigationTelemetryHub.clear(pkg); // The previous test left an active red signal.
+        NavigationTelemetry immediate = NavigationTelemetryHub.updateDriving(pkg, "向左前方行驶", "left",
+                "现在", "小什字", "994米", "", "", "", 55, 125L, "220米后向右前方行驶");
+        card = relay.guidance(immediate);
+        check(java.util.Arrays.equals(new int[]{65}, relay.routePoints(immediate)), "keep second marker at junction");
+        check("现在".equals(card.chipText) && card.title.equals("现在左前方 → 220米后右前方")
+                && card.detail.contains("小什字"), "do not put the remaining trip length in an immediate turn chip: " + card);
+        check(NavigationTelemetryHub.updateDriving(pkg, "左转", "left", "35米", "路口",
+                "", "", "", "", -1, 130L, "", false).progressPercent == -1, "no stale progress");
         NavigationTelemetryHub.clear(pkg);
         check(relay.routePoints(NavigationTelemetryHub.updateDriving(pkg, "直行", "straight", "80米")).length == 0,
                 "no made-up point when route scale is unknown");

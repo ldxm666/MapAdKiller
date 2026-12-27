@@ -61,10 +61,11 @@ internal object ModuleLiveUpdate {
         val turn = pair?.first ?: rawTurn
         val following = step.followingTurn.ifBlank { pair?.second.orEmpty() }
         val d = distance.find(step.nextStepDistance)
+        val now = step.nextStepDistance.trim() == "现在"
         // Keep the imminent action visible even with a long road name. Never use leg distance as trip progress.
-        val s = if (d != null && turn.isNotEmpty() && !distance.containsMatchIn(turn)) {
+        val s = if ((d != null || now && following.isNotBlank()) && turn.isNotEmpty() && !distance.containsMatchIn(turn)) {
             val action = turn.removePrefix("后")
-            val title = d.value + "后" + when (action) {
+            val title = (if (d != null) d.value + "后" else "现在") + when (action) {
                 "进入", "驶入", "转入", "去往", "至" -> action + step.nextRoadName
                 else -> action
             }
@@ -74,8 +75,12 @@ internal object ModuleLiveUpdate {
                 .distinct().joinToString(" · ")
             parsed.copy(title = title, detail = body)
         } else parsed
-        val route = if (following.isNotBlank() && turn.isNotBlank() && !s.title.contains("→"))
-            s.copy(title = s.title + " → " + following) else s
+        val route = if (following.isNotBlank() && turn.isNotBlank() && !s.title.contains("→")) {
+            // Both instructions share a single line in the system chip's expanded card.
+            val title = (s.title + " → " + following)
+                .replace("向左前方行驶", "左前方").replace("向右前方行驶", "右前方")
+            s.copy(title = title)
+        } else s
         val key = when {
             "掉头" in turn || "调头" in turn -> "uturn"
             "左转" in turn || "左前方" in turn -> "left"
@@ -91,7 +96,7 @@ internal object ModuleLiveUpdate {
                 step.signalDirection + "信号 · " + s.subContent
             return route.copy(modeIconKey = key, subContent = sub)
         }
-        val chip = if (d == null) s.chipText else d.groupValues[1].removeSuffix(".0") +
+        val chip = if (now) "现在" else if (d == null) s.chipText else d.groupValues[1].removeSuffix(".0") +
             if (d.groupValues[2].lowercase() in listOf("m", "米")) "m" else "km"
         return route.copy(modeIconKey = key, chipText = chip)
     }
@@ -106,8 +111,9 @@ internal object ModuleLiveUpdate {
         val progress = t.progressPercent
         if (progress !in 0..99 || t.stage != TransitStage.NONE || t.maneuver.isBlank()) return intArrayOf()
         val remaining = meters(t.remainingDistance) ?: return intArrayOf()
-        val first = meters(t.nextStepDistance) ?: return intArrayOf()
-        if (first <= 0 || first >= remaining) return intArrayOf()
+        // At a turn the tracker covers the first marker, not the one after it.
+        val first = if (t.nextStepDistance.trim() == "现在") 0.0 else meters(t.nextStepDistance) ?: return intArrayOf()
+        if (first >= remaining) return intArrayOf()
         val following = t.followingTurn.ifBlank { turnsIn(t.maneuver)?.second.orEmpty() }
         val second = meters(following.substringBefore("后"))
         return listOfNotNull(first, second?.let { first + it })

@@ -48,6 +48,13 @@ object TmapLiveTelemetry {
     @Volatile private var lastActionText: String = ""
     @Volatile private var lastManeuver: String = ""
     @Volatile private var followingTurn = ""
+    @Volatile private var routeTurn: Pair<Int, String>? = null
+
+    private fun followingAction(): String {
+        val explicit = followingTurn
+        val planned = routeTurn?.takeIf { it.first == lastDirectionCode }?.second ?: return explicit
+        return if (explicit.isBlank() || planned.endsWith(explicit)) planned else explicit
+    }
     @Volatile private var lastIconKey: String = ""
     @Volatile private var lastNextRoad: String = ""
     @Volatile private var lastStepDist: String = ""
@@ -244,7 +251,7 @@ object TmapLiveTelemetry {
             etaText = lastEtaText,
             laneGuidance = lastLaneGuidance,
             progressPercent = lastProgressPct,
-            followingTurn = followingTurn
+            followingTurn = followingAction()
         )
 
         if (lights != null) {
@@ -338,6 +345,36 @@ object TmapLiveTelemetry {
     // =========================================================================
 
     private fun installNavViewDataHooks(cl: ClassLoader) {
+        // NextNextDirection has no distance. Use the active route's adjacent segment,
+        // not EventPoint.distance (distance to the FIRST junction).
+        safeCls(cl, "com.tencent.map.navisdk.api.TNaviCar", null)?.let { car ->
+            hookMethodByName(car, "updatePoint", "tmap.navdata.point", observeAfter { self, args ->
+                if (!LiveActivityConfig.moduleSender()) return@observeAfter
+                val point = args.lastOrNull() ?: return@observeAfter
+                val left = safeInt(point, "totalDistanceLeft", -1)
+                if (left <= 0) return@observeAfter
+                val route = safeCall(self, "getNavRoute")
+                val total = safeInt(route, "distance", -1)
+                val index = safeInt(point, "segmentIndex", -1)
+                val dir = safeInt(point, "intersection", -1)
+                val dist = safeInt(point, "distance", -1)
+                val segments = safeField(route, "segments") as? List<*>
+                routeTurn = null
+                if (left > total || dist !in 0..left || index < 0 || dir < 0) return@observeAfter
+                lastRemDist = formatDistance(left)
+                lastProgressPct = ((total - left) * 100L / total).toInt()
+                val segment = segments?.getOrNull(index + 1)
+                if (segment != null && dist <= 500) {
+                    val hint = segmentTurn(mapCarDirection(dir).second, safeStr(segment, "entranceAction"),
+                        safeStr(segment, "exitAction"), safeInt(segment, "distance", -1))
+                    if (hint.isNotBlank()) routeTurn = dir to hint
+                }
+                if (activeMode.get() == NavMode.DRIVING && dir == lastDirectionCode) {
+                    lastStepDist = if (dist < 15) "现在" else formatDistance(dist)
+                    publishNavDataUpdate()
+                }
+            }, quiet = true)
+        }
         val mgrCls = safeCls(
             cl,
             "com.tencent.map.ama.navigation.ui.views.data.NavViewDataManager",
@@ -465,7 +502,7 @@ object TmapLiveTelemetry {
             etaText = lastEtaText,
             laneGuidance = lastLaneGuidance,
             progressPercent = lastProgressPct,
-            followingTurn = followingTurn
+            followingTurn = followingAction()
         )
     }
 
@@ -1381,6 +1418,20 @@ object TmapLiveTelemetry {
         else -> TrafficLightState.NONE
     }
 
+    fun segmentTurn(current: String, entrance: String, exit: String, meters: Int): String {
+        if (meters !in 1..500 || current.isBlank()) return ""
+        fun normalize(action: String) = when (action) {
+            "偏左转" -> "向左前方行驶"
+            "偏右转" -> "向右前方行驶"
+            else -> action
+        }
+        if (current != normalize(entrance)) return ""
+        return when (exit) {
+            "直行", "左转", "右转", "掉头", "偏左转", "偏右转" -> "${meters}米后${normalize(exit)}"
+            else -> ""
+        }
+    }
+
     private fun mapCarDirection(dir: Int): Pair<String, String> = when (dir) {
         1 -> "straight" to "直行"
         2, 32, 33, 34, 35, 36 -> "left" to "左转"
@@ -1470,6 +1521,7 @@ object TmapLiveTelemetry {
         walkBikeTotalDistM.set(-1)
         lastDirectionCode = -1
         followingTurn = ""
+        routeTurn = null
         lastActionText = ""
         lastManeuver = ""
         lastIconKey = ""

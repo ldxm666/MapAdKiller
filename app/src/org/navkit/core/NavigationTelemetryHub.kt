@@ -216,7 +216,8 @@ class NavigationTelemetryHub private constructor() {
             laneGuidance: String = "",
             progressPercent: Int = -1,
             nowMs: Long = SystemClock.uptimeMillis(),
-            followingTurn: String = ""
+            followingTurn: String = "",
+            retainProgress: Boolean = true
         ): NavigationTelemetry {
             return mergePartial(pkg, nowMs) { prev ->
                 val keepPrevDrive = prev != null &&
@@ -243,7 +244,7 @@ class NavigationTelemetryHub private constructor() {
                     signalDirection = if (keepPrevDrive) prev!!.signalDirection else "",
                     followingTurn = followingTurn,
                     laneGuidance = laneGuidance.ifEmpty { if (keepPrevDrive) prev!!.laneGuidance else "" },
-                    progressPercent = if (progressPercent in 0..100) progressPercent else if (keepPrevDrive) prev!!.progressPercent else -1,
+                    progressPercent = if (progressPercent in 0..100) progressPercent else if (keepPrevDrive && retainProgress) prev!!.progressPercent else -1,
                     indeterminate = false,
                     sourceKind = "vendor_sdk"
                 )
