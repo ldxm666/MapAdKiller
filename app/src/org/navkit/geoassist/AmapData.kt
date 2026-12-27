@@ -1131,9 +1131,18 @@ object AmapData {
         val end = url.indexOf('?', begin)
         return if (end < 0) url.substring(begin) else url.substring(begin, end)
     }
+    private const val HOME_MAIN_PAGE_PREFIX = "/ws/faas/amap-navigation/main-page"
+
+    private fun isHomeMainPagePath(path: String?): Boolean {
+        if (path == null || !path.startsWith(HOME_MAIN_PAGE_PREFIX)) return false
+        return !path.startsWith("/ws/faas/amap-navigation/main-page-assets")
+            && !path.startsWith("/ws/faas/amap-navigation/main-page-location")
+    }
+
     @JvmStatic
     fun handles(path: String?): Boolean {
         return "/ws/promote/main-page/assets" == path
+            || isHomeMainPagePath(path)
             || (path != null && path.startsWith("/ws/shield/dsp/profile/index/nodefaas"))
     }
 
@@ -1141,6 +1150,10 @@ object AmapData {
     @Throws(Exception::class)
     fun response(path: String?, raw: String?, s: Settings): String? {
         if (raw == null || raw.isEmpty()) return raw
+        if (isHomeMainPagePath(path)) {
+            if (raw.indexOf("cardList") < 0) return raw
+            return AmapCardRules.response(raw, s)
+        }
         val out = JSONObject(raw)
         if ("/ws/promote/main-page/assets" == path) {
             if (s.enabled(Config.K_FEED_FESTIVAL) || !out.has("data")) return raw

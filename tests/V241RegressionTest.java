@@ -11,6 +11,7 @@ import org.navkit.bgeo.BaiduSdkBlock;
 import org.navkit.geoassist.AmapMsgTip;
 import org.navkit.geoassist.AmapPlaceAds;
 import org.navkit.geoassist.Config;
+import org.navkit.geoassist.Perf;
 import org.navkit.tgeo.TmapAds;
 
 /** Regression tests for v2.4.1 fixes (#80/#81/#82/#83, always-on ads, Baidu crash guards). */
@@ -35,8 +36,9 @@ public final class V241RegressionTest {
 
     public static void main(String[] args) throws Exception {
         // 1. Version metadata & Tencent 11.9.0 target
-        check("2.4.2".equals(Version.NAME), "version name is 2.4.2");
-        check(Version.CODE == 24200, "version code is 24200");
+        check("2.4.2.1".equals(Version.NAME), "version name is 2.4.2.1");
+        check("2.4.2.1".equals(Version.LABEL), "version label is 2.4.2.1");
+        check(Version.CODE == 24201, "version code is 24201");
         boolean foundTmap1190 = false;
         for (String[] row : Version.TARGETS) {
             if ("com.tencent.map".equals(row[0]) && row.length >= 3 && "11.9.0".equals(row[2])) {
@@ -65,27 +67,31 @@ public final class V241RegressionTest {
         check(untouched == null || untouched.equals(firstPoint.toString()),
                 "non-FirstPoint AJX payload untouched");
 
-        // 3. Amap always-on ad policy & #81-3 144Hz stop in AmapPanel
+        // 3. Amap always-on ad policy, removed FC bypass keys (#87), & #81-3 144Hz stop in AmapPanel
         Set<String> removedAmapKeys = new HashSet<>(Arrays.asList(
                 Config.K_ALIMAMA_SPLASH_OFF, Config.K_ALIMAMA_LOG_OFF, Config.K_HOTWORD_OFF,
                 Config.K_FEED_OTHER, Config.K_HOME_MSG_BAR, Config.K_MAP_PROMO,
                 Config.K_PLACE_RECOMMEND, Config.K_TAXI_ACTIVITY, Config.K_TAXI_COUPON,
                 Config.K_TAXI_AD, Config.K_TAXI_OPERATION, Config.K_TAXI_TASK,
                 Config.K_TAXI_VIP, Config.K_TAXI_MILEAGE, Config.K_MY_TASK,
-                Config.K_MY_PROMO_ROW, Config.K_MY_GUESS
+                Config.K_MY_PROMO_ROW, Config.K_MY_GUESS,
+                "amap_fc_freq_bypass", "amap_fc_bypass"
         ));
         boolean has144Stop = false;
+        boolean hasPoiFirstBubble = false;
         for (PanelTypes.Group g : AmapPanel.groups()) {
             if (g.sections != null) {
                 for (Object[] sec : g.sections) {
                     for (PanelTypes.Item item : (PanelTypes.Item[]) sec[1]) {
-                        check(!removedAmapKeys.contains(item.key), "pure ad switch removed from AmapPanel: " + item.key);
+                        check(!removedAmapKeys.contains(item.key), "removed switch absent from AmapPanel: " + item.key);
+                        if (Config.K_POI_FIRST_BUBBLE.equals(item.key)) hasPoiFirstBubble = true;
                     }
                 }
             }
             if (g.items != null) {
                 for (PanelTypes.Item item : g.items) {
-                    check(!removedAmapKeys.contains(item.key), "pure ad switch removed from AmapPanel: " + item.key);
+                    check(!removedAmapKeys.contains(item.key), "removed switch absent from AmapPanel: " + item.key);
+                    if (Config.K_POI_FIRST_BUBBLE.equals(item.key)) hasPoiFirstBubble = true;
                 }
             }
             if (g.metrics != null) {
@@ -97,6 +103,14 @@ public final class V241RegressionTest {
             }
         }
         check(has144Stop, "Amap FPS choices include 144Hz (#81-3)");
+        check(hasPoiFirstBubble, "AmapPanel exposes poi_first_bubble switch");
+        check(!Config.defaultVisible(Config.K_TRACK_OFF), "Amap K_TRACK_OFF defaults false");
+        check(!Perf.enabled, "Perf.enabled defaults false in release");
+        check(!Config.ALWAYS_BLOCKED_SHOW_KEYS.contains(Config.K_POI_FIRST_BUBBLE)
+                && !Config.ALWAYS_BLOCKED_OFF_KEYS.contains(Config.K_POI_FIRST_BUBBLE),
+                "Amap K_POI_FIRST_BUBBLE is not always-blocked");
+        check(!Config.defaultVisible(Config.K_POI_FIRST_BUBBLE),
+                "Amap K_POI_FIRST_BUBBLE defaults false");
 
         // 4. Tencent #82 helpers & always-on ad policy
         check(TmapAds.shouldStripToolbarItem("顺路赚钱", "", ""), "strip 顺路赚钱 by text");
@@ -157,13 +171,24 @@ public final class V241RegressionTest {
                 && !org.navkit.bgeo.Spec.defaultVisible(org.navkit.bgeo.Spec.K_FEED_QUALITY),
                 "Baidu feed chips and promo content always blocked");
 
+        check(!org.navkit.bgeo.Spec.isAlwaysBlocked(org.navkit.bgeo.Spec.K_POI_HOTEL_INFO),
+                "Baidu K_POI_HOTEL_INFO is not always-blocked");
+        check(!org.navkit.bgeo.Spec.defaultVisible(org.navkit.bgeo.Spec.K_POI_HOTEL_INFO),
+                "Baidu K_POI_HOTEL_INFO defaults false");
+        check(!org.navkit.tgeo.Spec.isAlwaysBlocked(org.navkit.tgeo.Spec.K_POI_SPECIAL_GOODS),
+                "Tencent K_POI_SPECIAL_GOODS is not always-blocked");
+        check(!org.navkit.tgeo.Spec.defaultVisible(org.navkit.tgeo.Spec.K_POI_SPECIAL_GOODS),
+                "Tencent K_POI_SPECIAL_GOODS defaults false");
+
         Map<String, Object> amapVals = new HashMap<>();
         amapVals.put(Config.K_HOME_MSG_BAR, true);
         amapVals.put(Config.K_PLACE_RECOMMEND, true);
         amapVals.put(Config.K_ALIMAMA_SPLASH_OFF, false);
+        amapVals.put(Config.K_POI_FIRST_BUBBLE, true);
         check(!Config.readVisible(amapVals, Config.K_HOME_MSG_BAR), "Amap K_HOME_MSG_BAR ignores legacy true");
         check(!Config.readVisible(amapVals, Config.K_PLACE_RECOMMEND), "Amap K_PLACE_RECOMMEND ignores legacy true");
         check(Config.readVisible(amapVals, Config.K_ALIMAMA_SPLASH_OFF), "Amap K_ALIMAMA_SPLASH_OFF ignores legacy false");
+        check(Config.readVisible(amapVals, Config.K_POI_FIRST_BUBBLE), "Amap K_POI_FIRST_BUBBLE honors explicit true");
 
         System.out.println("PASS V241RegressionTest checks=" + checks);
     }

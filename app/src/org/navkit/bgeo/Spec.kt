@@ -130,6 +130,11 @@ class Spec private constructor() {
         const val K_POI_LIFE = "poi_community_life"
         /** 第三排：详情页里零散的运营/推广位（带「广告」角标的那类）。 */
         const val K_POI_MISC = "poi_misc_promo"
+        /**
+         * 地点详情 / 地图页 / 搜索联想中的酒店房价、酒景套餐、附近酒店推荐与预订介绍。
+         * 默认隐藏（false）；打开后保留相关酒店信息，非酒店推广仍始终去除。
+         */
+        const val K_POI_HOTEL_INFO = "poi_hotel_info"
 
         /**
          * 各键的默认「可见」值。
@@ -177,7 +182,7 @@ class Spec private constructor() {
             // 首页工具面板紧凑排列：默认**关**。上一版把父容器高度压塌过（图标被裁、压到下一行），
             // 真机确认干净之前不上线。
             if (K_HOME_TOOLS_COMPACT == key || org.navkit.core.AppSlimmer.K_SLIM_AUTO == key || Cfg.K_DEBUG == key) return false
-            if (K_AI_NOW == key) return false
+            if (K_AI_NOW == key || K_POI_HOTEL_INFO == key) return false
             if (key != null && key.startsWith(K_TOOL)) {
                 return !TOOLS_DEFAULT_OFF.contains(key.substring(K_TOOL.length))
             }
@@ -437,8 +442,9 @@ class Spec private constructor() {
                                 Row(K_WEATHER, "显示天气 / 行程栏", null, true), Row(K_WX_MAP, "地图天气条", null, false), Row(K_WX_CARD, "底部行程 / 天气卡", null, false),
                                 Row(K_AI_NOW, "AI此刻 / 首页主提示卡", "包含 AI 天气和行程主提示；重开百度生效。", false))),
                         Cat(CAT_TOOLS, "首页工具", "打开 = 显示，关闭 = 从首页工具宫格去除；保留原有点击功能。", tools.requireNoNulls()),
-                        Cat(CAT_SEARCH, "搜索区", "搜索框下方那排快捷入口（打开 = 显示，关闭 = 去除）。", arrayOf<Row>(
-                                Row(K_SEARCH_CHIPS, "显示搜索框快捷入口", "关闭后搜索框下面那排（美食 / 加油站 / 景点 / 厕所 / 酒店…）整体去除。", true))),
+                        Cat(CAT_SEARCH, "搜索与地点详情", "搜索框快捷入口与地点详情酒店价格/预订介绍（打开 = 显示保留，关闭 = 去除）。", arrayOf<Row>(
+                                Row(K_SEARCH_CHIPS, "显示搜索框快捷入口", "关闭后搜索框下面那排（美食 / 加油站 / 景点 / 厕所 / 酒店…）整体去除。", false),
+                                Row(K_POI_HOTEL_INFO, "酒店价格与预订介绍", "打开 = 保留地点详情中的酒店房价、酒景套餐、附近酒店推荐卡片、地图酒店价格气泡/紫标及搜索联想酒店入口；关闭 = 默认去除（查看酒店自身基础详情与主动搜酒店不受影响）。重进页面生效。", false))),
                         Cat(CAT_MAP, "地图图层", "打开 = 显示对应兴趣点与店名，关闭 = 去除隐藏；地名、街道与路网始终保留。改动后需彻底关闭再打开百度。", BaiduLabelSettings.rows()),
                         Cat(CAT_MINE, "我的页", "广告与推广卡片默认全部去除；以下仅保留功能卡片（打开 = 显示，关闭 = 去除）。", arrayOf<Row>(
                                 Row(K_MINE_VOICE, "热门语音", null, false),

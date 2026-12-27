@@ -76,9 +76,6 @@ class MainHook private constructor() {
             // Perf.START 在这里被第一次读到（类初始化）⇒ 后续所有 event=phase 的 at_ms
             // 都相对"模块拿到回调"这一刻，正好对齐 logcat 里的 event=module_loaded。
             Perf.phase("module_loaded")
-            // 冷启动探针：20 s 后打一份 hook 耗时排行榜。只在本进程起一条守护线程，
-            // 只用 sleep + 一次日志输出，不碰宿主任何状态。
-            Perf.startDumper(20000L)
             H.log(Log.INFO, TAG, "event=module_loaded process=" + sProcess
                     + " api=" + mod.apiVersion + " framework=" + mod.frameworkName)
         }
@@ -194,6 +191,10 @@ class MainHook private constructor() {
             try {
                 when (pkg) {
                     PKG_AMAP -> {
+                        if (Config.debugLog()) {
+                            Perf.enabled = true
+                            Perf.startDumper(20000L)
+                        }
                         H.log(Log.INFO, TAG, "event=install_begin pkg=" + pkg
                                 + " process=" + process + " mode=main")
                         AmapHooks.install(cl)   // 去广告基线

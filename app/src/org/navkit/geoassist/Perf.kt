@@ -42,10 +42,10 @@ object Perf {
     @Volatile
     var thresholdNs: Long = 8L * 1000L * 1000L
 
-    /** 总开关。关掉后 [begin] 直接返回 0，[end] 立刻返回。 */
+    /** 总开关（默认关，仅调试日志开启时由 MainHook 打开）。关掉后 [begin] 直接返回 0，[end] 立刻返回。 */
     @JvmField
     @Volatile
-    var enabled: Boolean = true
+    var enabled: Boolean = false
 
     /** 每个 hook id 最多打几条瞬时慢日志，防止一个死循环把 logcat 淹掉。 */
     private const val LOG_CAP = 4

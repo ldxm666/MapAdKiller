@@ -4253,7 +4253,7 @@ class MainActivity : Activity() {
             val notable = ArrayList<String>()
             for ((k, v) in java.util.TreeMap(map)) {
                 if (k == "_defaults_applied" || k == "_defaults_rev" || k == "debug_log" ||
-                    k == "mine_apply" || k == "amap_fc_bypass" || k == "amap_fc_freq_bypass" ||
+                    k == "mine_apply" ||
                     k == "amap_fake_login" || k == LiveActivityConfig.K_LIVE_ACTIVITY_ENABLED ||
                     k == LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM
                 ) {

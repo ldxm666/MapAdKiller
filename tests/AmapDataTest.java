@@ -161,6 +161,38 @@ public final class AmapDataTest {
             "nodefaasv3 strips CommonActivityCard while preserving MinePageConfCard and MineNewVirtualAssetCardV4");
         check(AmapData.handles("/ws/shield/dsp/profile/index/nodefaasv4"), "future nodefaas version matched");
 
+        // 17.x home main-page routing through AmapData -> AmapCardRules (replacing global HttpResponse hook in AmapFeed1521)
+        check(AmapData.handles("/ws/faas/amap-navigation/main-page"), "main-page handled by AmapData");
+        check(AmapData.handles("/ws/faas/amap-navigation/main-page-aiqs"), "main-page-aiqs handled by AmapData");
+        check(!AmapData.handles("/ws/faas/amap-navigation/main-page-assets"), "main-page-assets excluded");
+        check(!AmapData.handles("/ws/faas/amap-navigation/main-page-location"), "main-page-location excluded");
+        JSONArray mainPageCards = new JSONArray()
+            .put(new JSONObject().put("dataType", "ShareTripTaxiCard"))
+            .put(new JSONObject().put("dataType", "hourlyWeather"))
+            .put(new JSONObject().put("dataType", "tipsRanking"))
+            .put(new JSONObject().put("dataType", "NavigationBusinessCard"));
+        JSONArray mapBizList = new JSONArray().put(new JSONObject().put("bizId", "traffic-layer"));
+        String mainPageRaw = new JSONObject().put("code", "1")
+            .put("data", new JSONObject().put("cardList", mainPageCards).put("mapBizList", mapBizList)).toString();
+        Options mainPageOpts = new Options().off(Config.K_TAXI_CARD).off(Config.K_FEED_BOARD);
+        JSONObject mainPageOut = new JSONObject(AmapData.response("/ws/faas/amap-navigation/main-page", mainPageRaw, mainPageOpts));
+        JSONArray mainPageKept = mainPageOut.getJSONObject("data").getJSONArray("cardList");
+        check(mainPageKept.length() == 2
+                && "hourlyWeather".equals(mainPageKept.getJSONObject(0).getString("dataType"))
+                && "NavigationBusinessCard".equals(mainPageKept.getJSONObject(1).getString("dataType")),
+            "main-page filters hidden cards while keeping enabled and unknown business cards");
+        check(mainPageOut.getJSONObject("data").getJSONArray("mapBizList").toString().equals(mapBizList.toString()),
+            "main-page preserves mapBizList intact");
+        check(mainPageRaw.equals(AmapData.response("/ws/faas/amap-navigation/main-page", mainPageRaw, all)),
+            "main-page returns untouched original when all cards visible");
+        String mainPageNoCards = "{\"code\":\"1\",\"data\":{\"mapBizList\":[{\"bizId\":\"keep\"}]}}";
+        check(mainPageNoCards.equals(AmapData.response("/ws/faas/amap-navigation/main-page", mainPageNoCards, mainPageOpts)),
+            "main-page without cardList passes through unchanged");
+        check(mainPageRaw.equals(AmapData.response("/ws/faas/amap-navigation/main-page-assets", mainPageRaw, mainPageOpts)),
+            "main-page-assets passes through unchanged");
+        check(mainPageRaw.equals(AmapData.response("/ws/faas/amap-navigation/main-page-location", mainPageRaw, mainPageOpts)),
+            "main-page-location passes through unchanged");
+
         System.out.println("PASS " + assertions + " assertions on Android org.json");
     }
 }

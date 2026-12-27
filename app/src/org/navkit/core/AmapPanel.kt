@@ -108,6 +108,11 @@ class AmapPanel private constructor() {
                             "打开 = 保留原生 3D 与扁平楼块；关闭 = 去除建筑物模型（仅留路网与绿地地名）。⚠ 改动需强停并重开高德生效。",
                             false, true
                         ),
+                        PanelTypes.Item(
+                            Config.K_POI_FIRST_BUBBLE,
+                            "地点详情顶部信息气泡",
+                            "打开 = 保留选中地点上方的首个气泡提示（如酒店价格/快捷介绍气泡；高德酒店详情自身的房型与价格介绍始终保留）；关闭 = 默认去除。重进地点页生效。"
+                        ),
                     ), "所有开关统一：打开 = 显示保留，关闭 = 去除隐藏。地图运营挂件、扫街榜浮标与地点页推荐广告已默认强制去除。"
                 ),
 
@@ -238,27 +243,14 @@ class AmapPanel private constructor() {
             for (sec in base) out.add(sec)
             out.add(
                 arrayOf<Any?>(
-                    "账号与风控", arrayOf(
+                    "账号", arrayOf(
                         PanelTypes.Item(
                             Config.K_AMAP_FAKE_LOGIN,
                             "高德伪登录态（免登录）",
                             "默认关闭：开启后未登录时向高德注入稳定的本地伪账号身份（isLogin/uid/会话/「游客」资料），" +
                                     "解除「我的页 → 登录引导页」与依赖登录状态的入口限制，并屏蔽登录页/预登录页拦截。" +
-                                    "已登录真实账号时原样透传，不影响真实登录。关闭即恢复高德原生登录判断（即时生效）。" +
-                                    "服务端校验真实账号凭证的功能（订单、云同步等）不在此开关范围内。"
-                        ),
-                        PanelTypes.Item(
-                            Config.K_AMAP_FC_FREQ_BYPASS,
-                            "屏蔽操作过于频繁风控弹窗",
-                            "默认开启：拦截「你的操作过于频繁，请稍后再试」等交互式频控/滑块弹窗（FCSubAction FL/NC/DENY 与 Baxia 容器页）并立即释放风控锁；" +
-                                    "保留静默 x5sec / WUA 令牌刷新（#83），不影响正常地点详情与搜索。关闭后恢复高德原生频控弹窗（即时生效）。"
-                        ),
-                        PanelTypes.Item(
-                            Config.K_AMAP_FC_BYPASS,
-                            "屏蔽风控处置与强制登录弹窗",
-                            "默认关闭：开启后屏蔽强制登录弹窗（AccountProvider.login）与 x-amap-dspc / 461 处置弹窗，" +
-                                    "同时保留静默安全令牌刷新。注意高德服务端对未登录设备强制要求登录校验时，" +
-                                    "拦截弹窗会导致该次地点详情/搜索提示网络异常；关闭即恢复高德原生风控链路（即时生效）。"
+                                    "已登录真实账号时原样透传，不影响真实登录；关闭时不安装任何账号钩子（零开销）。" +
+                                    "⚠ 改动后需重启高德后生效。服务端校验真实账号凭证的功能（订单、云同步等）不在此开关范围内。"
                         ),
                     )
                 )
@@ -340,11 +332,10 @@ class AmapPanel private constructor() {
                     "如需极致省电可手动开启激进推送长连接拦截。" +
                     "⚠ 本页开关改动后需强停并重开高德才生效（关闭时会彻底不加载对应实现，零性能开销）。"
 
-        /** Keys written by 「一键省电」: every gate that only removes background work without breaking ACCS, location or offline sync. */
+        /** Keys written by 「一键省电」: every gate that only removes background work without breaking ACCS, UT/SDK sync, location or offline sync. */
         private val POWER_ALL_KEYS: Array<String> = arrayOf(
             Config.K_PUSH_OFF,
             Config.K_SUBPROC_WIDGET_OFF,
-            Config.K_TRACK_OFF,
         )
 
         /**
@@ -412,7 +403,7 @@ class AmapPanel private constructor() {
                         PanelTypes.Item(
                             Config.K_TRACK_OFF,
                             "阿里 UT 埋点上报",
-                            "默认去除（关）：出现异常无法归因时可打开恢复上报排查。",
+                            "默认开启（保留高德原生 UT 初始化，避免干扰部分 SDK 与云控同步）；关闭后拦截埋点初始化（可能影响高德 SDK/UT 同步，重启高德生效）。",
                             false, true
                         ),
                         PanelTypes.Item(

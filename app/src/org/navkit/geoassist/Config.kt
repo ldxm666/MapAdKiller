@@ -191,6 +191,8 @@ object Config {
      */
     const val K_LABELS_ON = "labels_on"
     const val K_PLACE_RECOMMEND = "place_recommend"
+    /** 地点详情顶部首个信息气泡（FirstPoint.page.js showFirstBubble）：true=显示保留，默认 false=去除。 */
+    const val K_POI_FIRST_BUBBLE = "poi_first_bubble"
     /** 「自动进入巡航」模块接管（默认 false：老用户行为不变，需在模块面板主动打开）。 */
     const val K_CRUISE_AUTO = "cruise_auto"
 
@@ -256,7 +258,7 @@ object Config {
     const val K_ALIMAMA_SPLASH_OFF = "alimama_splash_off"
     const val K_ALIMAMA_LOG_OFF = "alimama_log_off"
     // ── 阿里 UT 埋点（com.alibaba.analytics）初始化闸门，见 AmapTrack.java ──────────
-    // ⚠ 这是本轮**唯一默认开启的「谨慎类」拦截**。真机出现任何无法归因的异常时，第一个关它。
+    // 默认关闭拦截（放行 UT 初始化），避免干扰高德 SDK 与云控配置同步；需要时可在面板手动关闭埋点。
     const val K_TRACK_OFF = "track_off"
     // ── 周期任务 / 推送长连接（见 AmapJob.java；这两类才是真正的后台耗电源）──────────
     // subproc_job_off：WorkManager 的两条执行通道（RescheduleReceiver + SystemJobService）
@@ -284,14 +286,9 @@ object Config {
     const val K_AMAP_FPS_ON = "amap_fps_on"
     const val K_AMAP_FPS_TARGET = "amap_fps_target"
     const val K_AMAP_BUILDING_ON = "amap_building_on"
-    // ── 伪登录态 / 风控处置旁路 ────────────────────────────────────────────────
-    // amap_fake_login    ：默认关闭（2.4.0.3 起用户按需开启）。未登录时伪造本地登录态 + 抑制登录页入口/预登录页拦截（真实登录透传）。
-    // amap_fc_bypass     ：默认关闭（#83）。旁路强制登录（FCSubAction.LOGIN / AccountProvider.login）与 DSPC 处置（461 / x-amap-dspc）。
-    // amap_fc_freq_bypass：默认开启（2.4.2）。旁路阿里安全交互式频控/滑块/阻断弹窗（FL/NC/DENY 与 Baxia 容器页）并立即释放 FCProcessor 锁，
-    //                      同时严格保留静默 x5sec / WUA（1L）与 FCMainAction.RETRY 通路（#83）。
+    // ── 本地伪登录态（按需开启，默认关闭，重启生效）────────────────────────────────
+    // amap_fake_login：未登录时伪造本地登录态 + 抑制登录页入口/预登录页拦截（真实登录透传）；关闭时不安装任何钩子。
     const val K_AMAP_FAKE_LOGIN = "amap_fake_login"
-    const val K_AMAP_FC_BYPASS = "amap_fc_bypass"
-    const val K_AMAP_FC_FREQ_BYPASS = "amap_fc_freq_bypass"
     const val K_VOICE_CLASSIC = "voice_classic"
     const val K_LIGHT_RUNTIME = "light_runtime"
     // The map's default page is kept; removing it invalidates navigation return targets.
@@ -532,16 +529,13 @@ object Config {
         // 实验特性默认关。放在这里而不是只在读取点判断，是因为面板画开关走的也是
         // visible() —— 少了这一行，开关会显示"开"而实现其实一条 hook 都没装。
         // 激进 ACCS 长连接拦截默认关闭：开启会切断手车互联 / 多设备互联 / 家人地图 / 部分语音通道。
-        // LotusPool 云控调度池与 WorkManager 周期任务默认关闭拦截（放行）：避免干扰定位云控配置更新与离线地图后台续传。
+        // LotusPool 云控调度池、WorkManager 周期任务与阿里 UT 埋点默认关闭拦截（放行）：避免干扰定位/SDK 云控配置同步与离线地图后台续传。
         if (K_PUSH_KILL_OFF == key || K_PUSH_HARD_OFF == key
-                || K_SUBPROC_LOTUSPOOL_OFF == key || K_SUBPROC_JOB_OFF == key) return false
+                || K_SUBPROC_LOTUSPOOL_OFF == key || K_SUBPROC_JOB_OFF == key
+                || K_TRACK_OFF == key) return false
         if (K_AMAP_FPS_ON == key || K_AMAP_BUILDING_ON == key || K_VOICE_CLASSIC == key) return false
-        // 高德伪登录态与风控登录弹窗旁路均默认关闭（#83）：
-        // 服务端对未登录/高风控设备下发 FCSubAction.LOGIN 时，默认放行真实登录页而非静默返回失败，
-        // 避免地点详情页与搜索被伪装成「咿…网络好像开小差了 / 未找到信息」；需要屏蔽弹窗的用户可主动开启。
-        if (K_AMAP_FAKE_LOGIN == key || K_AMAP_FC_BYPASS == key || K_HOME_MSG_BAR == key) return false
-        // 交互式频繁操作/滑块/阻断风控弹窗（FL/NC/DENY）默认开启拦截，同时严格保留 WUA(1L)/RETRY 静默令牌刷新（#83）。
-        if (K_AMAP_FC_FREQ_BYPASS == key) return true
+        // 高德本地伪登录态与地点详情顶部信息气泡均默认关闭：
+        if (K_AMAP_FAKE_LOGIN == key || K_HOME_MSG_BAR == key || K_POI_FIRST_BUBBLE == key) return false
         if (K_DEBUG_LOG == key || K_TOOLS_ALLOWLIST == key || K_MAP_POI == key
                 || K_TOOL_COLOR_ICON == key || K_PLACE_RECOMMEND == key) return false
         if (key == K_TAXI_ACTIVITY || key == K_TAXI_COUPON || key == K_TAXI_AD

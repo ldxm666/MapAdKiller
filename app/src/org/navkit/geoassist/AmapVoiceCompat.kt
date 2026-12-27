@@ -5,6 +5,10 @@ import io.github.libxposed.api.XposedInterface
 /** Select the host's retained classic voice implementation, including its native lifecycle. */
 object AmapVoiceCompat {
     @JvmStatic fun install(cl: ClassLoader) {
+        if (!Config.installGate(Config.K_VOICE_CLASSIC)) {
+            H.log("event=hook_skipped key=voice_classic reason=switch_off")
+            return
+        }
         val info = org.navkit.core.Compatibility.packageInfo(cl, MainHook.PKG_AMAP)
         val ver = info?.versionName ?: return
         val cloud = H.cls(cl, "com.autonavi.bundle.vui.util.CloudController") ?: return

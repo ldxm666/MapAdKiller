@@ -153,8 +153,10 @@ class BaiduPoiAds private constructor() {
                 //   carcouponsnew           = 车主优惠券/加油洗车推广卡
                 //   ugcbgccard              = 「地点报错」（在 ALLOWED_CARDS 中强制保留）
                 arrayOf(Spec.K_POI_GUESS, "querycard", "commonnearbyrecomm", "ampicquerycard", "recommendaicard", "aicommentcard"),
-                arrayOf(Spec.K_POI_REC, "surroundingrecom", "hotelnearbyhotsale2", "hotelbookingsuite",
+                arrayOf(Spec.K_POI_REC, "surroundingrecom",
                         "phoenix_dom_travelguide", "travelguide", "phoenix_dom_poilocalrec", "poilocalrec"),
+                // 酒店价格与预订介绍卡片（受 Spec.K_POI_HOTEL_INFO 控制，默认关闭去除、打开保留）
+                arrayOf(Spec.K_POI_HOTEL_INFO, "hotelnearbyhotsale2", "hotelbookingsuite", "ctservicecardnew"),
                 arrayOf(Spec.K_POI_CARDS, "mediafeedcard", "mediaslidenewcardv2"),
                 arrayOf(Spec.K_POI_HOUSE, "houseabout", "housebasenew"),
                 arrayOf(Spec.K_POI_ESTATE, "houseaboutheat"),
@@ -173,7 +175,7 @@ class BaiduPoiAds private constructor() {
                         // faqcard：22.1.20 的新名字
                         "faqcard",
                         // 22.3.0 新增推广卡
-                        "ctservicecardnew", "carcouponsnew")
+                        "carcouponsnew")
         )
 
         private val PREPARED: MutableMap<String, String> = java.util.LinkedHashMap<String, String>()
@@ -1016,6 +1018,7 @@ class BaiduPoiAds private constructor() {
             if (Spec.K_POI_ESTATE == key) return "nearby_estate"
             if (Spec.K_POI_LIFE == key) return "community_life"
             if (Spec.K_POI_MISC == key) return "misc_promo"
+            if (Spec.K_POI_HOTEL_INFO == key) return "hotel_info"
             return key
         }
 

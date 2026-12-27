@@ -65,18 +65,23 @@ object AmapStartProbe {
     @Volatile
     private var installed = false
 
-    /** 总开关，默认开：它只打几条日志，代价可以忽略。 */
+    /** 总开关，默认关：仅在开启调试日志或显式 setprop debug.nk.start_probe 1 时安装。 */
     @Volatile
-    private var on = true
+    private var on = false
 
     @JvmStatic
     fun install(cl: ClassLoader) {
         if (installed) return
         installed = true
         try {
-            on = flag("debug.nk.start_probe", true)
+            val rawProp = prop("debug.nk.start_probe")
+            on = if (rawProp != null && rawProp.trim().isNotEmpty()) {
+                flag("debug.nk.start_probe", false)
+            } else {
+                Config.debugLog()
+            }
             if (!on) {
-                H.log(Log.INFO, TAG, "event=start_probe skipped reason=prop_off")
+                H.log(Log.INFO, TAG, "event=start_probe skipped reason=off")
                 return
             }
             var n = 0

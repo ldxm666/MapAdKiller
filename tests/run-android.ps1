@@ -66,7 +66,6 @@ $testClasses = @(
     'org.navkit.core.EmbeddedSettingsPolicyTest',
     'org.navkit.core.FrameworkStatusTest',
     'org.navkit.core.V241RegressionTest',
-    'org.navkit.geoassist.AmapFakeLoginFcTest',
     'org.navkit.bgeo.BaiduPoiAdsTest',
     'org.navkit.core.DiagnosticsSyncTest',
     'org.navkit.core.LiveActivityTest'

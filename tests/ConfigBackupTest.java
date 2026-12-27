@@ -171,6 +171,50 @@ public final class ConfigBackupTest {
         check(Integer.valueOf(60).equals(decimalTarget.read(ConfigBackup.AMAP).get(FloatingConfig.K_FLOAT_BALL_SIZE))
                         && Integer.valueOf(70).equals(decimalTarget.read(ConfigBackup.AMAP).get(FloatingConfig.K_FLOAT_BALL_ALPHA)),
                 "decimal/string numeric metric values normalise to Int");
+
+        // v2.4.2.1: hotel/POI switches + track_off round-trip, and legacy v2.4.2 backup with removed FC keys
+        Map<String, Set<String>> v2421Schema = new LinkedHashMap<>();
+        v2421Schema.put(ConfigBackup.AMAP, new LinkedHashSet<>(Arrays.asList(
+                "poi_first_bubble", "track_off", "amap_fake_login")));
+        v2421Schema.put(ConfigBackup.BAIDU, new LinkedHashSet<>(Arrays.asList("poi_hotel_info")));
+        v2421Schema.put(ConfigBackup.TMAP, new LinkedHashSet<>(Arrays.asList("ui_poi_special_goods")));
+        Memory v2421Orig = new Memory();
+        v2421Orig.put(ConfigBackup.AMAP, "poi_first_bubble", true);
+        v2421Orig.put(ConfigBackup.AMAP, "track_off", false);
+        v2421Orig.put(ConfigBackup.AMAP, "amap_fake_login", false);
+        v2421Orig.put(ConfigBackup.BAIDU, "poi_hotel_info", true);
+        v2421Orig.put(ConfigBackup.TMAP, "ui_poi_special_goods", true);
+        JSONObject v2421Export = ConfigBackup.encode(v2421Orig, v2421Schema, "v2421");
+        Memory v2421Target = new Memory();
+        int v2421Count = ConfigBackup.apply(v2421Target, ConfigBackup.decode(new JSONObject(v2421Export.toString()), v2421Schema));
+        check(v2421Count == 5, "v2.4.2.1 hotel switches and track_off round-trip cleanly");
+        check(Boolean.TRUE.equals(v2421Target.read(ConfigBackup.AMAP).get("poi_first_bubble")), "poi_first_bubble round-trips");
+        check(Boolean.FALSE.equals(v2421Target.read(ConfigBackup.AMAP).get("track_off")), "track_off round-trips");
+        check(Boolean.TRUE.equals(v2421Target.read(ConfigBackup.BAIDU).get("poi_hotel_info")), "poi_hotel_info round-trips");
+        check(Boolean.TRUE.equals(v2421Target.read(ConfigBackup.TMAP).get("ui_poi_special_goods")), "ui_poi_special_goods round-trips");
+
+        JSONObject legacyV242Backup = new JSONObject()
+                .put("_ver", 2)
+                .put("groups", new JSONObject()
+                        .put(ConfigBackup.AMAP, new JSONObject()
+                                .put("amap_fc_freq_bypass", true)
+                                .put("amap_fc_bypass", false)
+                                .put("amap_fake_login", true)
+                                .put("track_off", false))
+                        .put(ConfigBackup.BAIDU, new JSONObject()
+                                .put("poi_hotel_info", false))
+                        .put(ConfigBackup.TMAP, new JSONObject()
+                                .put("ui_poi_special_goods", false)));
+        Memory legacyTarget = new Memory();
+        int legacyCount = ConfigBackup.apply(legacyTarget, ConfigBackup.decode(legacyV242Backup, v2421Schema));
+        check(legacyCount == 4, "legacy v2.4.2 backup restores recognized keys while ignoring removed FC keys");
+        check(!legacyTarget.read(ConfigBackup.AMAP).containsKey("amap_fc_freq_bypass")
+                        && !legacyTarget.read(ConfigBackup.AMAP).containsKey("amap_fc_bypass"),
+                "removed FC keys are ignored and never written on import");
+        check(Boolean.TRUE.equals(legacyTarget.read(ConfigBackup.AMAP).get("amap_fake_login"))
+                        && Boolean.FALSE.equals(legacyTarget.read(ConfigBackup.AMAP).get("track_off")),
+                "sibling Amap keys still import cleanly alongside removed FC keys");
+
         System.out.println("PASS " + assertions + " backup assertions");
     }
 }

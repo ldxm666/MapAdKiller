@@ -86,6 +86,7 @@ public final class BaiduPoiAdsTest {
             new Class<?>[]{SharedPreferences.class},
             (p, m, a) -> {
                 if (m.getName().equals("getAll")) return new HashMap<>(values);
+                if (m.getName().equals("contains")) return values.containsKey(a[0]);
                 if (m.getName().startsWith("get")) return values.containsKey(a[0]) ? values.get(a[0]) : a[1];
                 return null;
             });
@@ -95,14 +96,27 @@ public final class BaiduPoiAdsTest {
         setCfg("backendState", Cfg.BACKEND_LOCAL);
         setCfg("expires", 0L);
 
-        // 1. BaiduPoiAds card blocklist + ugcbgccard allowlist
+        // 1. BaiduPoiAds card blocklist + ugcbgccard allowlist + poi_hotel_info toggle
+        check(!Spec.isAlwaysBlocked(Spec.K_POI_HOTEL_INFO), "poi_hotel_info is not always blocked");
+        check(!Spec.defaultVisible(Spec.K_POI_HOTEL_INFO), "poi_hotel_info defaults to false");
+        Spec.Cat searchCat = Spec.cat(Spec.CAT_SEARCH);
+        check("搜索与地点详情".equals(searchCat.title), "CAT_SEARCH renamed to 搜索与地点详情");
+        boolean hasHotelRow = false;
+        for (Spec.Row row : searchCat.rows) {
+            if (Spec.K_POI_HOTEL_INFO.equals(row.key) && "酒店价格与预订介绍".equals(row.title)) {
+                hasHotelRow = true;
+            }
+        }
+        check(hasHotelRow, "CAT_SEARCH contains poi_hotel_info row");
+
         List<String> hidden = Arrays.asList(BaiduPoiAds.hiddenCards());
         for (String expected : new String[]{
                 "phoenix_dom_travelguide", "travelguide",
                 "phoenix_dom_poilocalrec", "poilocalrec",
+                "hotelbookingsuite", "hotelnearbyhotsale2",
                 "ctservicecardnew", "carcouponsnew"}) {
-            check(hidden.contains(expected), "hiddenCards contains " + expected);
-            check(BaiduPoiAds.shouldDropCard(expected), "shouldDropCard(" + expected + ")");
+            check(hidden.contains(expected), "hiddenCards contains " + expected + " when poi_hotel_info=false");
+            check(BaiduPoiAds.shouldDropCard(expected), "shouldDropCard(" + expected + ") when poi_hotel_info=false");
         }
         check(BaiduPoiAds.ALLOWED_CARDS.contains("ugcbgccard"), "ugcbgccard in ALLOWED_CARDS");
         check(BaiduPoiAds.isCardAllowed("ugcbgccard"), "isCardAllowed(ugcbgccard)");
@@ -116,10 +130,35 @@ public final class BaiduPoiAdsTest {
         check(!patched.equals(appJs), "app.js patched");
         check(patched.contains("window.__mcA={\"ugcbgccard\":1}"), "JS preamble emits __mcA allowlist");
         check(patched.contains("\"ctservicecardnew\":1") && patched.contains("\"carcouponsnew\":1"), "JS preamble blocks new 22.3.0 cards");
+        check(patched.contains("\"hotelbookingsuite\":1") && patched.contains("\"hotelnearbyhotsale2\":1"), "JS preamble blocks hotel cards when poi_hotel_info=false");
         check(patched.contains("\"travelguide\":1") && patched.contains("\"poilocalrec\":1"), "JS preamble blocks normalized travelguide/poilocalrec");
         int allowIdx = patched.indexOf("window.__mcA[");
         int blockIdx = patched.indexOf("window.__mcB[");
         check(allowIdx > 0 && blockIdx > allowIdx, "JS allowlist checked before blocklist");
+
+        // Toggle poi_hotel_info=true: hotel cards preserved, non-hotel cards remain blocked
+        values.put(Spec.K_POI_HOTEL_INFO, true);
+        setCfg("expires", 0L);
+        List<String> hiddenHotelOn = Arrays.asList(BaiduPoiAds.hiddenCards());
+        for (String hotelCard : new String[]{"hotelbookingsuite", "hotelnearbyhotsale2", "ctservicecardnew"}) {
+            check(!hiddenHotelOn.contains(hotelCard), "hiddenCards preserves " + hotelCard + " when poi_hotel_info=true");
+            check(!BaiduPoiAds.shouldDropCard(hotelCard), "shouldDropCard(" + hotelCard + ") false when poi_hotel_info=true");
+        }
+        for (String nonHotelCard : new String[]{
+                "phoenix_dom_travelguide", "travelguide", "phoenix_dom_poilocalrec", "poilocalrec",
+                "carcouponsnew", "ampicquerycard", "detailpagebanner", "adcpccard"}) {
+            check(hiddenHotelOn.contains(nonHotelCard), "non-hotel card still hidden when poi_hotel_info=true: " + nonHotelCard);
+            check(BaiduPoiAds.shouldDropCard(nonHotelCard), "shouldDropCard(" + nonHotelCard + ") still true when poi_hotel_info=true");
+        }
+        String patchedHotelOn = BaiduPoiAds.patch(appJs, BaiduPoiAds.hiddenCards(), true);
+        check(!patchedHotelOn.contains("\"hotelbookingsuite\":1")
+                && !patchedHotelOn.contains("\"hotelnearbyhotsale2\":1")
+                && !patchedHotelOn.contains("\"ctservicecardnew\":1"),
+                "JS preamble omits hotel cards when poi_hotel_info=true");
+        check(patchedHotelOn.contains("\"carcouponsnew\":1") && patchedHotelOn.contains("\"travelguide\":1"),
+                "JS preamble still blocks non-hotel cards when poi_hotel_info=true");
+        values.put(Spec.K_POI_HOTEL_INFO, false);
+        setCfg("expires", 0L);
 
         // 2. Nearby 饭店 pin promo vs primary 饭店 exemption
         check(BaiduPoiMapAds.shouldDropNearbyPinText("老王饭店 限时特惠", false), "nearby 饭店 pin stripped on non-hotel POI");
@@ -197,6 +236,132 @@ public final class BaiduPoiAdsTest {
                 "{\"text\":\"\\u987a\\u98ce\\u8f66\\u4f18\\u60e0\"}", talosDataField, setVis);
         check(rawDropped && simplifyPresenter.containerVisibility == View.GONE,
                 "handleTalosRawData drops \\u987a\\u98ce\\u8f66 and collapses container");
+
+        // 3b. poi_hotel_info=false vs true + isHotelCtx exemption across Talos banner, head bubble, nearby pins
+        String hotelBigPromo = "{\"title\":\"酒店限时大促·周边好房5折起\",\"action\":\"去订房\"}";
+        String hitchBanner = "{\"text\":\"长途出行就选顺风车\"}";
+        String couponBanner = "{\"text\":\"领券立减 大额红包 借钱 商户年付\"}";
+        String hotelBubble = "订周边酒店/特价房限时抢 waterdrop_close";
+        String ownHotelBubble = "如家酒店 hotel ¥199起";
+        String nonHotelBubble = "大额红包 限时抢 waterdrop_close";
+
+        // poi_hotel_info=false: non-hotel POI drops hotel promos, hotel POI self-exempted
+        values.put(Spec.K_POI_HOTEL_INFO, false);
+        setCfg("expires", 0L);
+        FakePoiDetailTalosPresenter hotelSelfPresenter = new FakePoiDetailTalosPresenter();
+        check(!BaiduPoiMapAds.handleTalosUpdate(
+                hotelSelfPresenter, "PoiDetailTalosPresenter",
+                new FakeTemplate(hotelBigPromo), getTalos, talosDataField, setVis, true),
+                "isHotelCtx=true preserves hotel POI own Talos banner even when poi_hotel_info=false");
+        check(hotelSelfPresenter.containerVisibility == View.VISIBLE,
+                "hotel POI Talos container stays VISIBLE");
+        check(!BaiduPoiMapAds.handleTalosRawData(
+                hotelSelfPresenter, "PoiDetailTalosPresenter", "loadTalosView",
+                hotelBigPromo, talosDataField, setVis, true),
+                "isHotelCtx=true preserves hotel POI raw Talos banner when poi_hotel_info=false");
+        check(BaiduPoiMapAds.handleTalosRawData(
+                hotelSelfPresenter, "PoiDetailTalosPresenter", "loadTalosView",
+                hitchBanner, talosDataField, setVis, true),
+                "non-hotel 顺风车 Talos banner still dropped on hotel POI");
+
+        check(BaiduPoiMapAds.shouldSimplifyHeadBubble(hotelBubble, false),
+                "hotel head bubble stripped on non-hotel POI when poi_hotel_info=false");
+        check(!BaiduPoiMapAds.shouldSimplifyHeadBubble(hotelBubble, true),
+                "hotel head bubble exempted when isHotelCtx=true");
+        check(!BaiduPoiMapAds.shouldSimplifyHeadBubble(ownHotelBubble, true),
+                "hotel POI own bubble with 'hotel' keyword exempted when isHotelCtx=true");
+        check(BaiduPoiMapAds.shouldSimplifyHeadBubble(nonHotelBubble, false),
+                "non-hotel 大额红包 bubble stripped when poi_hotel_info=false");
+        check(BaiduPoiMapAds.shouldDropNearbyPinText("如家酒店 特价房限时抢 大促", false),
+                "nearby hotel pin stripped when poi_hotel_info=false");
+
+        // poi_hotel_info=true: hotel banners/bubbles/pins preserved (hotel classified first before 大促/限时抢/waterdrop_close),
+        // while non-hotel ads & non-hotel 饭店 purple pins remain blocked
+        values.put(Spec.K_POI_HOTEL_INFO, true);
+        setCfg("expires", 0L);
+        FakePoiDetailTalosPresenter hotelOnPresenter = new FakePoiDetailTalosPresenter();
+        check(!BaiduPoiMapAds.handleTalosUpdate(
+                hotelOnPresenter, "PoiDetailTalosPresenter",
+                new FakeTemplate(hotelBigPromo), getTalos, talosDataField, setVis, false),
+                "poi_hotel_info=true preserves hotel Talos banner despite 大促 keyword");
+        check(!BaiduPoiMapAds.handleTalosRawData(
+                hotelOnPresenter, "PoiDetailTalosPresenter", "loadTalosView",
+                escapedPromo, talosDataField, setVis, false),
+                "poi_hotel_info=true preserves escaped hotel Talos banner");
+        check(BaiduPoiMapAds.handleTalosRawData(
+                hotelOnPresenter, "PoiDetailTalosPresenter", "loadTalosView",
+                hitchBanner, talosDataField, setVis, false),
+                "poi_hotel_info=true still blocks 顺风车 Talos banner");
+        check(BaiduPoiMapAds.handleTalosRawData(
+                hotelOnPresenter, "PoiDetailTalosPresenter", "loadTalosView",
+                couponBanner, talosDataField, setVis, false),
+                "poi_hotel_info=true still blocks 领券/大额红包/借钱/商户年付 Talos banner");
+
+        check(!BaiduPoiMapAds.shouldSimplifyHeadBubble(hotelBubble, false),
+                "poi_hotel_info=true preserves hotel head bubble despite 限时抢/waterdrop_close");
+        check(BaiduPoiMapAds.shouldSimplifyHeadBubble(nonHotelBubble, false),
+                "poi_hotel_info=true still simplifies non-hotel 大额红包 bubble");
+        check(!BaiduPoiMapAds.shouldSimplifyHeadBubble("故宫博物院", false),
+                "benign head bubble preserved");
+
+        check(!BaiduPoiMapAds.shouldDropNearbyPinText("如家酒店 特价房限时抢 大促", false),
+                "poi_hotel_info=true preserves nearby hotel pin despite 限时抢/大促");
+        check(!BaiduPoiMapAds.shouldDropNearbyPinText("希尔顿Hotel", false),
+                "poi_hotel_info=true preserves nearby Hotel pin");
+        check(BaiduPoiMapAds.shouldDropNearbyPinText("老王饭店 限时特惠", false),
+                "poi_hotel_info=true still strips non-hotel 饭店 purple pin");
+        check(!BaiduPoiMapAds.shouldDropNearbyPinText("老王饭店", true),
+                "饭店 pin still exempted in hotel/饭店 context");
+        check(!BaiduPoiMapAds.shouldDropNearbyPinText("东门停车场", false),
+                "safe facility pin kept when poi_hotel_info=true");
+
+        // 3c. BaiduSearchAds: hotel sug vs AI/guide promo under poi_hotel_info=false and true
+        values.put(Spec.K_POI_HOTEL_INFO, false);
+        setCfg("expires", 0L);
+        check(BaiduSearchAds.shouldDropSugText("故宫附近酒店 立即查看 >"),
+                "hotel sug dropped when poi_hotel_info=false");
+        check(BaiduSearchAds.shouldDropSugItem(20, false, "{\"btn\":\"立即查看\"}", null, null, null),
+                "type=20 hotel sug dropped when poi_hotel_info=false");
+        check(BaiduSearchAds.shouldDropSugItem(0, true, "{\"btn\":\"立即查看\"}", null, null, null),
+                "isHotelInCard sug dropped when poi_hotel_info=false");
+        check(BaiduSearchAds.shouldDropSugItem(0, false, "{\"btn\":\"立即查看 >\"}", null, "附近酒店", null),
+                "cross-field hotel sug dropped when poi_hotel_info=false");
+        check(BaiduSearchAds.shouldDropSugText("问一问AI >"),
+                "AI sug dropped when poi_hotel_info=false");
+        check(BaiduSearchAds.shouldDropSugText("游玩攻略 立即查看"),
+                "guide sug dropped when poi_hotel_info=false");
+
+        values.put(Spec.K_POI_HOTEL_INFO, true);
+        setCfg("expires", 0L);
+        check(!BaiduSearchAds.shouldDropSugText("故宫附近酒店 立即查看 >"),
+                "poi_hotel_info=true preserves 附近酒店 立即查看 > sug");
+        check(!BaiduSearchAds.shouldDropSugText("特价房 立即查看"),
+                "poi_hotel_info=true preserves 特价房 sug");
+        check(!BaiduSearchAds.shouldDropSugText("订酒店 hotel 立即查看"),
+                "poi_hotel_info=true preserves 订酒店/hotel sug");
+        check(!BaiduSearchAds.shouldDropSugItem(20, false, "{\"btn\":\"立即查看\"}", null, null, null),
+                "poi_hotel_info=true preserves type=20 hotel sug");
+        check(!BaiduSearchAds.shouldDropSugItem(0, true, "{\"btn\":\"立即查看\"}", null, null, null),
+                "poi_hotel_info=true preserves isHotelInCard sug");
+        check(!BaiduSearchAds.shouldDropSugItem(0, false, "{\"btn\":\"立即查看 >\"}", null, "附近酒店", null),
+                "poi_hotel_info=true preserves cross-field hotel + 立即查看 sug");
+        check(BaiduSearchAds.shouldDropSugText("问一问AI >"),
+                "poi_hotel_info=true still blocks 问一问AI >");
+        check(BaiduSearchAds.shouldDropSugText("问一问"),
+                "poi_hotel_info=true still blocks 问一问");
+        check(BaiduSearchAds.shouldDropSugText("{\"biz\":\"aimode\"}"),
+                "poi_hotel_info=true still blocks aimode");
+        check(BaiduSearchAds.shouldDropSugText("游玩攻略"),
+                "poi_hotel_info=true still blocks 游玩攻略");
+        check(BaiduSearchAds.shouldDropSugText("帮我介绍"),
+                "poi_hotel_info=true still blocks 帮我介绍");
+        check(BaiduSearchAds.shouldDropSugText("问一问AI 附近酒店游玩攻略"),
+                "poi_hotel_info=true still blocks AI card mentioning 附近酒店");
+        check(!BaiduSearchAds.shouldDropSugItem(0, false, null, "uid123", "北京饭店", null),
+                "normal POI with uid always preserved");
+
+        values.put(Spec.K_POI_HOTEL_INFO, false);
+        setCfg("expires", 0L);
 
         // 4. Multi-user data roots & trailing-slash prefix safety
         Field rememberedField = org.navkit.core.HostPrefs.class.getDeclaredField("remembered");

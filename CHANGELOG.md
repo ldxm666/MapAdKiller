@@ -1,3 +1,19 @@
+## v2.4.2.1（versionCode 24201，2026-12-27）
+
+- **彻底修复高德地点详情「网络开小差、加载不了详细地址」（Issue #87）**：
+  - 根因定位：v2.4.2 引入且默认开启的 `amap_fc_freq_bypass`（`AmapFakeLogin` 中的 SecurityGuard / `FCProcessor` / `IFCComponent` / Baxia `ContainerActivity*` / 全局 `Instrumentation.execStartActivity` 拦截）强行压掉验证页并把回调改写为 `CANCEL`，导致无法拿到校验放行凭证、`/ws/shield/search/poi/detail` 反复以错误 3001 失败并显示「网络开小差」，用户无法完成验证恢复。
+  - 修复：彻底移除所有阿里安全 SecurityGuard / FC / Baxia / DSPC / `Instrumentation.execStartActivity` 干预逻辑，以及 `amap_fc_freq_bypass` / `amap_fc_bypass` 配置项与界面开关，让高德原生安全验证与重试流程正常完成；导入旧版 v2.4.2 备份 JSON 时会自动安全忽略已移除键。
+  - 本地「高德伪登录态（`amap_fake_login`）」保持默认关闭并改为安装期门控（关闭时安装 **0 条** 账号/网络钩子，改动需重启高德生效）。
+- **大幅精简高德约 70 条非必要/常驻热路径钩子，贴近官方行为、显著减少异常频控触发**：
+  - **阿里 UT 埋点拦截（`track_off`）改为默认关闭**（默认放行 `AnalyticsMgr` 初始化，避免干扰高德 SDK 与云控配置同步），并移出「一键净化省电」批处理清单；面板保留可随时手动切换（附风险提示）。
+  - **`AmapFeed1521` 严格按 `15.21` 版本前缀门控**：17.x 不再挂全局 `HttpResponse.getResponseBodyString()` 与第 3 条 `ModuleRequest.notifyJs`；17.x 首页卡片路由改由 URL 精确过滤的 `AmapData.handles()` / `AmapData.response()`（`/ws/faas/amap-navigation/main-page*`，排除 `-assets` 与 `-location`）经 `AmapCardRules` 统一处理，无损保留 `mapBizList`。
+  - **清理发布版常驻调试/计时/取证钩子**：`Perf.enabled` 默认改为 `false`（仅 `debug_log=true` 时开启并启动排行线程）；`AmapStartProbe`、`AmapLaunchFast` 默认关闭；`AmapProtocolHooks.installIntentProbe`、`AmapUpdateBlock.probeCallback` 与 `AmapSearchGrid` 取证探针/日志全部收口至 `Config.debugLog()`，且 `AmapSearchGrid` 在默认保留金刚位时于 `load`/`loadInternal` 首行快速放行。
+  - **优化存储与网络热路径**：移除 `AmapNativeHome` 中每会话触发 595+ 次的全局 `LocalStorageHelper.c` 钩子（将 `relabelChips` 迁入 `chipsHook` 仅在构建通勤行时执行，无损保留无头 `loadAjxQs` 车道级底图与 `preloadAIData`）；为 `AmapProtocolHooks.getItemSync` 补齐 `mayHoldHomeCards(ns)` 过滤，并为 `AmapProtocolHooks` / `AmapPlaceAds` 的 `ModuleRequest.fetch` 增加廉价字符串预检避免对所有请求解析 `JSONObject`；`AmapVoiceCompat`（`voice_classic`）与 `AmapLiveTelemetry`（实况关闭时）改为安装期门控。
+- **三家地图新增用户可控的酒店房价 / 预订介绍 / 地点顶部气泡开关（默认关闭，按需开启，纳入 JSON 备份与 `default_config.json` `_rev: 7`）**：
+  - **百度地图**（「搜索与地点详情」→ `酒店价格与预订介绍`，`poi_hotel_info`，默认关闭）：打开后保留地点详情页酒店房价/酒景套餐/附近酒店推荐/携程服务卡（`hotelnearbyhotsale2`、`hotelbookingsuite`、`ctservicecardnew`）、地图酒店价格气泡与紫标、以及搜索联想酒店入口；AI 推荐/问一问 AI/顺风车/领券/游玩攻略/商户年付/借钱/无关饭店紫标仍保持默认全去。同时**修复百度酒店自身详情页误伤 bug**：打开酒店自身地点页时，即使开关关闭也不再误去酒店自身的头部价格气泡与 Talos 横幅。
+  - **腾讯地图**（「首页与地点详情」→ `地点详情特惠商品 / 酒店价格`，`ui_poi_special_goods`，默认关闭）：打开后放行地点详情页特惠商品与房型/套餐价格卡片（`RenderPoiSpecialGoodsKt`）；其余 8 项纯活动/UGC 推广渲染器仍保持默认去除。
+  - **高德地图**（「地图图层」→ `地点详情顶部信息气泡`，`poi_first_bubble`，默认关闭）：打开后保留选中地点上方的首个信息气泡（如酒店价格/快捷介绍气泡；高德酒店详情自身的房型与价格介绍始终保留，不受影响），底部推荐流广告仍默认去除。
+
 ## v2.4.2（versionCode 24200，2026-12-27）
 
 - **新增全场景、分阶段系统级实况活动通知（小米 HyperOS 超级岛 / OPPO ColorOS 流体云 / Android 16+ 原生 Live Updates，模块版与免 Root 内置版双支持）**：

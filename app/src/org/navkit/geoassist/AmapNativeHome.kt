@@ -360,75 +360,25 @@ class AmapNativeHome private constructor() {
                     return chipsHook(chain, cl, "v2_build")
                 }
             }, Context::class.java, String::class.java, Integer.TYPE, JSONObject::class.java)
-            // ── 17.02 真机根因（B）：服务端不下发 home_and_company_data ────────────────────
-            // `ToolboxPanelV2.init` 的字节码是：读 main_page/home_and_company_data →
-            // TextUtils.isEmpty → 为空则整段跳过 → 才调 buildHomeAndCompanyView。
-            // 真机日志 `search_grid_helper op=get key=home_and_company_data len=0` 证明该值恒空，
-            // 所以上面两个 chips 钩子在这台机器上**永远不会 HIT**（不是钩错方法，是宿主不调）。
-            // 修法：**纯内存注入** —— hook wm3.c 的返回值，只在 init 线程上把空值换成合成 payload。
-            // 不写 main_page.xml / 不写任何宿主 prefs；渲染仍由宿主 buildHomeAndCompanyView 完成。
             H.hookSig(v2, "init", "amap_v2_home_chips_init", object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
-                    var result: Any? = null
-                    IN_TOOLBOX_INIT.set(java.lang.Boolean.TRUE)
-                    try {
-                        result = chain.proceed()
-                    } finally {
-                        IN_TOOLBOX_INIT.remove()
-                    }
+                    val result = chain.proceed()
                     ensureV2ChipsRow(chain.getThisObject() as View, cl,
                             chain.getArg(1).toString(), chain.getArg(2) as Int, "v2_init")
                     return result
                 }
             }, Context::class.java, String::class.java, Integer.TYPE, java.lang.Boolean.TYPE)
-            // c(String,String)String 是 V2/V3.init 读 home_and_company_data 的唯一入口。
-            // 混淆名会重排：国内 = wm3.c，Play 17.02.2.2014 = lv3.c（候选表 AmapData.PREFS_HELPER）。
-            // 只在 IN_TOOLBOX_INIT 线程上替换，别的读取方（搜索页等）完全不受影响。
-            val helperAt = arrayOfNulls<String>(2)
-            val helper = H.anchor(cl, AmapData.PREFS_HELPER as Array<Array<String>?>, helperAt)
-            if (helper == null) {
-                H.log("event=home_chips_miss reason=no_prefs_helper")
-            } else {
-                H.hookSig(helper, helperAt[1]!!, "amap_native_home_chips_payload", object : XposedInterface.Hooker {
-                    override fun intercept(chain: XposedInterface.Chain): Any? {
-                        val original = chain.proceed()
-                        val key = chain.getArg(0)
-                        if (key !is String || KEY_HOME_COMPANY != key) return original
-                        val injected = injectChipsPayload(cl, original)
-                        val base = if (injected != null) injected
-                                else (if (original == null) null else original.toString())
-                        if (base == null || base.isEmpty()) return original
-                        if (!Config.visible(Config.K_HOME_CHIPS)) return original
-                        // 服务端快照不会在用户设置家/单位后刷新 ⇒ 只改内存里的 name 文案，
-                        // 其它字段（icon/scheme/样式）原样保留，渲染仍是高德原生行。
-                        val relabeled = relabelChips(base, cl)
-                        if (relabeled != base) {
-                            H.log("event=home_chips_relabel home=" + homeSet(cl) +
-                                    " company=" + companySet(cl) + " len=" + base.length)
-                            return relabeled
-                        }
-                        if (injected != null) {
-                            H.log("event=home_chips_show via=native_payload hook=wm3_c items=3")
-                            return injected
-                        }
-                        return original
-                    }
-                }, String::class.java, String::class.java)
-            }
             val v3 = v3Class
             skeletonMethod = H.method(v3, "buildSkeletonView", Context::class.java, String::class.java, Integer.TYPE)
             H.hookSig(v3, "init", "amap_v3_home_chips_init", object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
-                    val prevInit = IN_TOOLBOX_INIT.get()
                     val prevCtx = V3_INIT_CTX.get()
                     val initCtx = chain.getArg(0) as? Context
-                    IN_TOOLBOX_INIT.set(java.lang.Boolean.TRUE)
                     if (initCtx != null) V3_INIT_CTX.set(initCtx)
                     val result: Any?
                     try {
                         result = chain.proceed()
                     } finally {
-                        if (prevInit == null) IN_TOOLBOX_INIT.remove() else IN_TOOLBOX_INIT.set(prevInit)
                         if (prevCtx == null) V3_INIT_CTX.remove() else V3_INIT_CTX.set(prevCtx)
                     }
                     if (factoryMethod == null) {
@@ -1130,7 +1080,22 @@ class AmapNativeHome private constructor() {
                 H.log("event=home_chips_miss via=" + via + " reason=payload_null items=" + items)
                 return null
             }
-            val pl = payload
+            var pl = payload
+            var payloadMutated = false
+            // 服务端快照不会在用户设置家/单位后刷新 ⇒ 在真正构建 chips 行时只改内存里的 name/scheme，
+            // 避免拦截全局 LocalStorageHelper.c（每会话 595+ 次调用）。
+            try {
+                val rawJson = pl.toString()
+                val relabeled = relabelChips(rawJson, cl)
+                if (relabeled != null && relabeled != rawJson) {
+                    pl = JSONObject(relabeled)
+                    chipsPayload = pl
+                    payloadMutated = true
+                    H.log("event=home_chips_relabel via=" + via + " home=" + homeSet(cl) +
+                            " company=" + companySet(cl) + " len=" + rawJson.length)
+                }
+            } catch (_: Throwable) {
+            }
 
             // The native builder requires payload.uid to equal the signed-in uid and returns
             // null otherwise. The cached home_and_company_data can carry an empty uid (stale
@@ -1154,7 +1119,7 @@ class AmapNativeHome private constructor() {
             // exactly one call is made.
             var built: Any? = null
             try {
-                built = if (alignedUid == null) {
+                built = if (alignedUid == null && !payloadMutated) {
                     chain.proceed()
                 } else {
                     val patchedArgs = args.clone()
@@ -1243,31 +1208,9 @@ class AmapNativeHome private constructor() {
          * payload 字段全部来自 buildHomeAndCompanyView/buildHomeAndCompanyItem 的 const-string；
          * 标题与 scheme 抄自高德自己的桌面 widget 默认数据 Lxl5;->g(I)Lt42; (0x4099d4)。
          */
-        private const val KEY_HOME_COMPANY = "home_and_company_data"
-
-        /**
-         * ★ 总开关（默认 false）：合成 payload 注入**已停用**。
-         *
-         * <p>原因：注入能让高德的 {@code ToolboxPanelV2.buildHomeAndCompanyView} 真的跑起来，
-         * 但**我们拼的 payload schema 是反推猜的**（`icon`/`background`/`radius`/`textSize` 的
-         * 真实 key 名与类型未确认，`isSameUser` 的 uid 也对不上 ⇒ 日志 `uid_aligned=false`）。
-         * 结果是一行**降级渲染**：无图标、无白卡背景、位置游离在工具行下方 —— 比不显示更难看。
-         *
-         * <p>要重新启用，必须先做到：① 从 `buildHomeAndCompanyItem` 的字节码里逐字段确认
-         * schema；② 拿到高德内部真实 uid。两者都确认后再置 true。
-         */
-        private const val PAYLOAD_INJECT = false
-
-        /** 合成 payload 的 JSON 缓存（纯内存，进程重启即消失）。 */
-        @Volatile
-        private var localChipsJson: String? = null
-
         /** 熔断：一旦注入导致构建异常或面板高度异常，本进程内不再注入。 */
         @Volatile
         private var chipsFuseBlown = false
-
-        /** 只在 ToolboxPanelV2/V3.init 的调用线程上允许返回合成 payload。 */
-        private val IN_TOOLBOX_INIT = ThreadLocal<Boolean>()
 
         /** 我们自己反射调用 buildHomeAndCompanyView 时置位：让 chipsHook 原样放行，不重复改写/重复日志。 */
         private val IN_NATIVE_BUILD = ThreadLocal<Boolean>()
@@ -1470,22 +1413,6 @@ class AmapNativeHome private constructor() {
             } catch (ignored: Throwable) {
             }
             return out
-        }
-
-        /** wm3.c 的返回值替换：只认 ToolboxPanelV2/V3.init 线程上的 home_and_company_data。 */
-        private fun injectChipsPayload(cl: ClassLoader, original: Any?): String? {
-            if (!PAYLOAD_INJECT) return null   // 已停用：见 PAYLOAD_INJECT 注释
-            if (chipsFuseBlown || !Config.visible(Config.K_HOME_CHIPS)) return null
-            if (java.lang.Boolean.TRUE != IN_TOOLBOX_INIT.get()) return null
-            val value = if (original == null) "" else original.toString()
-            if (value.isNotEmpty()) return null              // 服务端/宿主已有真数据，绝不覆盖
-            var cached = localChipsJson
-            if (cached == null) {
-                val payload = localChipsPayload(cl) ?: return null
-                cached = payload.toString()
-                localChipsJson = cached
-            }
-            return cached
         }
 
 

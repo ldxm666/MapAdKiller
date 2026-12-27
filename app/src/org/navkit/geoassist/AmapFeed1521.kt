@@ -52,6 +52,7 @@ object AmapFeed1521 {
      * 中仅出现 `main-page` / `main-page-assets` / `main-page-location`），
      * 所以旧常量永远匹配不上，过滤只在 `mapBizList` 兜底分支里生效。
      */
+    private const val VERSION_PREFIX = "15.21"
     private const val URL_HINT = "amap-navigation/main-page"
     private const val LOG_MAX = 1200
 
@@ -59,13 +60,28 @@ object AmapFeed1521 {
             Collections.synchronizedSet(HashSet<String>())
 
     @Volatile
+    private var installed = false
+
+    @Volatile
     private var stripCount = 0
 
     @JvmStatic
+    fun matches(cl: ClassLoader): Boolean {
+        val p = org.navkit.core.Compatibility.packageInfo(cl, MainHook.PKG_AMAP)
+        return p != null && p.versionName != null && p.versionName.startsWith(VERSION_PREFIX)
+    }
+
+    @JvmStatic
     fun install(cl: ClassLoader) {
+        if (!matches(cl)) {
+            H.log(Log.INFO, MainHook.TAG, "event=feed1521_skip reason=version")
+            return
+        }
+        if (installed) return
+        installed = true
         hookHttpResponse(cl)
         hookNotifyJs(cl)
-        H.log(Log.INFO, MainHook.TAG, "event=feed1521_install")
+        H.log(Log.INFO, MainHook.TAG, "event=feed1521_install version=" + VERSION_PREFIX)
     }
 
     // ── 主路径：HttpResponse.getResponseBodyString ────────────────────────────

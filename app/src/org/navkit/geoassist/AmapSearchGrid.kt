@@ -108,12 +108,10 @@ class AmapSearchGrid private constructor() {
 
         @JvmStatic
         fun install(cl: ClassLoader) {
-            // The response/storage probes only collect evidence. They used to run on every
-            // request even with the grid switch ON, retaining response identities indefinitely.
-            // Keep the actual page filters below; omit passive global probes in normal use.
-            val trace = Config.debugLog() || !Config.visible(Config.K_LIGHT_RUNTIME)
-            if (trace || STRIP_ENABLED || RESPONSE_STRIP) hookResponseBody(cl)
+            // Passive forensic probes only run when debug_log is explicitly enabled.
+            val trace = Config.debugLog()
             if (trace) {
+                hookResponseBody(cl)
                 hookAjxCallback(cl)
                 hookRequestProbe(cl)
                 hookLsProbe(cl)
@@ -468,12 +466,14 @@ class AmapSearchGrid private constructor() {
             H.hookSig(ajx, "loadInternal", "amap_search_grid_loaddata", object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     try {
+                        val debug = Config.debugLog()
+                        if (!debug && Config.searchGrid()) return chain.proceed()
                         val path = chain.getArg(0)
                         if (path !is String || !path.contains(PAGE_HINT)) {
                             return chain.proceed()
                         }
                         val data = chain.getArg(1)
-                        logLoadData(data)
+                        if (debug) logLoadData(data)
                         if (!off()) return chain.proceed()
                         val stripped = stripToolbox(data) ?: return chain.proceed()
                         val args = chain.getArgs().toTypedArray()
@@ -627,6 +627,7 @@ class AmapSearchGrid private constructor() {
             val ajx = H.cls(cl, "com.autonavi.minimap.ajx3.views.AmapAjxView") ?: return
             H.hookSig(ajx, "load", "amap_search_grid_load", object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
+                    if (Config.searchGrid()) return chain.proceed()
                     val result = chain.proceed()
                     try {
                         val path = chain.getArg(0)

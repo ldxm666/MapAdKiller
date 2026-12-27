@@ -4,7 +4,7 @@
 
 **高德、百度、腾讯地图的广告精简与界面定制。**
 
-[![Version](https://img.shields.io/badge/version-2.4.2-2ea44f?style=flat-square)](https://github.com/ldxm666/MapAdKiller/releases/tag/v2.4.2)
+[![Version](https://img.shields.io/badge/version-2.4.2.1-2ea44f?style=flat-square)](https://github.com/ldxm666/MapAdKiller/releases/tag/v2.4.2.1)
 [![libxposed](https://img.shields.io/badge/libxposed-API%20102-0969da?style=flat-square)](https://github.com/libxposed/api)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
 [![Telegram 交流群](https://img.shields.io/badge/Telegram-交流群-26A5E4?style=flat-square)](https://t.me/MapAdkiller)
@@ -14,9 +14,21 @@
 
 ## 当前版本
 
-**2.4.2 · versionCode 24200 · 2026-12-27**。新增系统级实况活动通知（支持小米 HyperOS 超级岛、OPPO ColorOS 流体云与 Android 原生实况）；全面修复百度地图「我的」页去卡片失效与地点页漏网广告；新增高德「你的操作过于频繁」风控页无感拦截（不影响正常联网加载）；全面升级可直接定位问题的 5 段式诊断日志导出，并完成全库代码审计与子进程收敛。支持免 root 内置版和现代 Xposed 模块版，各地图单独配置，可备份与恢复。
+**2.4.2.1 · versionCode 24201 · 2026-12-27**。彻底修复高德地点详情「网络开小差、加载不了详细地址」（#87），移除所有风控验证页干预并精简约 70 条非必要/常驻钩子以贴近官方行为、显著减少异常频控；新增百度「酒店价格与预订介绍」、腾讯「地点详情特惠商品 / 酒店价格」与高德「地点详情顶部信息气泡」独立开关，并修复打开百度酒店自身地点页时气泡/横幅被误去的问题。支持免 root 内置版和现代 Xposed 模块版，各地图单独配置，可备份与恢复。
 
-## 2.4.2 更新重点
+## 2.4.2.1 更新重点
+
+- **彻底修复高德地点详情「网络开小差」（Issue #87）**：完整移除 2.4.2 引入的阿里安全风控弹窗拦截（`amap_fc_freq_bypass` / `amap_fc_bypass` 及 SecurityGuard / Baxia 验证页干扰），不再截断验证流程导致地点详情反复加载失败，让高德原生校验与重试恢复正常；旧版配置备份导入时会自动忽略已移除键。
+- **大幅精简高德约 70 条常驻非必要钩子，减少异常频控与启动开销**：
+  - 将「阿里 UT 埋点上报（`track_off`）」改为默认允许运行（并移出一键省电），避免干扰高德 SDK 与云控配置同步；
+  - 将高德伪登录态（默认关闭）、经典语音兼容与实况遥测改为安装期门控（关闭时零钩子）；
+  - 修复旧版 15.21 信息流钩子误入 17.x 拦截全量网络响应的问题，移除全局本地存储热路径钩子、发布版常驻启动/性能探针与冗余 JSON 解析，让挂钩后的高德尽可能贴近官方原版行为。
+- **新增酒店价格与预订介绍可选开关（三家同步支持，默认关闭、按需开启）**：
+  - **百度地图**：在「搜索与地点详情」新增「酒店价格与预订介绍」，打开即可保留酒店房价、酒景套餐、附近酒店卡片、地图酒店价格气泡/紫标及搜索联想酒店入口（AI 推荐、顺风车、领券、借钱等纯广告仍默认去除）；同步修复打开酒店自身详情页时其原有价格气泡与横幅被误去的问题。
+  - **腾讯地图**：在「首页与地点详情」新增「地点详情特惠商品 / 酒店价格」，打开即可保留房型/套餐与特惠商品价格卡片。
+  - **高德地图**：在「地图图层」新增「地点详情顶部信息气泡」，打开即可保留选中地点上方的首个信息气泡（高德酒店自身房型与价格介绍始终保留）。
+
+## 2.4.2 更新重点（历史版本）
 
 - **新增全场景、分阶段系统级实况活动通知（灵动岛 / 超级岛 / 流体云，免 Root 亦可上岛）**：支持小米 HyperOS 超级岛、OPPO ColorOS 流体云和 Android 16+ 原生实况，覆盖高德、百度、腾讯三家地图的**驾车、步行、骑行、公交、地铁与混合换乘**全出行场景——驾车显示转向箭头、下个路口距离与路名、剩余时间、红绿灯读秒和车道引导；公交/地铁/混合路线自动按「步行去车站 → 候车倒计时 → 乘车剩余站数与下车提醒 → 站内换乘 → 出站步行」分阶段切换信息，且自动清理同进程多余通知杜绝双岛。**免 Root 内置版在 Android 16+（小米澎湃 OS 3+ 等）已支持直接上岛**（打包自动补齐原生实况权限，安装即生效，无需 Root / Shizuku；Android 15 及以下国行机型受系统签名白名单限制仍需 Root + LSPosed）。设置页和悬浮面板支持总开关、平台模式切换、本机能力检测和一键测试。
 - **全面修复百度地图 22.3.0 问题与漏网广告**：适配百度 22.3.0 热更版「我的」页模板（彻底修好去卡片不生效并新增清理「星光伙伴 / 星星福利社」推广卡）、双开/多用户路径与服务未连接提示；去掉地点详情页里的游玩攻略、本地推荐、领券卡片，以及地图上滑动的「顺风车/酒店大促」横幅和无关「饭店」紫标推荐，同时保留「地点报错」与正常搜饭店/酒店体验。
@@ -135,20 +147,20 @@
 
 ## 下载
 
-完整安装包、官方原版对照包与源码统一从 [主仓库 v2.4.2](https://github.com/ldxm666/MapAdKiller/releases/tag/v2.4.2) 下载，模块仓库另提供 [模块版 24200-2.4.2](https://github.com/Xposed-Modules-Repo/io.github.ldxm666.mapadkiller/releases/tag/24200-2.4.2)。
+完整安装包、官方原版对照包与源码统一从 [主仓库 v2.4.2.1](https://github.com/ldxm666/MapAdKiller/releases/tag/v2.4.2.1) 下载，模块仓库另提供 [模块版 24201-2.4.2.1](https://github.com/Xposed-Modules-Repo/io.github.ldxm666.mapadkiller/releases/tag/24201-2.4.2.1)。
 
 | 文件 | 安装方式 |
 | --- | --- |
-| `Mapadkiller-lsp-v2.4.2.apk` | 模块版：配合 LSPosed / 支持现代 API 102 的框架，三家地图共用 |
-| `Amap-2.4.2-nonroot-embedded.apk` | 免 root 内置版：高德国内版单 APK（基于 17.06.0.2020） |
-| `Amap-Play-2.4.2-nonroot-embedded.apks` | 免 root 内置版：高德 Google Play 分包合集（基于 17.06.0.2022，可用 MT 管理器/SAI 直接装，或解压后 `adb install-multiple`） |
-| `Baidu-2.4.2-nonroot-embedded.apk` | 免 root 内置版：百度地图单 APK（基于 22.3.0） |
-| `Tencent-2.4.2-nonroot-embedded.apk` | 免 root 内置版：腾讯地图单 APK（基于 11.9.0） |
+| `Mapadkiller-lsp-v2.4.2.1.apk` | 模块版：配合 LSPosed / 支持现代 API 102 的框架，三家地图共用 |
+| `Amap-2.4.2.1-nonroot-embedded.apk` | 免 root 内置版：高德国内版单 APK（基于 17.06.0.2020） |
+| `Amap-Play-2.4.2.1-nonroot-embedded.apks` | 免 root 内置版：高德 Google Play 分包合集（基于 17.06.0.2022，可用 MT 管理器/SAI 直接装，或解压后 `adb install-multiple`） |
+| `Baidu-2.4.2.1-nonroot-embedded.apk` | 免 root 内置版：百度地图单 APK（基于 22.3.0） |
+| `Tencent-2.4.2.1-nonroot-embedded.apk` | 免 root 内置版：腾讯地图单 APK（基于 11.9.0） |
 | `amap-17.06.0.2020-official.apk` | 原版官方未修改安装包：高德国内版 17.06.0.2020（供模块版搭配或核对） |
 | `amap-play-17.06.0.2022-official.apks` | 原版官方未修改分包合集：高德 Play 版 17.06.0.2022（供模块版搭配或核对） |
 | `baidu-22.3.0-official.apk` | 原版官方未修改安装包：百度地图 22.3.0（供模块版搭配或核对） |
 | `tencent-11.9.0-official.apk` | 原版官方未修改安装包：腾讯地图 11.9.0（供模块版搭配或核对） |
-| `MapAdKiller-2.4.2-source.zip` | 源码及编译依赖，不含签名私钥和地图原始 APK |
+| `MapAdKiller-2.4.2.1-source.zip` | 源码及编译依赖，不含签名私钥和地图原始 APK |
 | `SHA256SUMS.txt` | 下载文件 SHA-256 校验值 |
 
 **模块版与内置版选择一种。** 模块 APK 约 5.5 MiB；内置版包含完整宿主，体积明显更大。模块依赖框架注入，不重新签名官方地图；内置版是重新签名的地图安装包，不需要框架。不要对内置地图重复启用外部模块。
@@ -157,7 +169,7 @@
 
 ### 模块版
 
-1. 安装 `Mapadkiller-lsp-v2.4.2.apk`。
+1. 安装 `Mapadkiller-lsp-v2.4.2.1.apk`。
 2. 在框架中启用模块，勾选需要处理的地图作用域。
 3. 强制停止并重新打开对应地图。可以打开模块 App 配置，也可以从地图里的悬浮球进入面板。
 

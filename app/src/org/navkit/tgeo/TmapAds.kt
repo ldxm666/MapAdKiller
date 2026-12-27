@@ -14,8 +14,8 @@ import io.github.libxposed.api.XposedInterface
  *    （RiderActivityOperationData / RiderCoinOperationView / MapStateRiderNav.mRiderCoinOpController / koc）。
  * 2. #82-2 骑手/驾车/公交路线页推广横幅（OperationBannerView / OperationEggView / RiderCoinSplashOverlay /
  *    BusOperationBanner / BusBanner / OperationActivityManager）与底部「顺路赚钱」入口（FloatingBarView）。
- * 3. #82-3 地点详情页推广模块（附近活动 / 近期活动 / 周边出行 / 打卡领礼 / 特惠商品 / 精选笔记 /
- *    无人机航拍与放烟花推广栏）。
+ * 3. #82-3 地点详情页推广模块（附近活动 / 近期活动 / 周边出行 / 打卡领礼 / 精选笔记 /
+ *    无人机航拍与放烟花推广栏默认无条件去除；特惠商品 / 酒店价格由 {@link Spec#K_POI_SPECIAL_GOODS} 控制，默认去除）。
  * 4. #82-4 启动全局弹窗（GlobalPopupInteract.handleInteractiveSelect("global_popup", ...)），
  *    防止被半透明遮罩覆盖导致首页无法点击。
  *
@@ -194,6 +194,9 @@ object TmapAds {
         }
     }
 
+    @JvmStatic
+    fun shouldBlockPoiSpecialGoods(): Boolean = !Cfg.visible(Spec.K_POI_SPECIAL_GOODS)
+
     /** #82-3：地点详情页推广模块（活动 / 周边出行 / 打卡领礼 / 特惠商品 / 精选笔记 / 航拍与放烟花）。 */
     private fun installPoiDetailAds(cl: ClassLoader) {
         val p = "com.tencent.map.kuiklyPoi.pages.poidetail.components."
@@ -201,7 +204,16 @@ object TmapAds {
         swallowAll(cl, p + "render.RenderRecentActivityKt", "a", "tmap_poi_recent_act")
         swallowAll(cl, p + "render.RenderPoiAroundMobilityKt", "a", "tmap_poi_around_mob")
         swallowAll(cl, p + "render.RenderPoiCheckinGiftKt", "a", "tmap_poi_checkin_gift")
-        swallowAll(cl, p + "render.RenderPoiSpecialGoodsKt", "a", "tmap_poi_special_goods")
+        val specialGoods = H.cls(cl, p + "render.RenderPoiSpecialGoodsKt")
+        if (specialGoods != null) {
+            H.hookAll(specialGoods, "a", "tmap_poi_special_goods", object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    if (!shouldBlockPoiSpecialGoods()) return chain.proceed()
+                    Diag.hit("tmap_poi_special_goods")
+                    return null
+                }
+            })
+        }
         swallowAll(cl, p + "noteList.PoiDetailNoteViewKt", "PoiDetailNoteView", "tmap_poi_note_view")
         swallowAll(cl, p + "noteList.PoiDetailNoteGridViewKt", "a", "tmap_poi_note_grid")
         swallowAll(cl, p + "headerView.views.FireworksViewKt", "a", "tmap_poi_fireworks")

@@ -94,7 +94,7 @@ object AmapUpdateBlock {
         H.log(Log.INFO, MainHook.TAG,
                 "event=update_block_install matched=" + matched + " legacy=" + legacy
                         + " hooks=" + hookedNames.sorted().joinToString(","))
-        probeCallback(cl)
+        if (Config.debugLog()) probeCallback(cl)
     }
 
     /**

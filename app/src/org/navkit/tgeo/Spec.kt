@@ -52,6 +52,9 @@ class Spec private constructor() {
         /** 地点详情「大家都在看」 */
         const val K_LOOK_AND_LOOK = "ui_look_and_look"
 
+        /** 地点详情特惠商品 / 酒店价格卡片（默认隐藏；打开后保留 RenderPoiSpecialGoodsKt）。 */
+        const val K_POI_SPECIAL_GOODS = "ui_poi_special_goods"
+
         /** 主页地图图标 */
         const val K_MAP_ICONS = "ui_map_icons"
 
@@ -171,6 +174,7 @@ class Spec private constructor() {
                 java.util.LinkedHashSet(
                     listOf(
                         K_SEEK_CHIPS,          // 搜索框上方 chip 行（问一问 / 厕所 / 超市 / 美食）
+                        K_POI_SPECIAL_GOODS,   // 地点详情特惠商品 / 酒店价格
                         K_HOME_FEED,           // 首页下方推荐信息流卡片
                         K_HOME_BANNER,         // 首页独立活动横幅
                         K_LOOK_AND_LOOK,       // 地点详情「大家都在看」
@@ -463,11 +467,16 @@ class Spec private constructor() {
 
             val arr = arrayOf(
                 Cat(
-                    CAT_HOME, "首页",
-                    "广告与推广默认全部去除；以下仅保留功能/布局项（打开 = 显示，关闭 = 隐藏）。",
+                    CAT_HOME, "首页与地点详情",
+                    "广告与推广默认全部去除；以下仅保留功能/布局与地点详情价格开关（打开 = 显示，关闭 = 隐藏）。",
                     arrayOf(
                         Row(K_SEEK_CHIPS, "搜索框上方快捷入口", "问一问、厕所、超市、美食等横向入口。", false),
-                        Row(K_HOME_FAV, "设置家 / 设置公司", null, false)
+                        Row(K_HOME_FAV, "设置家 / 设置公司", null, false),
+                        Row(
+                            K_POI_SPECIAL_GOODS, "地点详情特惠商品 / 酒店价格",
+                            "打开 = 保留地点详情页中的特惠商品与房型/套餐价格卡片；关闭 = 默认去除。重进详情页生效。",
+                            false
+                        )
                     )
                 ),
                 Cat(

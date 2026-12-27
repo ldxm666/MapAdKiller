@@ -173,12 +173,17 @@ object AmapLaunchFast {
         try {
             t0 = SystemClock.elapsedRealtime()
             fastOn = flag("debug.nk.launch_fast", false)
-            probeOn = flag("debug.nk.launch_probe", true)
-            deferSet = resolveDeferSet()
+            val rawProbe = prop("debug.nk.launch_probe")
+            probeOn = if (rawProbe != null && rawProbe.trim().isNotEmpty()) {
+                flag("debug.nk.launch_probe", false)
+            } else {
+                Config.debugLog()
+            }
             if (!fastOn && !probeOn) {
                 H.log(Log.INFO, MainHook.TAG, "event=launch_fast_skip reason=both_off")
                 return
             }
+            deferSet = resolveDeferSet()
 
             var scheduler: Class<*>? = null
             var used: String? = null

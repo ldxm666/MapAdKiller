@@ -23,11 +23,11 @@ public final class AmapFakeLoginTest {
         }
         check(digits, "fake uid stays numeric for host code that parses it");
         check(Config.K_AMAP_FAKE_LOGIN.equals("amap_fake_login"), "fake-login key name");
-        check(Config.K_AMAP_FC_BYPASS.equals("amap_fc_bypass"), "fc-bypass key name");
-        check(Config.K_AMAP_FC_FREQ_BYPASS.equals("amap_fc_freq_bypass"), "fc-freq-bypass key name");
+        check(Config.K_POI_FIRST_BUBBLE.equals("poi_first_bubble"), "poi-first-bubble key name");
         check(!Config.defaultVisible(Config.K_AMAP_FAKE_LOGIN), "fake-login defaults off (user opt-in)");
-        check(!Config.defaultVisible(Config.K_AMAP_FC_BYPASS), "fc-bypass defaults off (#83)");
-        check(Config.defaultVisible(Config.K_AMAP_FC_FREQ_BYPASS), "fc-freq-bypass defaults on (R3)");
+        check(!Config.defaultVisible(Config.K_TRACK_OFF), "track_off defaults off (avoid disrupting UT/SDK sync)");
+        check(!Config.defaultVisible(Config.K_POI_FIRST_BUBBLE), "poi_first_bubble defaults off (strip bubble by default)");
+        check(!Perf.enabled, "Perf timing probe defaults off in release");
         String uid = AmapFakeLogin.fakeUid();
         check(uid != null && uid.length() == 10, "runtime fake uid is available");
         check(uid.equals(AmapFakeLogin.fakeUid()), "runtime fake uid is stable inside one process");

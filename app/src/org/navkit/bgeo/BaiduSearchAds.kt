@@ -138,11 +138,31 @@ class BaiduSearchAds private constructor() {
             })
         }
 
-        private val SUG_PROMO_KEYS = arrayOf(
-            "问一问AI", "问一问", "立即查看", "附近酒店", "特价房", "订酒店",
-            "aimode", "ai_chat", "ai_ask", "ai_guide", "aiguide", "ask_ai",
-            "hotel", "游玩攻略", "最佳路线", "帮我介绍"
+        private val SUG_HOTEL_KEYS = arrayOf(
+            "附近酒店", "特价房", "订酒店", "订周边酒店", "酒店预订", "hotel"
         )
+
+        private val SUG_AI_GUIDE_KEYS = arrayOf(
+            "问一问AI", "问一问",
+            "aimode", "ai_chat", "ai_ask", "ai_guide", "aiguide", "ask_ai",
+            "游玩攻略", "最佳路线", "帮我介绍"
+        )
+
+        private val SUG_GENERIC_PROMO_KEYS = arrayOf(
+            "立即查看"
+        )
+
+        private fun hideHotelInfo(): Boolean =
+            !Cfg.visible(Spec.K_POI_HOTEL_INFO, Spec.defaultVisible(Spec.K_POI_HOTEL_INFO))
+
+        private fun containsAnyIgnoreCase(text: String?, keys: Array<String>): Boolean {
+            if (text.isNullOrEmpty()) return false
+            val lower = text.lowercase(java.util.Locale.US)
+            for (k in keys) {
+                if (lower.indexOf(k.lowercase(java.util.Locale.US)) >= 0) return true
+            }
+            return false
+        }
 
         /**
          * 搜索下拉联想列表推广/AI行清理（#73）：
@@ -228,11 +248,42 @@ class BaiduSearchAds private constructor() {
             return sb.toString()
         }
 
-        private fun matchesSugPromo(text: String?): Boolean {
+        @JvmStatic
+        fun shouldDropSugText(text: String?): Boolean {
             if (text.isNullOrEmpty()) return false
             val decoded = unescapeUnicode(text)
-            for (k in SUG_PROMO_KEYS) {
-                if (decoded.indexOf(k) >= 0) return true
+            if (containsAnyIgnoreCase(decoded, SUG_AI_GUIDE_KEYS)) return true
+            if (containsAnyIgnoreCase(decoded, SUG_HOTEL_KEYS)) return hideHotelInfo()
+            return containsAnyIgnoreCase(decoded, SUG_GENERIC_PROMO_KEYS)
+        }
+
+        @JvmStatic
+        fun shouldDropSugItem(
+            type: Int,
+            hotelInCard: Boolean,
+            dynamicData: String?,
+            uid: String?,
+            title: String?,
+            rawText: String?
+        ): Boolean {
+            if (type == 20 || hotelInCard) return hideHotelInfo()
+            val checkUidless = uid.isNullOrEmpty() &&
+                type != 5 && type != 6 && type != 7 && type != 15 && type != 19
+            val texts = ArrayList<String>(3)
+            if (!dynamicData.isNullOrEmpty()) texts.add(unescapeUnicode(dynamicData))
+            if (checkUidless) {
+                if (!title.isNullOrEmpty()) texts.add(unescapeUnicode(title))
+                if (!rawText.isNullOrEmpty()) texts.add(unescapeUnicode(rawText))
+            }
+            if (texts.isEmpty()) return false
+            for (s in texts) {
+                if (containsAnyIgnoreCase(s, SUG_AI_GUIDE_KEYS)) return true
+            }
+            for (s in texts) {
+                if (containsAnyIgnoreCase(s, SUG_HOTEL_KEYS)) return hideHotelInfo()
+            }
+            for (s in texts) {
+                if (containsAnyIgnoreCase(s, SUG_GENERIC_PROMO_KEYS)) return true
             }
             return false
         }
@@ -248,28 +299,24 @@ class BaiduSearchAds private constructor() {
             toBytesM: java.lang.reflect.Method?
         ): Boolean {
             val t = try { typeField.getInt(row) } catch (_: Throwable) { -1 }
-            if (t == 20) return true
+            if (t == 20) return hideHotelInfo()
             if (isHotelM != null && row.javaClass.name.endsWith("PoiSugUIModel")) {
                 val hotel = try { isHotelM.invoke(row) as? Boolean ?: false } catch (_: Throwable) { false }
-                if (hotel) return true
+                if (hotel) return hideHotelInfo()
             }
             val item = if (itemField != null) try { itemField.get(row) } catch (_: Throwable) { null } else null
             if (item != null) {
                 val dyn = if (dynamicDataM != null) try { dynamicDataM.invoke(item) as? String } catch (_: Throwable) { null } else null
-                if (!dyn.isNullOrEmpty()) {
-                    // 动态渲染卡片（不依赖硬编码 elementType，同时兼容 JSON \uXXXX 转义）
-                    if (matchesSugPromo(dyn)) return true
-                }
                 val uid = if (uidM != null) try { uidM.invoke(item) as? String } catch (_: Throwable) { null } else null
-                // 无真实 POI uid 的动态/AI/推广建议项，检查序列化体及标题
-                if (uid.isNullOrEmpty() && t != 5 && t != 6 && t != 7 && t != 15 && t != 19) {
-                    val title = if (titleField != null) try { titleField.get(row) as? String } catch (_: Throwable) { null } else null
-                    if (matchesSugPromo(title)) return true
-                    val bytes = if (toBytesM != null) try { toBytesM.invoke(item) as? ByteArray } catch (_: Throwable) { null } else null
-                    if (bytes != null && bytes.isNotEmpty()) {
-                        if (matchesSugPromo(String(bytes, java.nio.charset.StandardCharsets.UTF_8))) return true
-                    }
-                }
+                val checkUidless = uid.isNullOrEmpty() && t != 5 && t != 6 && t != 7 && t != 15 && t != 19
+                val title = if (checkUidless && titleField != null) {
+                    try { titleField.get(row) as? String } catch (_: Throwable) { null }
+                } else null
+                val rawText = if (checkUidless && toBytesM != null) {
+                    val bytes = try { toBytesM.invoke(item) as? ByteArray } catch (_: Throwable) { null }
+                    if (bytes != null && bytes.isNotEmpty()) String(bytes, java.nio.charset.StandardCharsets.UTF_8) else null
+                } else null
+                return shouldDropSugItem(t, false, dyn, uid, title, rawText)
             }
             return false
         }

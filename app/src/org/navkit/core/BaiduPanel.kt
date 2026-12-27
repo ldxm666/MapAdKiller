@@ -43,10 +43,10 @@ class BaiduPanel private constructor() {
                 ),
 
                 PanelTypes.Group(
-                    "搜索区", sections(
+                    "搜索与地点详情", sections(
                         BmapSpec.CAT_SEARCH
                     ),
-                    "地点详情与路线页推广已默认全部去除；此处仅保留搜索框快捷入口开关。"
+                    "非酒店类地点详情与路线页推广已默认全部去除；此处保留搜索框快捷入口与酒店价格/预订介绍开关。"
                 ),
 
                 PanelTypes.Group(

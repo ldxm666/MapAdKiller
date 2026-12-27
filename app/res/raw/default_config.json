@@ -1,7 +1,7 @@
 {
   "_app": "org.navkit.geoassist",
   "_ver": 2,
-  "_rev": 6,
+  "_rev": 7,
   "groups": {
     "nk_amap_prefs": {
       "alimama_splash_off": true,
@@ -10,6 +10,8 @@
       "push_hard_off": false,
       "subproc_lotuspool_off": false,
       "subproc_job_off": false,
+      "track_off": false,
+      "poi_first_bubble": false,
       "cruise_force_off": false,
       "ui_tools_order": "[]",
       "tab_探索": false,
@@ -227,6 +229,7 @@
       "tool_红包卡券": false,
       "map_poi": false,
       "search_chips": false,
+      "poi_hotel_info": false,
       "debug_log": null
     },
     "nk_ui_prefs": {
@@ -246,6 +249,7 @@
       "ui_home_feed": false,
       "ui_home_banner": false,
       "ui_look_and_look": false,
+      "ui_poi_special_goods": false,
       "ui_map_icons": true,
       "ui_poi_food": true,
       "ui_poi_shopping": true,

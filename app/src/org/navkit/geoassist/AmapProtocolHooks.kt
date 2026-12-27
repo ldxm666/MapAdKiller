@@ -38,7 +38,7 @@ object AmapProtocolHooks {
         installStream(cl)
         installTools(cl)
         installResponses(cl)
-        installIntentProbe(cl)
+        if (Config.debugLog()) installIntentProbe(cl)
         installNavUriFix(cl)
         // Do not filter the upstream home-tab definitions: LiteTabBar must retain
         // all native pages/controllers so its switches can also restore tabs live.
@@ -128,7 +128,9 @@ object AmapProtocolHooks {
                     val ns = chain.getArg(0) as? String
                     val key = chain.getArg(1) as? String
                     if ("mine_space" == ns) return AmapData.mineStorage(key, result, AmapData.CURRENT)
-                    if ("toolbox" != ns) return AmapCardRules.cached(result, AmapData.CURRENT)
+                    if ("toolbox" != ns) {
+                        return if (ns != null && mayHoldHomeCards(ns)) AmapCardRules.cached(result, AmapData.CURRENT) else result
+                    }
                     if (key == null) return result
                     if (key != "local_tool_list_for_xml_v2" && key != "recommendTools" && key != "choiceTools")
                         return AmapData.storage(key, result, AmapData.CURRENT)
@@ -269,6 +271,15 @@ object AmapProtocolHooks {
         return true
     }
 
+    /** Cheap slash-free pre-check before allocating JSONObject(options) on every AJX fetch. */
+    private fun mayMatchResponsePath(raw: String): Boolean {
+        return raw.contains("main-page")
+            || raw.contains("nodefaas")
+            || raw.contains("promotion-web")
+            || raw.contains("sharedtrip")
+            || raw.contains("content_info")
+    }
+
     private fun installResponses(cl: ClassLoader) {
         val request = H.cls(cl, "com.autonavi.minimap.ajx3.modules.net.ModuleRequest")
         val callback = H.cls(cl, "com.autonavi.minimap.ajx3.core.JsFunctionCallback")
@@ -277,6 +288,7 @@ object AmapProtocolHooks {
             override fun intercept(chain: XposedInterface.Chain): Any? {
                 try {
                     val options = chain.getArg(1)
+                    if (options is String && !mayMatchResponsePath(options)) return chain.proceed()
                     val j = if (options is JSONObject) options else JSONObject(options as String)
                     val path = AmapData.requestPath(j.optString("url"))
                     val taxiHome = AmapTaxiData.handles(path) && AmapTaxiData.isHomeRequest(j)

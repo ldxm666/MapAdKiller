@@ -11,8 +11,8 @@ import io.github.libxposed.api.XposedInterface
 
 /**
  * Unconditionally strips POI-detail feed ads (`WaterFeedTitle` / `WaterFeed`) and
- * suppresses the `FirstPoint.page.js` top-of-location closable recommendation bubble
- * (`extra.showFirstBubble = 0`).
+ * suppresses the `FirstPoint.page.js` top-of-location recommendation bubble
+ * (`extra.showFirstBubble = 0`) unless [Config.K_POI_FIRST_BUBBLE] is enabled.
  */
 object AmapPlaceAds {
     const val FIRST_POINT_PATH = "path://amap_bundle_poi/src/FirstPoint.page.js"
@@ -34,6 +34,10 @@ object AmapPlaceAds {
             override fun intercept(chain: XposedInterface.Chain): Any? {
                 try {
                     val options = chain.getArg(1)
+                    if (options is String && !options.contains(AmapPlaceData.DETAIL_PATH)
+                            && !options.contains("poi\\/detail")) {
+                        return chain.proceed()
+                    }
                     val source = if (options is JSONObject) options else JSONObject(options as String)
                     if (AmapPlaceData.DETAIL_PATH == AmapData.requestPath(source.optString("url"))) {
                         val pageContext = getContext.invoke(chain.getThisObject())
@@ -60,6 +64,8 @@ object AmapPlaceAds {
             override fun intercept(chain: XposedInterface.Chain): Any? {
                 try {
                     val path = chain.getArg(0) as? String
+                    if (path == null || !path.startsWith(FIRST_POINT_PATH)) return chain.proceed()
+                    if (Config.visible(Config.K_POI_FIRST_BUBBLE)) return chain.proceed()
                     val data = chain.getArg(1)
                     val patched = stripFirstBubble(path, data)
                     if (patched !== data) {

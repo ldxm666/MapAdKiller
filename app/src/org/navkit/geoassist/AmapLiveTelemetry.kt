@@ -87,6 +87,20 @@ object AmapLiveTelemetry {
 
     @JvmStatic
     fun install(cl: ClassLoader) {
+        try {
+            val mod = H.module
+            if (mod != null) {
+                val isEmbedded = org.navkit.core.EmbeddedSettingsPolicy.integrated(
+                    mod.frameworkName, org.navkit.core.HostPrefs.hostContext()
+                ) || org.navkit.core.HostPrefs.embedded()
+                LiveActivityConfig.attachHost(mod, PKG, isEmbedded)
+            }
+        } catch (_: Throwable) {
+        }
+        if (!LiveActivityConfig.isEnabled() || LiveActivityConfig.platformMode() == LiveActivityConfig.PLATFORM_OFF) {
+            H.log(Log.INFO, TAG, "event=hook_skipped key=live_activity reason=switch_off")
+            return
+        }
         var total = 0
         total += hookWearableBridges(cl)
         total += hookDriveAndTrafficLight(cl)
