@@ -27,7 +27,11 @@ internal object ModuleLiveUpdate {
         Handler(HandlerThread("NKLiveSender").apply { start() }.looper)
     }
     private var host: Context? = null
-    private var pending: Runnable? = null
+    // Maps emit the icon, distance and road as separate callbacks in the same frame.
+    // Keep the newest snapshot at a fixed deadline instead of throttling the second field.
+    private const val BATCH_MS = 20L
+    private const val MIN_INTERVAL_MS = 250L
+    private var pending: Bundle? = null
     private var nextSend = 0L
     private var last: NavigationState? = null
     private var lastOpen: PendingIntent? = null
@@ -83,18 +87,20 @@ internal object ModuleLiveUpdate {
             if (open != null) putParcelable("open", open)
         }
         host = app
-        pending?.let { worker.removeCallbacks(it) }
-        val due = maxOf(now, nextSend)
-        val task = Runnable {
-            synchronized(this) {
-                if (last !== s || lastOpen != open) return@Runnable
-                nextSend = SystemClock.uptimeMillis() + LiveActivityConfig.THROTTLE_MS
-                pending = null
-            }
-            deliver(app, data)
+        val scheduled = pending != null
+        pending = data
+        if (!scheduled) worker.postAtTime(flush, maxOf(now + BATCH_MS, nextSend))
+    }
+
+    private val flush = Runnable {
+        val (app, data) = synchronized(this) {
+            val app = host ?: return@Runnable
+            val data = pending ?: return@Runnable
+            pending = null
+            nextSend = SystemClock.uptimeMillis() + MIN_INTERVAL_MS
+            app to data
         }
-        pending = task
-        worker.postAtTime(task, due)
+        deliver(app, data)
     }
 
     @Synchronized
@@ -107,7 +113,8 @@ internal object ModuleLiveUpdate {
         host = null
         last = null
         lastOpen = null
-        pending?.let { worker.removeCallbacks(it) }
+        worker.removeCallbacks(flush)
+        nextSend = 0L
         pending = null
         worker.post { deliver(app, null) }
     }
