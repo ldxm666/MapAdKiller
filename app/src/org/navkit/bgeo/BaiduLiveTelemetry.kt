@@ -292,7 +292,15 @@ internal object BaiduLiveTelemetry {
                 state = state,
                 seconds = seconds,
                 roadName = roadName,
-                distance = distText
+                distance = distText,
+                // ExtCarTrafficInfo.direction is the lamp group, not the next turn.
+                signalDirection = when (direction) {
+                    0 -> "直行"
+                    1 -> "左转"
+                    2 -> "右转"
+                    3 -> "掉头"
+                    else -> ""
+                }
             )
         }
     }

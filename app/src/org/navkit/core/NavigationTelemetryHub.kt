@@ -71,7 +71,9 @@ data class NavigationTelemetry @JvmOverloads constructor(
     @JvmField val progressPercent: Int = -1,
     @JvmField val indeterminate: Boolean = false,
     @JvmField val sourceKind: String = "vendor_sdk",
-    @JvmField val timestampMs: Long = 0L
+    @JvmField val timestampMs: Long = 0L,
+    @JvmField val signalDirection: String = "",
+    @JvmField val followingTurn: String = ""
 ) {
     fun hasActionableContent(): Boolean {
         return maneuver.isNotEmpty() ||
@@ -213,7 +215,8 @@ class NavigationTelemetryHub private constructor() {
             etaText: String = "",
             laneGuidance: String = "",
             progressPercent: Int = -1,
-            nowMs: Long = SystemClock.uptimeMillis()
+            nowMs: Long = SystemClock.uptimeMillis(),
+            followingTurn: String = ""
         ): NavigationTelemetry {
             return mergePartial(pkg, nowMs) { prev ->
                 val keepPrevDrive = prev != null &&
@@ -237,6 +240,8 @@ class NavigationTelemetryHub private constructor() {
                     etaText = etaText.ifEmpty { if (keepPrevDrive) prev!!.etaText else "" },
                     trafficLightState = if (keepPrevDrive) prev!!.trafficLightState else TrafficLightState.NONE,
                     trafficLightSeconds = if (keepPrevDrive) prev!!.trafficLightSeconds else -1,
+                    signalDirection = if (keepPrevDrive) prev!!.signalDirection else "",
+                    followingTurn = followingTurn,
                     laneGuidance = laneGuidance.ifEmpty { if (keepPrevDrive) prev!!.laneGuidance else "" },
                     progressPercent = if (progressPercent in 0..100) progressPercent else if (keepPrevDrive) prev!!.progressPercent else -1,
                     indeterminate = false,
@@ -253,7 +258,8 @@ class NavigationTelemetryHub private constructor() {
             seconds: Int = -1,
             roadName: String = "",
             distance: String = "",
-            nowMs: Long = SystemClock.uptimeMillis()
+            nowMs: Long = SystemClock.uptimeMillis(),
+            signalDirection: String = ""
         ): NavigationTelemetry {
             return mergePartial(pkg, nowMs) { prev ->
                 val activePrev = prev != null && (nowMs - prev.timestampMs) in 0L..DEFAULT_TTL_MS
@@ -283,6 +289,8 @@ class NavigationTelemetryHub private constructor() {
                     etaText = if (activePrev) prev!!.etaText else "",
                     trafficLightState = state,
                     trafficLightSeconds = seconds,
+                    signalDirection = if (state == TrafficLightState.NONE) "" else signalDirection,
+                    followingTurn = if (activePrev) prev!!.followingTurn else "",
                     laneGuidance = if (activePrev) prev!!.laneGuidance else "",
                     progressPercent = if (activePrev) prev!!.progressPercent else -1,
                     indeterminate = if (activePrev) prev!!.indeterminate else false,

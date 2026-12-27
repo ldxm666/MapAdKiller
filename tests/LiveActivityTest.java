@@ -664,6 +664,27 @@ public final class LiveActivityTest {
         check("metro".equals(relay.trackerKey(NavMode.METRO, "transfer")), "metro tracker");
         check(relay.trackerKey(NavMode.UNKNOWN, "uturn") == null, "no guessed mode");
         NavigationTelemetryHub.clear(pkg);
+        NavigationTelemetry next = NavigationTelemetryHub.updateDriving(pkg, "直行", "straight",
+                "120米", "示例路", "600米", "8分钟", "", "", 40, 100L, "200米后右转");
+        card = relay.guidance(next);
+        check("120米后直行 → 200米后右转".equals(card.title) && "straight".equals(card.modeIconKey),
+                "upcoming turn does not replace current instruction: " + card);
+        check(java.util.Arrays.equals(new int[]{52, 72}, relay.routePoints(next)), "two scaled turn points");
+        NavigationTelemetry red = NavigationTelemetryHub.updateTrafficLight(pkg, TrafficLightState.RED,
+                25, "", "", 110L, "直行");
+        card = relay.guidance(red);
+        check("🔴25秒↑".equals(relay.compactText(card, red.signalDirection)) &&
+                card.title.endsWith("200米后右转") && card.subContent.contains("直行信号"),
+                "lamp group and later turn stay separate: " + card);
+        NavigationTelemetry missingTurn = NavigationTelemetryHub.updateDriving(pkg, "左转", "left", "60米",
+                "路口", "", "", "", "", -1, 120L);
+        check(!relay.guidance(missingTurn).title.contains("→"), "drop the previous second step");
+        check(relay.turnsIn("直行车道，右转车道") == null, "lane signs are not a sequence");
+        check("30米后左转".equals(relay.turnsIn("直行，然后30米后左转").getSecond()), "explicit second action");
+        NavigationTelemetryHub.clear(pkg);
+        check(relay.routePoints(NavigationTelemetryHub.updateDriving(pkg, "直行", "straight", "80米")).length == 0,
+                "no made-up point when route scale is unknown");
+        NavigationTelemetryHub.clear(pkg);
     }
 
     private static void testRichModesAndTrafficLights() throws Exception {

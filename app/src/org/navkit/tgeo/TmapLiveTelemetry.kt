@@ -47,6 +47,7 @@ object TmapLiveTelemetry {
     @Volatile private var lastDirectionCode: Int = -1
     @Volatile private var lastActionText: String = ""
     @Volatile private var lastManeuver: String = ""
+    @Volatile private var followingTurn = ""
     @Volatile private var lastIconKey: String = ""
     @Volatile private var lastNextRoad: String = ""
     @Volatile private var lastStepDist: String = ""
@@ -205,7 +206,10 @@ object TmapLiveTelemetry {
         val lights = safeField(fkb, "a")
 
         activeMode.set(NavMode.DRIVING)
-        if (dirCode >= 0) lastDirectionCode = dirCode
+        if (dirCode >= 0) {
+            if (dirCode != lastDirectionCode) followingTurn = ""
+            lastDirectionCode = dirCode
+        }
         if (actionText.isNotEmpty()) lastActionText = actionText
         if (roadName.isNotEmpty()) lastNextRoad = roadName
 
@@ -239,7 +243,8 @@ object TmapLiveTelemetry {
             remainingTime = lastRemTime,
             etaText = lastEtaText,
             laneGuidance = lastLaneGuidance,
-            progressPercent = lastProgressPct
+            progressPercent = lastProgressPct,
+            followingTurn = followingTurn
         )
 
         if (lights != null) {
@@ -362,12 +367,21 @@ object TmapLiveTelemetry {
         hookMethodByName(mgrCls, "updateDirectionIcon", "tmap.navdata.dir", observeAfter { _, args ->
             val dir = (args.getOrNull(0) as? Number)?.toInt() ?: return@observeAfter
             if (dir < 0) return@observeAfter
+            if (dir != lastDirectionCode) followingTurn = ""
             lastDirectionCode = dir
             val isWalkBike = activeMode.get() == NavMode.WALKING || activeMode.get() == NavMode.CYCLING
             val (iconKey, maneuver) = if (isWalkBike) mapWalkBikeDirection(dir) else mapCarDirection(dir)
             lastIconKey = iconKey
             if (maneuver.isNotEmpty()) lastManeuver = maneuver
             publishNavDataUpdate()
+        })
+        hookMethodByName(mgrCls, "updateNextNextDirection", "tmap.navdata.following", observeAfter { _, args ->
+            if (activeMode.get() != NavMode.DRIVING || !LiveActivityConfig.moduleSender()) return@observeAfter
+            val next = mapCarDirection((args.firstOrNull() as? Number)?.toInt() ?: 0).second
+            if (next != followingTurn) {
+                followingTurn = next
+                publishNavDataUpdate()
+            }
         })
         hookMethodByName(mgrCls, "updateRoadName", "tmap.navdata.road", observeAfter { _, args ->
             val isClear = (args.getOrNull(1) as? Boolean) ?: false
@@ -450,7 +464,8 @@ object TmapLiveTelemetry {
             remainingTime = lastRemTime,
             etaText = lastEtaText,
             laneGuidance = lastLaneGuidance,
-            progressPercent = lastProgressPct
+            progressPercent = lastProgressPct,
+            followingTurn = followingTurn
         )
     }
 
@@ -1454,6 +1469,7 @@ object TmapLiveTelemetry {
         totalTripDistanceM.set(-1)
         walkBikeTotalDistM.set(-1)
         lastDirectionCode = -1
+        followingTurn = ""
         lastActionText = ""
         lastManeuver = ""
         lastIconKey = ""

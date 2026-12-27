@@ -7,6 +7,7 @@ import io.github.libxposed.api.XposedInterface
 import org.json.JSONArray
 import org.json.JSONObject
 import org.navkit.core.LiveActivityConfig
+import org.navkit.core.ModuleLiveUpdate
 import org.navkit.core.NavMode
 import org.navkit.core.NavigationTelemetry
 import org.navkit.core.NavigationTelemetryHub
@@ -607,7 +608,8 @@ object AmapLiveTelemetry {
                     val lane = d.optString("lane", d.optString("laneGuidance", "")).trim()
                     val progress = d.optInt("progress", d.optInt("progressPercent", -1))
 
-                    val extracted = extractManeuver(nextAction)
+                    val turns = if (LiveActivityConfig.moduleSender()) ModuleLiveUpdate.turnsIn(nextAction) else null
+                    val extracted = turns?.first ?: extractManeuver(nextAction)
                     val prev = NavigationTelemetryHub.latestFresh(PKG)
                     val keepPrevTurn = extracted.isEmpty() &&
                         (nextAction.isEmpty() || nextAction == "进入" || nextAction == "沿" || nextAction == "驶入") &&
@@ -635,7 +637,8 @@ object AmapLiveTelemetry {
                             remainingTime = remTime,
                             etaText = eta,
                             laneGuidance = lane,
-                            progressPercent = progress
+                            progressPercent = progress,
+                            followingTurn = turns?.second.orEmpty()
                         )
                     }
                 } catch (_: Throwable) {

@@ -22,6 +22,12 @@ internal object ModuleLiveUpdate {
     private const val MAX_AGE = 15000L
     private const val PLACEHOLDER = "正在为您导航"
     private val accentFormat = Regex("#[0-9A-Fa-f]{6}")
+    private val consecutive = Regex("""(直行|左转|右转|掉头|调头)[，, ]*(?:然后|再|随后|接着|→)\s*((?:\d+(?:\.\d+)?(?:米|公里|km|m)后)?(?:直行|左转|右转|掉头|调头))""")
+
+    fun turnsIn(text: String): Pair<String, String>? {
+        val match = consecutive.find(text.take(160)) ?: return null
+        return match.groupValues[1] to match.groupValues[2]
+    }
     private val distance = Regex("""(\d+(?:\.\d+)?)\s*(公里|千米|km|米|m)""", RegexOption.IGNORE_CASE)
 
     // Host process: coalesce updates on one worker. Never call another process in notify/startForeground.
@@ -50,7 +56,10 @@ internal object ModuleLiveUpdate {
         }
         val parsed = NavigationNotificationParser.parse(base, true, step) ?: return null
         if (parsed.stage != TransitStage.NONE || parsed.mode == NavMode.CRUISE) return parsed
-        val turn = step.maneuver.trim()
+        val rawTurn = step.maneuver.trim()
+        val pair = turnsIn(rawTurn)
+        val turn = pair?.first ?: rawTurn
+        val following = step.followingTurn.ifBlank { pair?.second.orEmpty() }
         val d = distance.find(step.nextStepDistance)
         // Keep the imminent action visible even with a long road name. Never use leg distance as trip progress.
         val s = if (d != null && turn.isNotEmpty() && !distance.containsMatchIn(turn)) {
@@ -65,6 +74,8 @@ internal object ModuleLiveUpdate {
                 .distinct().joinToString(" · ")
             parsed.copy(title = title, detail = body)
         } else parsed
+        val route = if (following.isNotBlank() && turn.isNotBlank() && !s.title.contains("→"))
+            s.copy(title = s.title + " → " + following) else s
         val key = when {
             "掉头" in turn || "调头" in turn -> "uturn"
             "左转" in turn || "左前方" in turn -> "left"
@@ -76,11 +87,32 @@ internal object ModuleLiveUpdate {
         }
         // A signal takes priority in the chip, not over the next manoeuvre on the card.
         if (s.trafficLightState != TrafficLightState.NONE && s.trafficLightSeconds >= 0) {
-            return s.copy(modeIconKey = key)
+            val sub = if (step.signalDirection.isBlank()) s.subContent else
+                step.signalDirection + "信号 · " + s.subContent
+            return route.copy(modeIconKey = key, subContent = sub)
         }
         val chip = if (d == null) s.chipText else d.groupValues[1].removeSuffix(".0") +
             if (d.groupValues[2].lowercase() in listOf("m", "米")) "m" else "km"
-        return s.copy(modeIconKey = key, chipText = chip)
+        return route.copy(modeIconKey = key, chipText = chip)
+    }
+
+    // Position upcoming manoeuvres on the existing route scale, not at arbitrary equal intervals.
+    fun routePoints(t: NavigationTelemetry): IntArray {
+        fun meters(text: String): Double? {
+            val match = distance.matchEntire(text.trim()) ?: return null
+            val value = match.groupValues[1].toDoubleOrNull() ?: return null
+            return value * if (match.groupValues[2].lowercase() in listOf("米", "m")) 1 else 1000
+        }
+        val progress = t.progressPercent
+        if (progress !in 0..99 || t.stage != TransitStage.NONE || t.maneuver.isBlank()) return intArrayOf()
+        val remaining = meters(t.remainingDistance) ?: return intArrayOf()
+        val first = meters(t.nextStepDistance) ?: return intArrayOf()
+        if (first <= 0 || first >= remaining) return intArrayOf()
+        val following = t.followingTurn.ifBlank { turnsIn(t.maneuver)?.second.orEmpty() }
+        val second = meters(following.substringBefore("后"))
+        return listOfNotNull(first, second?.let { first + it })
+            .map { progress + Math.round(it / remaining * (100 - progress)).toInt() }
+            .filter { it in progress + 1..99 }.distinct().toIntArray()
     }
 
     @Synchronized
@@ -103,7 +135,8 @@ internal object ModuleLiveUpdate {
             putString("title", s.title.take(96))
             putString("text", s.detail.take(160))
             putString("sub", s.subContent.take(80))
-            putString("chip", compactText(s).take(NavigationNotificationParser.MAX_CHIP_LENGTH))
+            putString("chip", compactText(s, step?.signalDirection.orEmpty()).take(NavigationNotificationParser.MAX_CHIP_LENGTH))
+            if (step != null && s.progressPercent >= 0) putIntArray("points", routePoints(step))
             putString("icon", s.modeIconKey.take(24))
             putString("mode", s.mode.name)
             putString("accent", s.accentColorHex)
@@ -178,14 +211,22 @@ internal object ModuleLiveUpdate {
     }
 
     // The system owns the chip background. Keep the phase in the card and in the lamp mask.
-    fun compactText(s: NavigationState): String {
+    @JvmOverloads
+    fun compactText(s: NavigationState, signalDirection: String = ""): String {
         val dot = when (signalIcon(s)) {
             "light_red" -> "🔴"
             "light_green" -> "🟢"
             "light_yellow" -> "🟡"
             else -> return s.chipText
         }
-        return "$dot${s.trafficLightSeconds}秒"
+        val arrow = when (signalDirection) {
+            "直行" -> "↑"
+            "左转" -> "←"
+            "右转" -> "→"
+            "掉头" -> "↶"
+            else -> ""
+        }
+        return "$dot${s.trafficLightSeconds}秒$arrow"
     }
 
     // Module process. The provider has already verified the Binder caller, not a package in extras.
@@ -251,7 +292,8 @@ internal object ModuleLiveUpdate {
         val tracker = if (s.progressPercent < 0) null else trackerKey(mode, s.modeIconKey)?.let {
             Icon.createWithBitmap(HyperIslandPayload.drawNavBadgeBitmap(it, accent))
         }
-        if (s.progressPercent < 0 || !LiveUpdateCompat.attachProgressStyle(builder, s, tracker)) {
+        val points = data.getIntArray("points")?.takeIf { it.size <= 2 }
+        if (s.progressPercent < 0 || !LiveUpdateCompat.attachProgressStyle(builder, s, tracker, points)) {
             builder.setStyle(Notification.BigTextStyle().bigText(s.detail))
         }
         val n = builder.build()
