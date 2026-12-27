@@ -33,24 +33,18 @@ internal object ModuleLiveUpdate {
     private var lastOpen: PendingIntent? = null
     private var lastAt = 0L
 
-    // Route steps and signal phases are independent. Let the upstream parser build BOTH
-    // surfaces from the same step, not a turn on the card and an unrelated timer on the chip.
+    // Use the upstream chip priority, including signals, before shortening step distances.
     fun guidance(t: NavigationTelemetry): NavigationState? {
         if (!t.hasActionableContent()) return null
-        val route = t.stage == TransitStage.NONE && t.mode != NavMode.CRUISE &&
-            (t.nextStepDistance.isNotBlank() || t.maneuver.isNotBlank())
-        val step = if (!route) t else t.copy(
-            trafficLightState = TrafficLightState.NONE, trafficLightSeconds = -1,
-            modeIconKey = if (t.modeIconKey.startsWith("light_")) "drive" else t.modeIconKey,
-            laneGuidance = t.laneGuidance.takeUnless { "nsdk_ic_" in it }.orEmpty()
-        )
+        val step = if ("nsdk_ic_" in t.laneGuidance) t.copy(laneGuidance = "") else t
         // Tencent simulation can deliver steps with no foreground notification at all.
         val base = Notification().apply {
             category = Notification.CATEGORY_NAVIGATION
             extras = Bundle().apply { putString(Notification.EXTRA_TITLE, "正在为您导航") }
         }
         val s = NavigationNotificationParser.parse(base, true, step) ?: return null
-        if (!route) return s
+        if (s.trafficLightState != TrafficLightState.NONE && s.trafficLightSeconds >= 0) return s
+        if (s.stage != TransitStage.NONE || s.mode == NavMode.CRUISE) return s
         val turn = step.maneuver
         val key = when {
             "掉头" in turn || "调头" in turn -> "uturn"
@@ -82,7 +76,7 @@ internal object ModuleLiveUpdate {
             putString("title", s.title.take(96))
             putString("text", s.detail.take(160))
             putString("sub", s.subContent.take(80))
-            putString("chip", s.chipText.take(10))
+            putString("chip", s.chipText.take(NavigationNotificationParser.MAX_CHIP_LENGTH))
             putString("icon", s.modeIconKey.take(24))
             putInt("progress", s.progressPercent)
             putBoolean("transit", s.stage != TransitStage.NONE)
@@ -102,6 +96,9 @@ internal object ModuleLiveUpdate {
         pending = task
         worker.postAtTime(task, due)
     }
+
+    @Synchronized
+    fun isActive(pkg: String): Boolean = host?.packageName == pkg
 
     @Synchronized
     fun end(pkg: String) {
@@ -137,7 +134,7 @@ internal object ModuleLiveUpdate {
                 LiveActivityPlatform.Strategy.ANDROID_NATIVE || !nm.areNotificationsEnabled() ||
             !LiveActivityPlatform.supportsNativePromoted(ctx)) return
         fun field(key: String, limit: Int) = data.getString(key).orEmpty().take(limit)
-        val s = NavigationState(field("title", 96), field("text", 160), field("chip", 10),
+        val s = NavigationState(field("title", 96), field("text", 160), field("chip", NavigationNotificationParser.MAX_CHIP_LENGTH),
             data.getInt("progress", -1).coerceIn(-1, 100), false, field("icon", 24), field("sub", 80))
         if (s.title.isBlank()) return
         val open = data.getParcelable("open", PendingIntent::class.java)?.takeIf {

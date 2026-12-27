@@ -601,10 +601,12 @@ public final class LiveActivityTest {
             NavigationTelemetry t = NavigationTelemetryHub.updateTrafficLight(pkg, light, 15);
             NavigationNotificationParser.NavigationState n = ModuleLiveUpdate.INSTANCE.guidance(t);
             check(n.title.contains("260米") && n.title.contains("右转"), "route title " + n.title);
-            check("260m".equals(n.chipText) && "right".equals(n.modeIconKey), "chip matches title " + n.chipText);
-            check(n.trafficLightSeconds < 0 && !n.subContent.contains("灯"), "no conflicting timer");
-            check(t.trafficLightSeconds == 15, "do not modify the upstream host snapshot");
+            String expected = light == TrafficLightState.RED ? "红灯15秒" : "绿灯15秒";
+            check(expected.equals(n.chipText), "upstream signal priority: " + n.chipText);
+            check(n.trafficLightSeconds == 15 && n.trafficLightState == light, "keep upstream signal");
         }
+        NavigationTelemetry cleared = NavigationTelemetryHub.updateTrafficLight(pkg, TrafficLightState.NONE, -1);
+        check("260m".equals(ModuleLiveUpdate.INSTANCE.guidance(cleared).chipText), "resume distance after signal");
         NavigationTelemetry t = NavigationTelemetryHub.updateDriving(pkg, "进入", "drive", "1.1公里", "鼓楼西大街",
                 "", "", "", "nsdk_ic_lane_turn_left_90");
         NavigationNotificationParser.NavigationState s = ModuleLiveUpdate.INSTANCE.guidance(t);

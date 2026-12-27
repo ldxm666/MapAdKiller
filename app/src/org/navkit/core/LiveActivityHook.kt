@@ -835,7 +835,7 @@ class LiveActivityHook private constructor() {
 
         private fun removeActiveNotification(pkg: String, nmKey: String, id: Int) {
             fgNotifIds.remove("$pkg:$id")
-            activeNotifications.remove(nmKey)
+            var removedNav = activeNotifications.remove(nmKey)?.pkg == pkg
             payloadCache.remove(nmKey)
             if (activePromotedKeyByPkg[pkg] == nmKey) {
                 activePromotedKeyByPkg.remove(pkg)
@@ -846,6 +846,7 @@ class LiveActivityHook private constructor() {
                 val e = it.next()
                 if (e.value.pkg == pkg) {
                     if (e.value.id == id && e.key.startsWith("fg:")) {
+                        removedNav = true
                         if (activePromotedKeyByPkg[pkg] == e.key) {
                             activePromotedKeyByPkg.remove(pkg)
                         }
@@ -856,7 +857,9 @@ class LiveActivityHook private constructor() {
                     }
                 }
             }
-            if (!anyLeft) {
+            // Tencent can navigate without a host notification. Cancelling an unrelated
+            // notification on Activity.stop must not end a telemetry-only module session.
+            if (!anyLeft && (removedNav || !ModuleLiveUpdate.isActive(pkg))) {
                 cancelPendingFlush(pkg)
                 NavigationTelemetryHub.clear(pkg)
             }
