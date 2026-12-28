@@ -39,7 +39,9 @@ internal object ModuleLiveUpdate {
     // Keep the newest snapshot at a fixed deadline instead of throttling the second field.
     private const val BATCH_MS = 20L
     private const val MIN_INTERVAL_MS = 250L
-    private var pending: Bundle? = null
+    private class Frame(val data: Bundle, val state: NavigationState, val direction: String, val road: String)
+    private var pending: Frame? = null
+    private val roadWindow = RoadWindow()
     private var nextSend = 0L
     private var last: NavigationState? = null
     private var lastOpen: PendingIntent? = null
@@ -141,9 +143,6 @@ internal object ModuleLiveUpdate {
             putString("title", s.title.take(96))
             putString("text", s.detail.take(160))
             putString("sub", s.subContent.take(80))
-            val chip = compactText(s, step?.signalDirection.orEmpty(), step?.nextRoadName.orEmpty(),
-                app.resources.configuration.fontScale)
-            putString("chip", chip.take(NavigationNotificationParser.MAX_CHIP_LENGTH))
             if (step != null && s.progressPercent >= 0) putIntArray("points", routePoints(step))
             putString("icon", s.modeIconKey.take(24))
             putString("mode", s.mode.name)
@@ -156,17 +155,21 @@ internal object ModuleLiveUpdate {
         }
         host = app
         val scheduled = pending != null
-        pending = data
+        pending = Frame(data, s, step?.signalDirection.orEmpty(), step?.nextRoadName.orEmpty())
         if (!scheduled) worker.postAtTime(flush, maxOf(now + BATCH_MS, nextSend))
     }
 
     private val flush = Runnable {
         val (app, data) = synchronized(this) {
             val app = host ?: return@Runnable
-            val data = pending ?: return@Runnable
+            val frame = pending ?: return@Runnable
             pending = null
+            // Advance once per outgoing notification, not once per raw map callback.
+            val chip = compactText(frame.state, frame.direction, frame.road,
+                app.resources.configuration.fontScale, roadWindow)
+            frame.data.putString("chip", chip.take(NavigationNotificationParser.MAX_CHIP_LENGTH))
             nextSend = SystemClock.uptimeMillis() + MIN_INTERVAL_MS
-            app to data
+            app to frame.data
         }
         deliver(app, data)
     }
@@ -181,6 +184,7 @@ internal object ModuleLiveUpdate {
         host = null
         last = null
         lastOpen = null
+        roadWindow.clear()
         worker.removeCallbacks(flush)
         nextSend = 0L
         pending = null
@@ -220,13 +224,17 @@ internal object ModuleLiveUpdate {
 
     // The system owns the chip background. Keep the phase in the card and in the lamp mask.
     @JvmOverloads
-    fun compactText(s: NavigationState, signalDirection: String = "", road: String = "", fontScale: Float = 1f): String {
-        val dot = when (signalIcon(s)) {
+    fun compactText(s: NavigationState, signalDirection: String = "", road: String = "", fontScale: Float = 1f,
+                    window: RoadWindow = RoadWindow()): String {
+        val signal = signalIcon(s)
+        if (signal == null && (s.mode == NavMode.DRIVING || s.mode == NavMode.WALKING || s.mode == NavMode.CYCLING))
+            return roadChip(s.chipText, road.trim(), fontScale, window)
+        window.clear()
+        val dot = when (signal) {
             "light_red" -> "🔴"
             "light_green" -> "🟢"
             "light_yellow" -> "🟡"
-            else -> return if (s.mode == NavMode.DRIVING || s.mode == NavMode.WALKING || s.mode == NavMode.CYCLING)
-                roadChip(s.chipText, road.trim(), fontScale) else s.chipText
+            else -> return s.chipText
         }
         val arrow = when (signalDirection) {
             "直行" -> "↑"
@@ -238,14 +246,31 @@ internal object ModuleLiveUpdate {
         return "$dot${s.trafficLightSeconds}秒$arrow"
     }
 
-    private val roadLabel = Regex("""[一-鿿]{2,5}|[GSXY]\d{1,4}""")
+    private val roadLabel = Regex("""[一-鿿]{2,32}|[GSXY]\d{1,4}""")
+
+    class RoadWindow {
+        private var name = ""
+        private var offset = 0
+
+        fun clear() { name = ""; offset = 0 }
+
+        fun next(road: String, count: Int): String {
+            if (road != name || offset + count > road.length) offset = 0
+            name = road
+            val part = road.substring(offset, offset + count)
+            offset = if (offset + count == road.length) 0 else offset + 1
+            return part
+        }
+    }
 
     // SystemUI may drop the entire string when it overflows. Estimate the available
-    // width in em, not UTF-16 units; never truncate a road number or a direction.
-    private fun roadChip(prefix: String, road: String, fontScale: Float): String {
-        if (prefix != "现在" && !distance.matches(prefix)) return prefix
-        if (!roadLabel.matches(road) || road.startsWith("无名") ||
-            road in listOf("内部道路", "目的地", "未知道路", "前方道路", "路口", "未命名道路")) return prefix
+    // width in em, not UTF-16 units. Slide only Chinese names, never road numbers.
+    private fun roadChip(prefix: String, road: String, fontScale: Float, window: RoadWindow): String {
+        if ((prefix != "现在" && !distance.matches(prefix)) || !roadLabel.matches(road) || road.startsWith("无名") ||
+            road in listOf("内部道路", "目的地", "未知道路", "前方道路", "路口", "未命名道路")) {
+            window.clear()
+            return prefix
+        }
         fun fits(name: String): Boolean {
             val chip = prefix + name
             val em = chip.fold(0) { width, c -> width + when (c) {
@@ -258,10 +283,16 @@ internal object ModuleLiveUpdate {
             return chip.length <= NavigationNotificationParser.MAX_CHIP_LENGTH &&
                 em * fontScale.coerceAtLeast(0.85f) <= 499f
         }
-        if (fits(road)) return prefix + road
-        // e.g. 西藏中路 → 西藏中. Keep 东/西/南/北 and never cut a longer name mid-word.
-        if (road.length == 4 && road.endsWith("路") && road[2] in "东西南北中" && fits(road.dropLast(1)))
-            return prefix + road.dropLast(1)
+        if (fits(road)) {
+            window.clear()
+            return prefix + road
+        }
+        if (road.first() in '一'..'鿿') {
+            for (count in minOf(5, road.length - 1) downTo 2) {
+                if (fits(road.take(count))) return prefix + window.next(road, count)
+            }
+        }
+        window.clear()
         return prefix
     }
 

@@ -673,12 +673,27 @@ public final class LiveActivityTest {
         check("120m民生路".equals(relay.compactText(card, "", "民生路", .85f)), "short road after distance");
         check("120m西藏中".equals(relay.compactText(card, "", "西藏中路", .85f)), "keep direction in road label");
         check("120mG318".equals(relay.compactText(card, "", "G318", .85f)), "road number remains whole");
-        check("120m".equals(relay.compactText(card, "", "东直门外斜街辅路", .85f)), "never cut a road mid-word");
+        ModuleLiveUpdate.RoadWindow scroll = new ModuleLiveUpdate.RoadWindow();
+        for (String word : new String[]{"东直门", "直门外", "门外斜", "外斜街", "斜街辅", "街辅路", "东直门"}) {
+            check(("120m" + word).equals(relay.compactText(card, "", "东直门外斜街辅路", .85f, scroll)),
+                    "advance one character per outgoing frame: " + word);
+        }
+        check("120m西藏中".equals(relay.compactText(card, "", "西藏中路", .85f, scroll)), "new road starts at zero");
+        check("120m藏中路".equals(relay.compactText(card, "", "西藏中路", .85f, scroll)), "road suffix visible");
+        check("120m民生路".equals(relay.compactText(card, "", "民生路", .85f, scroll)) &&
+                "120m民生路".equals(relay.compactText(card, "", "民生路", .85f, scroll)), "short road stays still");
+        check("120m".equals(relay.compactText(card, "", "G1234", 1.2f, scroll)), "do not scroll a road number");
+        relay.compactText(card, "", "西藏中路", .85f, scroll);
+        scroll.clear();
+        check("120m西藏中".equals(relay.compactText(card, "", "西藏中路", .85f, scroll)), "reset on end");
         check("120m".equals(relay.compactText(card, "", "无名道路", .85f)), "skip placeholder");
         check("120m".equals(relay.compactText(card, "", "民生路", 1.3f)), "prefer distance with large fonts");
         NavigationTelemetry red = NavigationTelemetryHub.updateTrafficLight(pkg, TrafficLightState.RED,
                 25, "", "", 110L, "直行");
         card = relay.guidance(red);
+        check("🔴25秒↑".equals(relay.compactText(card, red.signalDirection, "西藏中路", .85f, scroll)) &&
+                "120m西藏中".equals(relay.compactText(relay.guidance(next), "", "西藏中路", .85f, scroll)),
+                "signal interrupts the road and the next frame starts at zero");
         check("🔴25秒↑".equals(relay.compactText(card, red.signalDirection, "民生路", .85f)), "lamp takes precedence");
         check("🔴25秒↑".equals(relay.compactText(card, red.signalDirection)) &&
                 card.title.endsWith("200米后右转") && card.subContent.contains("直行信号"),
