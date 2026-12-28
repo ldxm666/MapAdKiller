@@ -42,9 +42,14 @@ internal object ModuleLiveUpdate {
     private class Frame(val data: Bundle, val state: NavigationState, val direction: String, val road: String)
     private var pending: Frame? = null
     private val roadWindow = RoadWindow()
+    // Optional per-host route data, applied only to module-sent cards, never to the upstream telemetry.
+    class PlannedStep(val data: NavigationTelemetry, val points: IntArray)
+    @Volatile var drivePlan: ((NavigationTelemetry) -> PlannedStep?)? = null
     private var nextSend = 0L
     private var last: NavigationState? = null
     private var lastOpen: PendingIntent? = null
+    private var lastMask: ByteArray? = null
+    private var simulationPaused = false
     private var lastAt = 0L
 
     // Use the upstream chip priority, including signals, before shortening step distances.
@@ -65,7 +70,7 @@ internal object ModuleLiveUpdate {
         val d = distance.find(step.nextStepDistance)
         val now = step.nextStepDistance.trim() == "现在"
         // Keep the imminent action visible even with a long road name. Never use leg distance as trip progress.
-        val s = if ((d != null || now && following.isNotBlank()) && turn.isNotEmpty() && !distance.containsMatchIn(turn)) {
+        val s = if ((d != null || now) && turn.isNotEmpty() && !distance.containsMatchIn(turn)) {
             val action = turn.removePrefix("后")
             val title = (if (d != null) d.value + "后" else "现在") + when (action) {
                 "进入", "驶入", "转入", "去往", "至" -> action + step.nextRoadName
@@ -123,34 +128,52 @@ internal object ModuleLiveUpdate {
             .filter { it in progress + 1..99 }.distinct().toIntArray()
     }
 
+    // Tencent stops its simulator on Home, without ending the route. Wait for a real fix on resume.
+    @Synchronized
+    fun onSimulationPause(pkg: String, paused: Boolean) {
+        if (host?.packageName != pkg || paused == simulationPaused) return
+        simulationPaused = paused
+        if (!paused) return
+        val step = NavigationTelemetryHub.latestFresh(pkg) ?: return
+        if (step.mode == NavMode.DRIVING) send(host, pkg, null, step, lastOpen)
+    }
+
     @Synchronized
     fun send(context: Context?, pkg: String, state: NavigationState?, t: NavigationTelemetry?, open: PendingIntent?) {
         if (context == null || context.packageName != pkg) return
         val app = context.applicationContext ?: context
-        val step = t?.takeIf {
+        val matched = if (t?.mode == NavMode.DRIVING) drivePlan?.invoke(t) else null
+        val step = matched?.data ?: t?.takeIf {
             state == null || it.mode == NavMode.DRIVING ||
                 ((it.mode == NavMode.WALKING || it.mode == NavMode.CYCLING) && it.progressPercent >= 0 &&
                     it.nextStepDistance.isNotBlank() && it.maneuver.isNotBlank())
         }
-        val s = step?.let { guidance(it) } ?: state ?: return
+        val current = step?.let { guidance(it) } ?: state ?: return
+        val paused = simulationPaused && current.mode == NavMode.DRIVING
+        val s = if (paused) current.copy(chipText = "模拟暂停", subContent = "模拟暂停 · 返回地图继续",
+            trafficLightState = TrafficLightState.NONE, trafficLightSeconds = -1) else current
+        val glyph = TurnGlyph.forTurn(step)
         val now = SystemClock.uptimeMillis()
-        if (s == last && open == lastOpen && now - lastAt < 20000L) return
+        if (s == last && open == lastOpen && glyph === lastMask && now - lastAt < 20000L) return
         last = s
         lastAt = now
         lastOpen = open
+        lastMask = glyph
         val data = Bundle().apply {
             putLong("at", SystemClock.elapsedRealtime())
             putString("title", s.title.take(96))
             putString("text", s.detail.take(160))
             putString("sub", s.subContent.take(80))
-            if (step != null && s.progressPercent >= 0) putIntArray("points", routePoints(step))
+            if (step != null && s.progressPercent >= 0) putIntArray("points", matched?.points ?: routePoints(step))
             putString("icon", s.modeIconKey.take(24))
+            if (glyph != null) putByteArray("turn", glyph)
             putString("mode", s.mode.name)
             putString("accent", s.accentColorHex)
             putString("signal", signalIcon(s))
             putInt("seconds", s.trafficLightSeconds)
             putInt("progress", s.progressPercent)
             putBoolean("transit", s.stage != TransitStage.NONE)
+            if (paused) putBoolean("paused", true)
             if (open != null) putParcelable("open", open)
         }
         host = app
@@ -164,7 +187,7 @@ internal object ModuleLiveUpdate {
             val app = host ?: return@Runnable
             val frame = pending ?: return@Runnable
             pending = null
-            // Advance once per outgoing notification, not once per raw map callback.
+            // Advance on outgoing updates only; no extra timer or map callbacks.
             val chip = compactText(frame.state, frame.direction, frame.road,
                 app.resources.configuration.fontScale, roadWindow)
             frame.data.putString("chip", chip.take(NavigationNotificationParser.MAX_CHIP_LENGTH))
@@ -184,6 +207,9 @@ internal object ModuleLiveUpdate {
         host = null
         last = null
         lastOpen = null
+        lastMask = null
+        simulationPaused = false
+        TurnGlyph.clear()
         roadWindow.clear()
         worker.removeCallbacks(flush)
         nextSend = 0L
@@ -228,7 +254,7 @@ internal object ModuleLiveUpdate {
                     window: RoadWindow = RoadWindow()): String {
         val signal = signalIcon(s)
         if (signal == null && (s.mode == NavMode.DRIVING || s.mode == NavMode.WALKING || s.mode == NavMode.CYCLING))
-            return roadChip(s.chipText, road.trim(), fontScale, window)
+            return roadChip(s.chipText, road.trim(), fontScale, window, s.modeIconKey)
         window.clear()
         val dot = when (signal) {
             "light_red" -> "🔴"
@@ -248,29 +274,49 @@ internal object ModuleLiveUpdate {
 
     private val roadLabel = Regex("""[一-鿿]{2,32}|[GSXY]\d{1,4}""")
 
-    class RoadWindow {
+    class RoadWindow(private val clock: () -> Long = SystemClock::uptimeMillis) {
         private var name = ""
+        private var part = 0
         private var offset = 0
+        private var width = 0
+        private var shownAt = 0L
 
-        fun clear() { name = ""; offset = 0 }
+        fun clear() { name = ""; part = 0; offset = 0; width = 0 }
 
-        fun next(road: String, count: Int): String {
-            if (road != name || offset + count > road.length) offset = 0
-            name = road
-            val part = road.substring(offset, offset + count)
-            offset = if (offset + count == road.length) 0 else offset + 1
-            return part
+        fun label(key: String, names: List<String>): String {
+            if (key != name) { clear(); name = key }
+            // A second frame (e.g. ETA or progress) can arrive only 250 ms later.
+            // Keep the label readable without delaying a new distance, turn or signal.
+            val now = clock()
+            if (width == 0) shownAt = now
+            else if (now - shownAt >= 500) {
+                if (offset + width >= names[part].length) { offset = 0; part = (part + 1) % names.size }
+                else offset++
+                shownAt = now
+            }
+            return names[part]
+        }
+
+        fun slice(road: String, count: Int): String {
+            width = count
+            offset = minOf(offset, road.length - count)
+            return road.substring(offset, offset + count)
         }
     }
 
     // SystemUI may drop the entire string when it overflows. Estimate the available
     // width in em, not UTF-16 units. Slide only Chinese names, never road numbers.
-    private fun roadChip(prefix: String, road: String, fontScale: Float, window: RoadWindow): String {
-        if ((prefix != "现在" && !distance.matches(prefix)) || !roadLabel.matches(road) || road.startsWith("无名") ||
-            road in listOf("内部道路", "目的地", "未知道路", "前方道路", "路口", "未命名道路")) {
+    private fun roadChip(prefix: String, sign: String, fontScale: Float, window: RoadWindow, turn: String): String {
+        // Exit signs can list several destinations. Never splice the end of one onto the start of another.
+        val names = if (sign.length in 2..80)
+            sign.split(' ', '(', ')', '（', '）').filter { it.isNotEmpty() } else emptyList()
+        if ((prefix != "现在" && !distance.matches(prefix)) || names.size !in 1..4 ||
+            names.any { !roadLabel.matches(it) || it.startsWith("无名") ||
+                it in listOf("内部路", "内部道路", "目的地", "未知道路", "前方道路", "路口", "未命名道路") }) {
             window.clear()
             return prefix
         }
+        val road = window.label(turn + ":" + sign, names)
         fun fits(name: String): Boolean {
             val chip = prefix + name
             val em = chip.fold(0) { width, c -> width + when (c) {
@@ -283,13 +329,10 @@ internal object ModuleLiveUpdate {
             return chip.length <= NavigationNotificationParser.MAX_CHIP_LENGTH &&
                 em * fontScale.coerceAtLeast(0.85f) <= 499f
         }
-        if (fits(road)) {
-            window.clear()
-            return prefix + road
-        }
+        if (fits(road)) return prefix + window.slice(road, road.length)
         if (road.first() in '一'..'鿿') {
             for (count in minOf(5, road.length - 1) downTo 2) {
-                if (fits(road.take(count))) return prefix + window.next(road, count)
+                if (fits(road.take(count))) return prefix + window.slice(road, count)
             }
         }
         window.clear()
@@ -340,13 +383,17 @@ internal object ModuleLiveUpdate {
         // Do not leave an expired signal on screen if the map stops sending callbacks.
         val timeout = when {
             signal != null -> (data.getInt("seconds").coerceIn(0, 59) + 1) * 1000L - age
+            pkg == EmbeddedSettingsPolicy.TENCENT && data.getBoolean("paused") -> 180000L
             data.getBoolean("transit") -> 300000L
             else -> 60000L
         }
         if (timeout <= 0) return
-        val mask = HyperIslandPayload.drawNavBadgeBitmap(signal ?: s.modeIconKey, accent, mask = true)
+        val glyph = if (mode == NavMode.DRIVING) TurnGlyph.decode(data.getByteArray("turn")) else null
+        val mask = glyph?.takeIf { signal == null }
+            ?: HyperIslandPayload.drawNavBadgeBitmap(signal ?: s.modeIconKey, accent, mask = true)
         val action = if (signal != null && s.modeIconKey in listOf("drive", "nav", "cruise")) signal else s.modeIconKey
-        val badge = HyperIslandPayload.drawNavBadgeBitmap(action, accent, size = 144)
+        val badge = glyph?.let { TurnGlyph.badge(it, accent) }
+            ?: HyperIslandPayload.drawNavBadgeBitmap(action, accent, size = 144)
         val builder = Notification.Builder(ctx, LiveActivityPublisher.CHANNEL_ID)
             .setSmallIcon(Icon.createWithBitmap(mask))
             .setLargeIcon(badge).setColor(android.graphics.Color.parseColor(accent))

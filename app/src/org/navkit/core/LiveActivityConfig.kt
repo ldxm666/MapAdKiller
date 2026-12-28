@@ -293,6 +293,17 @@ class LiveActivityConfig private constructor() {
         fun writeModuleSender(enabled: Boolean): Boolean =
             !App.embedded() && writeBooleanAll(K_MODULE_SENDER, enabled)
 
+        /** The stored choice is dormant outside standalone Android 16+ native mode. */
+        fun nativeSenderActive(): Boolean {
+            if (android.os.Build.VERSION.SDK_INT < 36 || hostEmbedded || !moduleSender() || !isEnabled()) return false
+            return when (val mode = platformMode()) {
+                PLATFORM_ANDROID_NATIVE -> true
+                PLATFORM_AUTO -> LiveActivityPlatform.resolveStrategy(HostPrefs.hostContext(), mode) ==
+                    LiveActivityPlatform.Strategy.ANDROID_NATIVE
+                else -> false
+            }
+        }
+
         private fun writeBooleanAll(key: String, enabled: Boolean): Boolean {
             val svc = App.service() ?: return false
             var anyOk = false

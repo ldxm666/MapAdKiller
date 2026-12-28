@@ -3,9 +3,11 @@ package org.navkit.tgeo
 import android.util.Log
 import io.github.libxposed.api.XposedInterface
 import org.navkit.core.LiveActivityConfig
+import org.navkit.core.ModuleLiveUpdate
 import org.navkit.core.NavMode
 import org.navkit.core.NavigationTelemetry
 import org.navkit.core.NavigationTelemetryHub
+import org.navkit.core.TurnGlyph
 import org.navkit.core.TrafficLightState
 import org.navkit.core.TransitStage
 import java.lang.reflect.Method
@@ -345,11 +347,23 @@ object TmapLiveTelemetry {
     // =========================================================================
 
     private fun installNavViewDataHooks(cl: ClassLoader) {
+        // Observe only the simulator. Do not start it, change playback or touch real locations.
+        if (android.os.Build.VERSION.SDK_INT >= 36) {
+            safeCls(cl, "com.tencent.map.ama.navigation.location.NavSimulateGpsProvider", null)?.let { sim ->
+                for (method in listOf("pauseSimu", "resumeSimu")) {
+                    hookMethodByName(sim, method, "tmap.navdata.$method", observeAfter { obj, _ ->
+                        if (!ModuleLiveUpdate.isActive(PKG_TMAP) || !LiveActivityConfig.nativeSenderActive()) return@observeAfter
+                        val paused = safeField(obj, "mPause") as? Boolean ?: return@observeAfter
+                        ModuleLiveUpdate.onSimulationPause(PKG_TMAP, paused)
+                    })
+                }
+            }
+        }
         // NextNextDirection has no distance. Use the active route's adjacent segment,
         // not EventPoint.distance (distance to the FIRST junction).
         safeCls(cl, "com.tencent.map.navisdk.api.TNaviCar", null)?.let { car ->
             hookMethodByName(car, "updatePoint", "tmap.navdata.point", observeAfter { self, args ->
-                if (!LiveActivityConfig.moduleSender()) return@observeAfter
+                if (!LiveActivityConfig.nativeSenderActive()) return@observeAfter
                 val point = args.lastOrNull() ?: return@observeAfter
                 val left = safeInt(point, "totalDistanceLeft", -1)
                 if (left <= 0) return@observeAfter
@@ -382,6 +396,7 @@ object TmapLiveTelemetry {
         ) ?: return
 
         hookMethodByName(mgrCls, "startNav", "tmap.navdata.start", observeAfter { _, _ ->
+            ModuleLiveUpdate.onSimulationPause(PKG_TMAP, false)
             resetDrivingWalkCache()
         })
         hookMethodByName(mgrCls, "clear", "tmap.navdata.clear", observeAfter { _, _ ->
@@ -408,12 +423,19 @@ object TmapLiveTelemetry {
             lastDirectionCode = dir
             val isWalkBike = activeMode.get() == NavMode.WALKING || activeMode.get() == NavMode.CYCLING
             val (iconKey, maneuver) = if (isWalkBike) mapWalkBikeDirection(dir) else mapCarDirection(dir)
+            if (!isWalkBike && dir in 1..59 && LiveActivityConfig.nativeSenderActive()) {
+                TurnGlyph.update("navi_icon_$dir", maneuver) {
+                    val ctx = org.navkit.core.HostPrefs.hostContext() ?: return@update null
+                    val res = ctx.resources.getIdentifier("navi_icon_$dir", "drawable", ctx.packageName)
+                    if (res > 0) ctx.getDrawable(res) else null
+                }
+            }
             lastIconKey = iconKey
             if (maneuver.isNotEmpty()) lastManeuver = maneuver
             publishNavDataUpdate()
         })
         hookMethodByName(mgrCls, "updateNextNextDirection", "tmap.navdata.following", observeAfter { _, args ->
-            if (activeMode.get() != NavMode.DRIVING || !LiveActivityConfig.moduleSender()) return@observeAfter
+            if (activeMode.get() != NavMode.DRIVING || !LiveActivityConfig.nativeSenderActive()) return@observeAfter
             val next = mapCarDirection((args.firstOrNull() as? Number)?.toInt() ?: 0).second
             if (next != followingTurn) {
                 followingTurn = next

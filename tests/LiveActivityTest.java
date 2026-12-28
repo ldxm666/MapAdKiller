@@ -26,6 +26,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.json.JSONObject;
+import org.navkit.geoassist.AmapDriveRoute;
+import org.navkit.geoassist.AmapDriveRoute.Leg;
 
 /** Unit tests for Milestone M3: Live Activity Core Engine & Host Hooks. */
 public final class LiveActivityTest {
@@ -673,7 +675,23 @@ public final class LiveActivityTest {
         check("120m民生路".equals(relay.compactText(card, "", "民生路", .85f)), "short road after distance");
         check("120m西藏中".equals(relay.compactText(card, "", "西藏中路", .85f)), "keep direction in road label");
         check("120mG318".equals(relay.compactText(card, "", "G318", .85f)), "road number remains whole");
-        ModuleLiveUpdate.RoadWindow scroll = new ModuleLiveUpdate.RoadWindow();
+        long[] time = {0L};
+        ModuleLiveUpdate.RoadWindow burst = new ModuleLiveUpdate.RoadWindow(() -> time[0]);
+        check("120m西藏中".equals(relay.compactText(card, "", "西藏中路", .85f, burst)), "first road window");
+        time[0] = 250;
+        check("120m西藏中".equals(relay.compactText(card, "", "西藏中路", .85f, burst)),
+                "two callbacks from one step cannot flash past a name");
+        time[0] = 500;
+        check("120m藏中路".equals(relay.compactText(card, "", "西藏中路", .85f, burst)), "advance without timer");
+        ModuleLiveUpdate.RoadWindow scroll = new ModuleLiveUpdate.RoadWindow(() -> time[0] += 1000);
+        for (String word : new String[]{"新源街", "新东路", "三元东", "元东桥", "新源街"}) {
+            check(("120m" + word).equals(relay.compactText(card, "", "新源街  新东路 三元东桥", .85f, scroll)),
+                    "never join different destinations: " + word);
+        }
+        for (String word : new String[]{"机场高", "场高速", "三环路", "三元桥"}) {
+            check(("120m" + word).equals(relay.compactText(card, "", "机场高速 三环路(三元桥)", .85f, scroll)),
+                    "separate destination in parentheses: " + word);
+        }
         for (String word : new String[]{"东直门", "直门外", "门外斜", "外斜街", "斜街辅", "街辅路", "东直门"}) {
             check(("120m" + word).equals(relay.compactText(card, "", "东直门外斜街辅路", .85f, scroll)),
                     "advance one character per outgoing frame: " + word);
@@ -687,6 +705,7 @@ public final class LiveActivityTest {
         scroll.clear();
         check("120m西藏中".equals(relay.compactText(card, "", "西藏中路", .85f, scroll)), "reset on end");
         check("120m".equals(relay.compactText(card, "", "无名道路", .85f)), "skip placeholder");
+        check("120m".equals(relay.compactText(card, "", "内部路", .85f)), "skip internal road placeholder");
         check("120m".equals(relay.compactText(card, "", "民生路", 1.3f)), "prefer distance with large fonts");
         NavigationTelemetry red = NavigationTelemetryHub.updateTrafficLight(pkg, TrafficLightState.RED,
                 25, "", "", 110L, "直行");
@@ -713,6 +732,10 @@ public final class LiveActivityTest {
         check("26米后右转".equals(baidu.guideLeg(legs, "山西南路", "左转").getFollowing()), "Baidu adjacent turns");
         check(baidu.guideLeg(legs, "南苏州路", "右转") == null, "never skip a junction to match a road");
         check(baidu.guideLeg(legs, "山西南路", "右转") == null, "reject a mismatched panel icon");
+        second.putInt("turnType", 1);
+        check(baidu.guideLeg(legs, "山西南路", "左转").getFollowing().isEmpty(),
+                "Baidu's planned straight can be a fork; wait for its panel");
+        second.putInt("turnType", 3);
         second.putInt("addDist", 1600);
         check(baidu.guideLeg(legs, "山西南路", "左转").getFollowing().isEmpty(), "reject a gap in the leg list");
         org.navkit.tgeo.TmapLiveTelemetry tmap = org.navkit.tgeo.TmapLiveTelemetry.INSTANCE;
@@ -733,6 +756,69 @@ public final class LiveActivityTest {
         check(relay.routePoints(NavigationTelemetryHub.updateDriving(pkg, "直行", "straight", "80米")).length == 0,
                 "no made-up point when route scale is unknown");
         NavigationTelemetryHub.clear(pkg);
+    }
+
+    private static void testNativeRouteData() {
+        ModuleLiveUpdate sender = ModuleLiveUpdate.INSTANCE;
+        check(!LiveActivityConfig.Companion.nativeSenderActive(), "module sender must be opt-in");
+        String pkg = "com.autonavi.minimap";
+        NavigationTelemetryHub.clear(pkg);
+        AmapDriveRoute route = new AmapDriveRoute(1977, Arrays.asList(
+                new Leg("南京西路", 20, "左转"), new Leg("黄河路", 333, "右转"),
+                new Leg("北京西路", 1114, "左转"), new Leg("山西南路", 29, "右转"),
+                new Leg("南苏州路", 440, "右转"), new Leg("江西中路", 41, "")));
+        NavigationTelemetry t = NavigationTelemetryHub.updateDriving(pkg, "左转", "left", "845米", "山西南路");
+        ModuleLiveUpdate.PlannedStep step = route.enrich(t);
+        check(step != null && step.getData().progressPercent == 31 && t.progressPercent == -1,
+                "enrich only the outgoing snapshot");
+        check("845米后左转 → 29米后右转".equals(sender.guidance(step.getData()).title),
+                "action at the end of the next leg");
+        for (String distance : new String[]{"1.1公里", "978米", "202米"}) {
+            step = route.enrich(NavigationTelemetryHub.updateDriving(pkg, "左转", "left", distance, "山西南路"));
+            check(step != null && Arrays.equals(step.getPoints(), new int[]{74, 76}),
+                    "fixed positions despite rounding: " + distance);
+        }
+        step = route.enrich(NavigationTelemetryHub.updateDriving(pkg, "右转", "right", "26米", "南苏州路"));
+        check(step != null && "440米后右转".equals(step.getData().followingTurn), "move to the next junction");
+        check(route.enrich(NavigationTelemetryHub.updateDriving(pkg, "右转", "right", "80米", "山西南路")) == null,
+                "wrong turn for this exit");
+        check(route.enrich(NavigationTelemetryHub.updateDriving(pkg, "左转", "left", "1.5公里", "山西南路")) == null,
+                "too far from this exit");
+        check(route.enrich(NavigationTelemetryHub.updateDriving(pkg, "左转", "left", "未知", "山西南路")) == null,
+                "no distance");
+        AmapDriveRoute ambiguous = new AmapDriveRoute(2100, Arrays.asList(
+                new Leg("甲路", 950, "左转"), new Leg("山西南路", 100, "右转"),
+                new Leg("乙路", 950, "左转"), new Leg("山西南路", 100, "")));
+        check(ambiguous.enrich(t) == null, "never guess a repeated exit");
+        check(!AmapDriveRoute.Companion.sameStep(t, "山西南路", "进入", "910米") &&
+                !AmapDriveRoute.Companion.sameStep(t, "乙路", "进入", "800米"), "no stale arrow");
+        NavigationTelemetry ramp = NavigationTelemetryHub.updateDriving(pkg, "靠左行驶", "left", "250米", "东直门北桥");
+        check(AmapDriveRoute.Companion.sameStep(ramp, "机场高速 三环路(三元桥)", "去往", "118米"),
+                "a sign change on the same ramp should not lose the arrow");
+        ClassLoader loader = LiveActivityTest.class.getClassLoader();
+        check(AmapDriveRoute.Companion.read(loader, "{}") == null &&
+                AmapDriveRoute.Companion.read(loader, "{\"routeSet\":[1],\"focusIndex\":0}") == null,
+                "invalid payload or unavailable route API");
+        NavigationTelemetryHub.clear(pkg);
+        org.navkit.bgeo.BaiduLiveTelemetry baidu = org.navkit.bgeo.BaiduLiveTelemetry.INSTANCE;
+        check(baidu.carProgress(.5f) == 50 && baidu.carProgress(1f) == 100 && baidu.carProgress(0f) == 0,
+                "use engine trip fraction");
+        check(baidu.carProgress(null) == -1 && baidu.carProgress(Float.NaN) == -1 &&
+                baidu.carProgress(1.1f) == -1 && baidu.carProgress(-1) == -1, "reject invalid progress");
+        check(baidu.panelDistance("1.9", "公里", 1900) && baidu.panelDistance("现在", "", 15) &&
+                baidu.panelDistance("262", "米", 262), "same widget distance");
+        check(!baidu.panelDistance("1.9", "公里", 1800) && !baidu.panelDistance("现在", "", 36) &&
+                !baidu.panelDistance("262", "公里", 262), "do not borrow a stale arrow");
+        TurnGlyph glyph = TurnGlyph.INSTANCE;
+        byte[] mask = new byte[4096];
+        check(glyph.decode(null) == null && glyph.decode(new byte[64]) == null && glyph.decode(mask) == null,
+                "invalid mask falls back to a drawn icon");
+        Arrays.fill(mask, 0, 1000, (byte) 255);
+        Bitmap decoded = glyph.decode(mask);
+        check(decoded != null && decoded.getWidth() == 64 && decoded.getPixel(0, 0) == -1 &&
+                decoded.getPixel(63, 63) == 0, "fixed white alpha mask");
+        Arrays.fill(mask, (byte) 255);
+        check(glyph.decode(mask) == null, "reject opaque square");
     }
 
     private static void testRichModesAndTrafficLights() throws Exception {
@@ -1512,6 +1598,7 @@ public final class LiveActivityTest {
         testLiveUpdateCompat();
         testHookAndMainHookFilters();
         testModuleGuidance();
+        testNativeRouteData();
         testRichModesAndTrafficLights();
         testTransitAndMixedStages();
         testTelemetryHubAndFusion();
