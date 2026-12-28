@@ -52,6 +52,7 @@ class LiveActivityConfig private constructor() {
 
     companion object {
         const val K_LIVE_ACTIVITY_ENABLED = "live_activity_enabled"
+        private const val K_MODULE_SENDER = "live_activity_module_sender"
         const val K_LIVE_ACTIVITY_PLATFORM = "live_activity_platform"
 
         const val PLATFORM_AUTO = 0
@@ -279,11 +280,36 @@ class LiveActivityConfig private constructor() {
                 val host = HostPrefs.hostContext()?.packageName ?: App.app()?.packageName
                 if (host != null) return writeBoolToGroup(host, enabled)
             }
+            return writeBooleanAll(K_LIVE_ACTIVITY_ENABLED, enabled)
+        }
+
+        // The new sender is opt-in. An unavailable service must not enable forwarding.
+        fun moduleSender(pkg: String? = null): Boolean = try {
+            val prefs = if (hostPkg != null) currentHostPrefs() else
+                App.service()?.getRemotePreferences(remoteGroupForPkg(pkg) ?: GROUP_AMAP_REMOTE)
+            prefs?.getBoolean(K_MODULE_SENDER, false) == true
+        } catch (_: Exception) { false }
+
+        fun writeModuleSender(enabled: Boolean): Boolean =
+            !App.embedded() && writeBooleanAll(K_MODULE_SENDER, enabled)
+
+        /** The stored choice is dormant outside standalone Android 16+ native mode. */
+        fun nativeSenderActive(): Boolean {
+            if (android.os.Build.VERSION.SDK_INT < 36 || hostEmbedded || !moduleSender() || !isEnabled()) return false
+            return when (val mode = platformMode()) {
+                PLATFORM_ANDROID_NATIVE -> true
+                PLATFORM_AUTO -> LiveActivityPlatform.resolveStrategy(HostPrefs.hostContext(), mode) ==
+                    LiveActivityPlatform.Strategy.ANDROID_NATIVE
+                else -> false
+            }
+        }
+
+        private fun writeBooleanAll(key: String, enabled: Boolean): Boolean {
             val svc = App.service() ?: return false
             var anyOk = false
             for (group in allRemoteGroups()) {
                 try {
-                    if (svc.getRemotePreferences(group).edit().putBoolean(K_LIVE_ACTIVITY_ENABLED, enabled).commit()) {
+                    if (svc.getRemotePreferences(group).edit().putBoolean(key, enabled).commit()) {
                         anyOk = true
                     }
                 } catch (_: Throwable) {

@@ -258,9 +258,11 @@ class LiveUpdateCompat private constructor() {
             }
         }
 
-        private fun attachProgressStyle(
+        internal fun attachProgressStyle(
             builder: Notification.Builder,
-            state: NavigationNotificationParser.NavigationState
+            state: NavigationNotificationParser.NavigationState,
+            tracker: Icon? = null,
+            points: IntArray? = null
         ): Boolean {
             return try {
                 val psClass = Class.forName("android.app.Notification\$ProgressStyle")
@@ -268,6 +270,17 @@ class LiveUpdateCompat private constructor() {
                 val segColor = resolveAccentColor(state)
 
                 invokeOptional(ps, "setStyledByProgress", arrayOf(Boolean::class.javaPrimitiveType!!), true)
+                if (tracker != null) invokeOptional(ps, "setProgressTrackerIcon", arrayOf(Icon::class.java), tracker)
+                if (points != null && points.isNotEmpty()) runCatching {
+                    val pointClass = Class.forName("android.app.Notification\$ProgressStyle\$Point")
+                    val point = pointClass.getConstructor(Int::class.javaPrimitiveType)
+                    for (position in points) {
+                        if (position !in state.progressPercent + 1..99) continue
+                        val marker = point.newInstance(position)
+                        invokeOptional(marker, "setColor", arrayOf(Int::class.javaPrimitiveType!!), segColor)
+                        invokeOptional(ps, "addProgressPoint", arrayOf(pointClass), marker)
+                    }
+                }
                 if (state.progressPercent >= 0) {
                     invokeOptional(ps, "setProgress", arrayOf(Int::class.javaPrimitiveType!!), state.progressPercent)
                 } else {

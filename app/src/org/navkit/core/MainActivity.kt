@@ -3913,6 +3913,9 @@ class MainActivity : Activity() {
     private var liveActivitySwitch: GlassSwitch? = null
     private var liveActivityModeSub: TextView? = null
     private var liveActivityCapsSub: TextView? = null
+    private var nativeSenderRow: View? = null
+    private var nativeSenderSub: TextView? = null
+    private val nativeSenders = arrayOf("由地图应用发送（默认）", "由模块发送（状态栏胶囊）")
 
     private fun buildLiveActivityCard(): LinearLayout {
         val card = newSurfaceCard()
@@ -3955,6 +3958,29 @@ class MainActivity : Activity() {
         modeRow.addView(Icon(this, Icon.CHEVRON, skin!!.text3), fixed(skin!!, 16, 16))
         modeRow.setOnClickListener { showLiveActivityModeDialog() }
         card.addView(modeRow)
+
+        if (!embedded() && android.os.Build.VERSION.SDK_INT >= 36) {
+            val row = newCardRow(true)
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(skin!!.rowTitle("原生实况通知方式"))
+            val sub = skin!!.caption("").apply { setTextColor(skin!!.accent) }
+            nativeSenderSub = sub
+            col.addView(sub, withTop(skin!!, 2))
+            row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(Icon(this, Icon.CHEVRON, skin!!.text3), fixed(skin!!, 16, 16))
+            row.setOnClickListener {
+                AlertDialog.Builder(this).setTitle("原生实况通知方式")
+                    .setSingleChoiceItems(nativeSenders, if (LiveActivityConfig.moduleSender()) 1 else 0) { dlg, i ->
+                        if (LiveActivityConfig.writeModuleSender(i == 1)) {
+                            if (i == 1) ensureNotifyPermission()
+                            refreshLiveActivityUi()
+                        } else toast("LSPosed 服务未连接，请稍后重试")
+                        dlg.dismiss()
+                    }.setNegativeButton("取消", null).show()
+            }
+            nativeSenderRow = row
+            card.addView(row)
+        }
 
         // 3) 能力状态说明
         val capsRow = newCardRow(true)
@@ -4018,7 +4044,20 @@ class MainActivity : Activity() {
             liveActivityModeSub?.text = LiveActivityConfig.platformLabel(mode)
             val caps = LiveActivityPlatform.probeCapabilities(this, embeddedHost, mode)
             val summary = if (extraStatus.isNullOrEmpty()) caps.summaryText() else "$extraStatus\n${caps.summaryText()}"
-            liveActivityCapsSub?.text = summary
+            val native = caps.resolvedStrategy == LiveActivityPlatform.Strategy.ANDROID_NATIVE
+            nativeSenderRow?.visibility = if (native) View.VISIBLE else View.GONE
+            val relay = nativeSenderRow != null && native && LiveActivityConfig.moduleSender()
+            nativeSenderSub?.text = nativeSenders[if (relay) 1 else 0]
+            if (nativeSenderRow != null && (!enabled || !relay) && nativeSenderSub?.tag == true)
+                ModuleLiveUpdate.cancelAll(this)
+            nativeSenderSub?.tag = enabled && relay
+            liveActivityCapsSub?.text = if (nativeSenderRow != null && native && extraStatus.isNullOrEmpty()) {
+                when {
+                    !relay -> "使用地图原通知，胶囊取决于地图的实时动态权限。"
+                    !caps.nativePromotedSupported -> "请在系统设置中允许模块发送通知和实时动态。"
+                    else -> "模块显示导航胶囊，点通知返回地图。地图的前台服务通知可能同时保留。"
+                }
+            } else summary
         } catch (_: Throwable) {
         }
     }

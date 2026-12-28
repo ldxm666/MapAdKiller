@@ -6,7 +6,10 @@ import android.util.Log
 import io.github.libxposed.api.XposedInterface
 import org.json.JSONArray
 import org.json.JSONObject
+import org.navkit.core.HostPrefs
 import org.navkit.core.LiveActivityConfig
+import org.navkit.core.TurnGlyph
+import org.navkit.core.ModuleLiveUpdate
 import org.navkit.core.NavMode
 import org.navkit.core.NavigationTelemetry
 import org.navkit.core.NavigationTelemetryHub
@@ -172,8 +175,33 @@ object AmapLiveTelemetry {
         return ok
     }
 
+    @Volatile private var nativeDrive = false
+    private var iconReader: java.lang.reflect.Method? = null
+
+    // Type 6 closes LiveView when Amap comes to the foreground. It does NOT end the trip.
+    private fun endNativeRoute() {
+        nativeDrive = false
+        ModuleLiveUpdate.drivePlan = null
+        TurnGlyph.clear()
+    }
+
     private fun hookDriveAndTrafficLight(cl: ClassLoader): Int {
         var ok = 0
+        if (Build.VERSION.SDK_INT >= 36 && !HostPrefs.embedded()) {
+            resolveClass(cl, "com.amap.bundle.drive.ajx.module.ModuleDriveNavi")?.let { c ->
+                ok += hookAllSafe(c, "onCalRoute", "amap_lt_native_route") { args ->
+                    endNativeRoute()
+                    nativeDrive = LiveActivityConfig.nativeSenderActive()
+                    if (nativeDrive) {
+                        iconReader = runCatching { cl.loadClass("com.autonavi.jni.ajx3.platform.ackor.AjxFileInfo")
+                            .getMethod("getFileDataByPath", String::class.java) }.getOrNull()
+                        val payload = args.firstOrNull() as? String ?: return@hookAllSafe
+                        ModuleLiveUpdate.drivePlan = AmapDriveRoute.read(cl, payload)?.let { it::enrich }
+                    }
+                }
+                ok += hookAllSafe(c, "doNaviFinish", "amap_lt_native_end") { endNativeRoute() }
+            }
+        }
         // Oppo Drive Live View (DriveLiveViewNaviInfo / DriveLiveViewTrafficLightInfo / lanes).
         // When OPPO's IntelligentIntent ContentProviderClient (field h) is null on non-OPPO
         // ROMs, virtualize isSupport/send/disconnect cleanly so AJX streams driving telemetry
@@ -520,7 +548,10 @@ object AmapLiveTelemetry {
                     NavigationTelemetryHub.clear(PKG)
                 }
             }
-            BIZ_DRIVE_LIVE_VIEW -> clearIfMode(NavMode.DRIVING)
+            BIZ_DRIVE_LIVE_VIEW -> {
+                endNativeRoute()
+                clearIfMode(NavMode.DRIVING)
+            }
             BIZ_TAXI, BIZ_TAXI_T2 -> clearIfMode(NavMode.TAXI)
             BIZ_TRAFFIC_LIGHT -> {
                 val cur = NavigationTelemetryHub.latestFresh(PKG)
@@ -565,7 +596,7 @@ object AmapLiveTelemetry {
                 if (dataStr.isNotEmpty() && dataStr != "[]") {
                     val lane = parseLaneJsonOrText(dataStr)
                     if (lane.isNotEmpty()) {
-                        NavigationTelemetryHub.updateDriving(PKG, laneGuidance = lane)
+                        NavigationTelemetryHub.updateDriving(PKG, modeIconKey = if (nativeDrive) "nav" else "drive", laneGuidance = lane)
                     }
                 }
                 return
@@ -577,7 +608,7 @@ object AmapLiveTelemetry {
                     }
                     val lane = parseLaneJsonOrText(dataStr)
                     if (lane.isNotEmpty()) {
-                        NavigationTelemetryHub.updateDriving(PKG, laneGuidance = lane)
+                        NavigationTelemetryHub.updateDriving(PKG, modeIconKey = if (nativeDrive) "nav" else "drive", laneGuidance = lane)
                     }
                 }
                 return
@@ -607,11 +638,14 @@ object AmapLiveTelemetry {
                     val lane = d.optString("lane", d.optString("laneGuidance", "")).trim()
                     val progress = d.optInt("progress", d.optInt("progressPercent", -1))
 
-                    val extracted = extractManeuver(nextAction)
+                    val turns = if (LiveActivityConfig.nativeSenderActive()) ModuleLiveUpdate.turnsIn(nextAction) else null
+                    val extracted = turns?.first ?: extractManeuver(nextAction)
                     val prev = NavigationTelemetryHub.latestFresh(PKG)
                     val keepPrevTurn = extracted.isEmpty() &&
-                        (nextAction.isEmpty() || nextAction == "进入" || nextAction == "沿" || nextAction == "驶入") &&
+                        (nextAction.isEmpty() || nextAction == "进入" || nextAction == "沿" || nextAction == "驶入" ||
+                            nativeDrive && nextAction == "去往") &&
                         prev != null && prev.mode == NavMode.DRIVING &&
+                        (!nativeDrive || AmapDriveRoute.sameStep(prev, nextTarget, nextAction, stepDist)) &&
                         prev.modeIconKey in setOf("left", "right", "uturn", "roundabout", "straight", "arrive")
                     val maneuver = when {
                         extracted.isNotEmpty() -> extracted
@@ -635,7 +669,8 @@ object AmapLiveTelemetry {
                             remainingTime = remTime,
                             etaText = eta,
                             laneGuidance = lane,
-                            progressPercent = progress
+                            progressPercent = progress,
+                            followingTurn = turns?.second.orEmpty()
                         )
                     }
                 } catch (_: Throwable) {
@@ -656,6 +691,14 @@ object AmapLiveTelemetry {
                 H.log(Log.INFO, TAG, "event=amap_lt_icon_sample iconType=${iconPath.take(120)}")
             }
             val (iconKey, maneuver) = decodeAmapTurnIconType(iconPath)
+            if (nativeDrive && iconPath.matches(Regex(""".*/amap_bundle_lib_drivecommon/src/img/sou\d{1,3}@2x\.webp"""))) {
+                TurnGlyph.update(iconPath, maneuver) {
+                    val bytes = iconReader?.invoke(null, iconPath) as? ByteArray ?: return@update null
+                    if (bytes.size !in 1..65536) return@update null
+                    val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@update null
+                    android.graphics.drawable.BitmapDrawable(HostPrefs.hostContext()?.resources, bmp)
+                }
+            }
             if (iconKey == "drive" && maneuver.isEmpty()) return
             NavigationTelemetryHub.updateDriving(
                 pkg = PKG,
@@ -672,6 +715,8 @@ object AmapLiveTelemetry {
         val numMatcher = Pattern.compile("(?:sou|maneuver|turn|icon)[_-]?(\\d{1,2})(?:\\D|$)").matcher(lower)
         if (numMatcher.find()) {
             val code = numMatcher.group(1)?.toIntOrNull() ?: -1
+            if (nativeDrive && code == 65) return Pair("left", "靠左行驶")
+            if (nativeDrive && code == 66) return Pair("right", "靠右行驶")
             when (code) {
                 2, 6, 20 -> return Pair("left", "左转")
                 3, 7, 21 -> return Pair("right", "右转")
@@ -1556,7 +1601,7 @@ object AmapLiveTelemetry {
         return ""
     }
 
-    private fun formatMeters(meters: Int): String {
+    internal fun formatMeters(meters: Int): String {
         return if (meters >= 1000) {
             String.format(Locale.US, "%.1f公里", meters.toDouble() / 1000.0)
         } else {

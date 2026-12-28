@@ -419,10 +419,11 @@ class HyperIslandPayload private constructor() {
         }
 
         @JvmStatic
-        fun drawNavBadgeBitmap(modeIconKey: String, accentColorHex: String): Bitmap {
-            val size = 64
+        @JvmOverloads
+        fun drawNavBadgeBitmap(modeIconKey: String, accentColorHex: String, mask: Boolean = false, size: Int = 64): Bitmap {
             val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
+            if (size != 64) canvas.scale(size / 64f, size / 64f)
 
             val bgColor = when (modeIconKey) {
                 "light_red" -> 0xFFD93025.toInt()
@@ -438,7 +439,9 @@ class HyperIslandPayload private constructor() {
                 color = bgColor
                 style = Paint.Style.FILL
             }
-            canvas.drawCircle(size * 0.5f, size * 0.5f, size * 0.46f, bg)
+            // Android tints the alpha mask of a status icon; an opaque badge would become a dot.
+            if (mask) canvas.scale(1.35f, 1.35f, 32f, 32f)
+            else canvas.drawCircle(32f, 32f, 64f * 0.46f, bg)
 
             val fg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0xFFFFFFFF.toInt()
