@@ -27,7 +27,19 @@ class BaiduPageScripts private constructor() {
                 // A cached Talos runtime can then receive later preference changes.
                 return filterMine(source, BaiduMineCards.hidden())
             }
+            if ("BMNavTalosYFPage" == module || "bdmap.aide.yfPage" == module) {
+                return filterRouteYfPage(source)
+            }
             return source
+        }
+
+        @JvmStatic
+        fun filterRouteYfPage(source: String): String {
+            val anchor = "Object.keys(i).length>0&&\"hotel_accurate\"===i.container_name&&(i.container_name=\"hotel_reduce_accurate\");"
+            if (!source.contains(anchor)) return source
+            val replacement = "if(i&&(\"hotel_accurate\"===i.container_name||\"hotel_reduce_accurate\"===i.container_name||\"brand_ad\"===i.container_name))i={};" +
+                "if(Array.isArray(n))n=n.filter(function(e){return !(e&&(\"hotel_recommend\"===e.container_name||\"navidest_hotel_recommend\"===e.container_name||\"pers_recommend\"===e.container_name));});"
+            return source.replace(anchor, replacement)
         }
 
         @JvmStatic

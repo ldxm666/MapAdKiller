@@ -53,18 +53,6 @@ object AmapData {
      */
     const val HOME_SLOTS = 10
 
-    /**
-     * 「运营推广位」黑名单 —— 只影响这几个 id，其它 `tool_id_*` 目录工具一律不动。
-     *
-     * <p>313 = 优惠加油：云端 `tool_list_data` 的服务分类（cid9）里常驻（29 项中第 16 项，
-     * 带红色「领油券」角标），用户在「更多工具」里能随时再选回首页。它的 `tool_id_313`
-     * 在 default_config.json 里是 `null`，面板按默认值画成「关」，而
-     * [toolKeep] 以前把「未设置」当透传放行 ⇒ UI 说关、代码放行，这就是「优惠加油
-     * 很顽固」的根因。
-     */
-    private val PROMO_TOOLS: Set<String> =
-            Collections.unmodifiableSet(HashSet(listOf("313")))
-
     /** 15.21 专用分支开关（由 AmapMine1521.install 置位；17.02 永远 false）。 */
     @JvmField
     @Volatile
@@ -151,22 +139,10 @@ object AmapData {
         if (!s.enabled(Config.K_TOOLS_VISIBLE)) return false
         val allowlist = s.enabled(Config.K_TOOLS_ALLOWLIST)
         val key = AmapToolCatalog.key(id) ?: return false
-        return if (allowlist) s.selected(key) else s.enabled(key)
+        return if (allowlist || key.startsWith("tool_id_")) s.selected(key) else s.enabled(key)
     }
 
-    /**
-     * 「宿主自有列表」的保留判定 —— 用于 `local_tool_list_for_xml_v2` 存储读取与
-     * `toolbox.a.a(...)` 的 source payload。
-     *
-     * <p>宿主列表里的槽位是**用户自己**在高德「更多工具」里选的，模块只能剔除「显式关掉 /
-     * 推广」的工具，不能因为模块面板里 `tool_id_<id>` 默认 false 就把它们砍掉。
-     * 真机事故：用户新加一个工具后，读回 `local_tool_list_for_xml_v2` 时被过滤 ⇒
-     * 首页宫格永远只有那 5 个（「我添加工具但是不会增加」的根因）。
-     *
-     * <p>规则：`K_TOOLS_VISIBLE` 关 ⇒ false；未知 id ⇒ true；`tool_id_*` ⇒
-     * true（用户在高德里选的）；其余 legacy 工具走 `s.enabled(key)`（保留
-     * [Config.TOOLS_DEFAULT_OFF] 那 7 条推广工具的默认剔除）。
-     */
+    /** Retain native home slots according to the same preferences shown in the panel. */
     @JvmStatic
     fun toolKeep(id: String?, s: Settings): Boolean {
         if (id == null || id.isEmpty()) return false
@@ -179,24 +155,8 @@ object AmapData {
             reportKeep(id, null, true, "unknown")
             return true
         }
-        if (key.startsWith("tool_id_")) {
-            // ★ 方案 C（透传优先）：宿主 payload 里给的工具有什么就显示什么，
-            //   只有用户在模块面板里**显式关掉**的才剔除。
-            //   之前用 s.selected(key) 要求「显式打开才保留」，导致配置里没有记录的工具
-            //   （包括宿主自己给的）全被剔掉，首页只剩「更多工具」一个格子。
-            val explicit = Config.explicit(key)
-            // ★ 未设置时按「面板显示的默认值」处理：推广位（313 优惠加油）默认关，
-            //   其余目录工具保持透传，避免历史事故「加了工具但首页不增加」。
-            val kept = explicit ?: !PROMO_TOOLS.contains(id)
-            reportKeep(id, key, kept,
-                    if (kept) (if (explicit == null) "pass_through" else "user_selected")
-                    else (if (explicit == null) "promo_default_off" else "switch_off"))
-            return kept
-        }
         val kept = s.enabled(key)
-        val label = key.substring(Config.K_TOOL_PREFIX.length)
-        reportKeep(id, key, kept, if (kept) "user_selected"
-                else (if (Config.TOOLS_DEFAULT_OFF.contains(label)) "promo" else "switch_off"))
+        reportKeep(id, key, kept, if (kept) "enabled" else "switch_off")
         return kept
     }
 
@@ -407,16 +367,21 @@ object AmapData {
      * "tool_list_data")` 整包读走，再渲染 6 个分类；`storage()` 以前对这个 key 走 default
      * 分支原样返回，于是 313 永远在候选列表里，随时能被再选回首页。
      *
-     * <p>只剔 [PROMO_TOOLS]，且用户显式打开 `tool_id_313` 时仍然保留；其它分类、
+     * <p>只剔优惠加油，且用户打开 `tool_id_313` 时仍然保留；其它分类、
      * 其它字段一个字节都不动（无改动直接返回原串）。
      */
     @JvmStatic
     fun catalog(raw: String?, s: Settings): String? {
         if (raw == null || raw.isEmpty() || raw.length > 4 * 1024 * 1024) return raw
-        if (raw == CATALOG_IN) return CATALOG_OUT
+        val showFuel = s.enabled(AmapToolCatalog.FUEL_PROMOTION_KEY)
+        if (!showFuel) {
+            val cached = filteredCatalog
+            if (cached?.input == raw) return cached.output
+        }
         try {
             val src = JSONObject(raw)
             val cats = src.optJSONArray("category") ?: return raw
+            if (s === CURRENT) AmapToolDiscovery.fromCatalog(src)
             var removed = 0
             for (i in 0 until cats.length()) {
                 val cat = cats.optJSONObject(i)
@@ -426,13 +391,7 @@ object AmapData {
                 for (j in 0 until tools.length()) {
                     val tool = tools.optJSONObject(j)
                     val id = tool?.optString("id")
-                    // Java 时期 AmapToolCatalog.key() 可能返回 null，而 selected(null)
-                    // 走 enabled(null) 返回 false ⇒ !false == true ⇒ 该工具被移除。
-                    // Kotlin 的 selected() 形参非空，所以显式写出同一语义（null 一样移除），
-                    // 不能改成 `s.selected(key(id)!!)` —— 那会在未知 id 上 NPE。
-                    val toolKey = if (id == null) null else AmapToolCatalog.key(id)
-                    if (id != null && PROMO_TOOLS.contains(id)
-                            && (toolKey == null || !s.selected(toolKey))) {
+                    if (id == AmapToolCatalog.FUEL_PROMOTION_ID && !showFuel) {
                         removed++
                         continue
                     }
@@ -442,8 +401,7 @@ object AmapData {
             }
             if (removed == 0) return raw
             val out = src.toString()
-            CATALOG_IN = raw
-            CATALOG_OUT = out
+            filteredCatalog = FilteredCatalog(raw, out)
             H.log("event=amap_catalog_filter removed=" + removed)
             return out
         } catch (t: Throwable) {
@@ -451,11 +409,8 @@ object AmapData {
         }
     }
 
-    /** [catalog] 的单槽缓存（云端刷新才会换串，命中率接近 100%）。 */
-    @Volatile
-    private var CATALOG_IN: String? = null
-    @Volatile
-    private var CATALOG_OUT: String? = null
+    private data class FilteredCatalog(val input: String, val output: String)
+    @Volatile private var filteredCatalog: FilteredCatalog? = null
 
     /** Filter-only form: keep the app's own slots, drop the ones switched off. */
     @JvmStatic
@@ -499,6 +454,7 @@ object AmapData {
     @JvmStatic
     @Throws(Exception::class)
     fun toolbox(source: JSONObject, s: Settings, fill: Boolean, maxSlots: Int): JSONObject {
+        if (s === CURRENT) AmapToolDiscovery.fromSlots(source)
         val order = (s as? OrderedSettings)?.toolOrder().orEmpty()
         if (order.isNotEmpty()) return orderedToolbox(source, s, fill, maxSlots, order, null)
         val kept = ArrayList<Int>()
@@ -1102,24 +1058,74 @@ object AmapData {
         return AmapCardRules.key(name)?.let { s.enabled(it) } ?: true
     }
 
-    /** Preserve the stream sequence; remove only a hidden component's render payload. */
+    /** Preserve the stream sequence; remove hidden payloads and stop empty feed pagination. */
     @JvmStatic
     @Throws(Exception::class)
     fun stream(source: JSONObject, s: Settings): JSONObject? {
-        if (source.optJSONObject("component") == null) return source
-        val hide = !AmapCardRules.visible(source, s)
-        if (!hide) return source
+        val hasComponent = source.optJSONObject("component") != null
+        val hide = hasComponent && !AmapCardRules.visible(source, s)
+        val terminal = source.optBoolean("is_done") || source.optBoolean("isDone")
+        val stopPaging = terminal && !s.enabled(Config.K_FEED_BOARD) && !s.enabled(Config.K_FEED_CONTENT) &&
+                (source.optBoolean("has_more") || source.optBoolean("hasMore"))
+        if (!hide && !stopPaging) return source
         val out = JSONObject(source.toString())
-        val component = out.getJSONObject("component")
+        if (hide) {
+            val component = out.getJSONObject("component")
+            val empty = JSONObject()
+            for (key in arrayOf("id", "extra_info", "extraInfo", "log_param")) {
+                if (component.has(key)) empty.put(key, component.get(key))
+            }
+            empty.put("type", "markdown"); empty.put("text", ""); empty.put("is_done", true)
+            out.put("component", empty)
+        }
+        if (stopPaging) {
+            // When paged feed cards are disabled, forwarding has_more=true causes
+            // QuickServiceRedesign to request an empty next page and render
+            // "加载失败，请点击重试" below the weather card.
+            out.put("has_more", false)
+            if (out.has("hasMore")) out.put("hasMore", false)
+        }
+        return out
+    }
+
+    private val ROUTE_SAFE_WORDS = arrayOf(
+        "未来用时概况", "停车点", "停车场", "出入口", "充电桩", "服务区", "限行", "交通管制", "施工"
+    )
+    private val ROUTE_PROMO_WORDS = arrayOf(
+        "导航个性化设置", "导航套装", "导航套餐", "水豚噜噜", "熊出没",
+        "终点附近饮品", "终点附近上榜美食", "周边高分景点", "你对本次推荐内容满意么",
+        "扫街榜", "状元榜", "内容由AI生成"
+    )
+    private val ROUTE_PROMO_CARDS = arrayOf(
+        "personaliz", "naviskin", "voicepack", "dressup", "satisfaction",
+        "nearfood", "neardrink", "nearscenic", "endpoirec", "routerec"
+    )
+
+    @JvmStatic
+    fun isRouteStreamPromo(source: JSONObject?): Boolean {
+        if (source == null) return false
+        val component = source.optJSONObject("component") ?: return false
+        val body = component.toString()
+        for (safe in ROUTE_SAFE_WORDS) if (body.contains(safe)) return false
+        val name = normalize(cardName(source))
+        for (kw in ROUTE_PROMO_CARDS) if (name.contains(kw)) return true
+        for (kw in ROUTE_PROMO_WORDS) if (body.contains(kw)) return true
+        if (body.contains("限时特惠") && body.contains("抢购")) return true
+        return false
+    }
+
+    /** Filter promo/AI cards (A1/A3) from non-home route LLMSession streams without breaking terminal sequence. */
+    @JvmStatic
+    fun routeStream(source: JSONObject): JSONObject {
+        if (!isRouteStreamPromo(source)) return source
+        val out = JSONObject(source.toString())
+        val component = out.optJSONObject("component") ?: return source
         val empty = JSONObject()
         for (key in arrayOf("id", "extra_info", "extraInfo", "log_param")) {
             if (component.has(key)) empty.put(key, component.get(key))
         }
         empty.put("type", "markdown"); empty.put("text", ""); empty.put("is_done", true)
         out.put("component", empty)
-        // The AJX stream assembler waits for contiguous seq values. Dropping a taxi
-        // frame before hourlyWeather strands the weather even though it is enabled.
-        // Keep root seq/session/completion/pagination exactly as the server sent them.
         return out
     }
 
@@ -1139,10 +1145,17 @@ object AmapData {
             && !path.startsWith("/ws/faas/amap-navigation/main-page-location")
     }
 
+    private fun isRouteTaxiDiversionPath(path: String?): Boolean {
+        return "/ws/shield/dsp/app/taxi/diversion/v2" == path
+            || "/ws/boss/transportation/diversion/driving_navigation" == path
+            || "/ws/shield/maps/valueadded/private_car/multi_ridetype_recommend" == path
+    }
+
     @JvmStatic
     fun handles(path: String?): Boolean {
         return "/ws/promote/main-page/assets" == path
             || isHomeMainPagePath(path)
+            || isRouteTaxiDiversionPath(path)
             || (path != null && path.startsWith("/ws/shield/dsp/profile/index/nodefaas"))
     }
 
@@ -1155,6 +1168,14 @@ object AmapData {
             return AmapCardRules.response(raw, s)
         }
         val out = JSONObject(raw)
+        if (isRouteTaxiDiversionPath(path)) {
+            if (!out.has("data")) return raw
+            val d = out.opt("data")
+            if (d is JSONArray) out.put("data", JSONArray())
+            else if (d is JSONObject) out.put("data", JSONObject())
+            else return raw
+            return out.toString()
+        }
         if ("/ws/promote/main-page/assets" == path) {
             if (s.enabled(Config.K_FEED_FESTIVAL) || !out.has("data")) return raw
             val d = out.opt("data")

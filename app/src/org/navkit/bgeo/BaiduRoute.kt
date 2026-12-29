@@ -79,7 +79,9 @@ class BaiduRoute private constructor() {
                 // BusDetailBottomFourthButtonConfigModel 共同驱动，类名直说它就是第四格。
                 arrayOf("com.baidu.baidumaps.route.bus.widget.BSDPageBottomFourthView", Spec.K_ROUTE_TAXI),
                 // 底部打车条（布局实证：route.footbike.widget.banner.WalkBikeBottomBarTaxiView）
-                arrayOf("com.baidu.baidumaps.route.footbike.widget.banner.WalkBikeBottomBarTaxiView", Spec.K_ROUTE_TAXI)
+                arrayOf("com.baidu.baidumaps.route.footbike.widget.banner.WalkBikeBottomBarTaxiView", Spec.K_ROUTE_TAXI),
+                // B3a: 地点详情底栏打车领券横幅与悬浮提示气泡（「一键打车 立享优惠」等）
+                arrayOf("com.baidu.baidumaps.poi.rentcar.BusPoiDetailRentCarCouponBanner", Spec.K_POI_MISC)
         )
 
         /** 首页出行方式快捷格：{@code layout/aihome_route_choose_tag_uicomponent} = 0x7f0e00d1。 */
@@ -387,6 +389,7 @@ class BaiduRoute private constructor() {
             }
             val adhook = blockNativeAd(cl)
             installShortcutFilter()
+            installRouteTipBubbleGuard(cl)
             // 全局 setText 探针已拆除：它会挂在整个 App 的每一个 TextView 上，实测明显卡顿。
             installTalosDataFilter(cl)  // 数据层摘横幅：只删 bus.notices，别的不动
             // 原因：在 sendBusUpdateRouteData2Talos(Map) 上按「键名含 tips/guide/recommend…」
@@ -397,6 +400,57 @@ class BaiduRoute private constructor() {
             // 拿这行去 DEX 里重新定位，不用靠猜。
             H.log(android.util.Log.INFO, MainHook.TAG, "baidu_route widgets=" + hit + "/" + HIDE.size
                     + " ad=" + adhook + " landed=" + landed)
+        }
+
+        private val PROMO_TIP_KEYS = arrayOf(
+            "一键打车", "立享优惠", "打车", "领券", "红包", "特惠", "立减", "订酒店", "查价", "好友导航"
+        )
+
+        @JvmStatic
+        fun isPromoRouteTip(text: String?): Boolean {
+            if (text.isNullOrBlank()) return false
+            for (k in PROMO_TIP_KEYS) if (text.contains(k)) return true
+            return false
+        }
+
+        private fun installRouteTipBubbleGuard(cl: ClassLoader) {
+            val bubble = H.cls(cl, "com.baidu.baidumaps.route.apollo.widget.RouteTipBubble") ?: return
+            val suppressed = java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(java.util.WeakHashMap<Any, Boolean>()))
+            H.hookAll(bubble, "setTips", "baidu_route_tip_set", XposedInterface.Hooker { chain ->
+                val list = chain.getArg(0) as? List<*>
+                val self = chain.thisObject
+                if (list != null && list.any { item -> isPromoRouteTip(item?.toString()) || isPromoRouteTip(extractTipText(item)) }) {
+                    if (self != null) suppressed.add(self)
+                    (self as? View)?.visibility = View.GONE
+                    return@Hooker null
+                }
+                if (self != null) suppressed.remove(self)
+                chain.proceed()
+            })
+            for (name in arrayOf("animShow", "pendingShow", "showAnim")) {
+                H.hookAll(bubble, name, "baidu_route_tip_$name", XposedInterface.Hooker { chain ->
+                    val self = chain.thisObject
+                    if (self != null && suppressed.contains(self)) {
+                        (self as? View)?.visibility = View.GONE
+                        return@Hooker null
+                    }
+                    chain.proceed()
+                })
+            }
+        }
+
+        private fun extractTipText(item: Any?): String? {
+            if (item == null) return null
+            if (item is CharSequence) return item.toString()
+            for (f in item.javaClass.declaredFields) {
+                if (f.type != String::class.java) continue
+                try {
+                    f.isAccessible = true
+                    val v = f.get(item) as? String
+                    if (!v.isNullOrBlank()) return v
+                } catch (_: Throwable) {}
+            }
+            return null
         }
 
         @JvmStatic

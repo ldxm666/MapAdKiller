@@ -50,6 +50,28 @@ public final class BaiduConfigRefreshTest {
         check(commute.binds==cb+1&&tools.binds==tb+1,"bulk remote change refreshes both consumers");
         cb=commute.binds;tb=tools.binds;Cfg.invalidate();
         check(commute.binds==cb+1&&tools.binds==tb+1,"bulk local restore refreshes both consumers");
+        values.put(Spec.K_TOOLS,true);
+        values.put(Spec.K_TOOL+"IP广场",false);
+        values.put(Spec.K_TOOL+"骑行",false);
+        values.put(Spec.K_TOOL+"骑行路线",true);
+        Cfg.invalidate();
+        check(!BaiduHooks.toolVisible("IP广场")&&!BaiduHooks.toolItemVisible(" ＩＰ广场 "),"home and More use the same IP plaza switch");
+        check(!BaiduHooks.toolVisible("骑行")&&BaiduHooks.toolItemVisible("骑行路线"),"exact tool labels do not share the short-name preference");
+        values.put(Spec.K_TOOL+"IP广场",true);Cfg.invalidate();
+        check(BaiduHooks.toolItemVisible("IP 广场"),"IP plaza can be restored through its switch");
+        check(Arrays.asList(Spec.toolLabels()).containsAll(Arrays.asList("骑手地图","看新车","皮肤")),"observed directory entries have switches");
+        // Unset TOOLS_DEFAULT_OFF keys must default hidden (regression for 1-arg Cfg.visible bug)
+        values.remove(Spec.K_TOOL+"旅游");
+        values.remove(Spec.K_TOOL+"美食团购");
+        values.remove(Spec.K_TOOL+"订单");
+        values.remove(Spec.K_TOOL+"足迹");
+        values.remove(Spec.K_TOOL+"全民共建");
+        values.remove(Spec.K_TOOL+"IP广场");
+        Cfg.invalidate();
+        check(!BaiduHooks.toolItemVisible("旅游")&&!BaiduHooks.toolItemVisible("美食团购")&&!BaiduHooks.toolItemVisible("订单"),"unset TOOLS_DEFAULT_OFF items stay hidden in More");
+        check(!BaiduHooks.toolItemVisible("足迹")&&!BaiduHooks.toolItemVisible("全民共建"),"unset default-off More items stay hidden");
+        check(BaiduHooks.toolItemVisible("IP广场"),"unset default-on tool remains visible");
+        check(!Spec.defaultVisible(Spec.K_MINE_SKIN_PROMOTION),"mine_skin_promotion defaults false");
         System.out.println("BaiduConfigRefreshTest: "+checks+" assertions passed");
     }
 }

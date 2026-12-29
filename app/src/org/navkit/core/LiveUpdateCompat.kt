@@ -183,6 +183,7 @@ class LiveUpdateCompat private constructor() {
                     .setContentText(state.detail)
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
+                    .setColor(resolveAccentColor(state))
                     .setColorized(false)
                     .setGroupSummary(false)
                     .setCategory(source.category ?: Notification.CATEGORY_NAVIGATION)
@@ -206,8 +207,7 @@ class LiveUpdateCompat private constructor() {
                 }
 
                 // Android 16+ (API 36) promoted ongoing & short critical text via reflection
-                invokeBuilderBoolean(builder, "setRequestPromotedOngoing", true)
-                invokeBuilderCharSequence(builder, "setShortCriticalText", state.chipText)
+                requestPromotion(builder, state)
 
                 // Android 16+ Notification.ProgressStyle + Segment via reflection
                 val progressStyleAttached = attachProgressStyle(builder, state)
@@ -249,13 +249,20 @@ class LiveUpdateCompat private constructor() {
         private fun resolveAccentColor(state: NavigationNotificationParser.NavigationState): Int {
             return try {
                 if (state.accentColorHex.isNotBlank()) {
-                    Color.parseColor(state.accentColorHex)
+                    val color = Color.parseColor(state.accentColorHex) or 0xff000000.toInt()
+                    if (LiveActivityPlatform.nativeSurface() == "三星 Now Bar" && Color.luminance(color) > 0.7f)
+                        COLOR_PROGRESS else color
                 } else {
                     COLOR_PROGRESS
                 }
             } catch (_: Throwable) {
                 COLOR_PROGRESS
             }
+        }
+
+        internal fun requestPromotion(builder: Notification.Builder, state: NavigationNotificationParser.NavigationState) {
+            invokeBuilderBoolean(builder, "setRequestPromotedOngoing", true)
+            if (state.chipText.isNotBlank()) invokeBuilderCharSequence(builder, "setShortCriticalText", state.chipText)
         }
 
         internal fun attachProgressStyle(

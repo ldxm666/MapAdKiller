@@ -83,7 +83,9 @@ class App private constructor() : XposedServiceHelper.OnServiceListener {
             val s = service
             if (s != null && key != null) {
                 try {
-                    return s.getRemotePreferences(Cfg.GROUP).getBoolean(key, def)
+                    val prefs = s.getRemotePreferences(Cfg.GROUP)
+                    val stored = if (prefs.contains(key)) key else Spec.legacyToolKey(key) ?: key
+                    return prefs.getBoolean(stored, def)
                 } catch (ignored: Throwable) {
                 }
             }

@@ -29,7 +29,8 @@ public class AmapCardRulesTest {
                 JSONObject terminal=new JSONObject(frame.toString()).put("isDone",true).put("session_id","session").put("hasMore",true);
                 JSONObject end=AmapData.stream(terminal,s);
                 check(end!=null&&end.getBoolean("isDone")&&end.getString("session_id").equals("session"),"completion retained");
-                check(end.getBoolean("hasMore"),"server pagination retained for every switch combination");
+                boolean expectMore=s.enabled(Config.K_FEED_BOARD)||s.enabled(Config.K_FEED_CONTENT);
+                check(end.getBoolean("hasMore")==expectMore,"terminal pagination closed when paged feed cards are off bits="+bits+" i="+i);
                 check(terminal.getJSONObject("component").has("extraInfo"),"original stream not mutated");
             }
             cards.put(new JSONObject().put("card_name","frequentLocations"));
@@ -60,6 +61,12 @@ public class AmapCardRulesTest {
         check(AmapCardRules.key(new JSONObject().put("description","weather activity coupon").put("cardName","NavigationCard"))==null,"arbitrary content never used as identity");
         String other="{\"data\":{\"cardList\":[{\"dataType\":\"hourlyWeather\"}]}}";
         check(AmapCardRules.cached(other,off).equals(other),"non-home storage preserved");
+        check(Config.K_FEED_FESTIVAL.equals(AmapCardRules.key("QS年终彩蛋卡")),"observed year-end card identity classified");
+        JSONObject mixed=new JSONObject().put("name","taxiQS").put("component",new JSONObject().put("extra_info",new JSONObject().put("cardName","taxiQSMarket")));
+        check(Config.K_TAXI_HOME_PROMOTION.equals(AmapCardRules.key(mixed)),"nested marketing identity overrides the generic taxi slot");
+        Options taxiOnly=new Options();
+        taxiOnly.values.put(Config.K_TAXI_HOME_PROMOTION,false);
+        check(AmapCardRules.visible(new JSONObject().put("cardName","taxiQS"),taxiOnly)&&!AmapCardRules.visible(mixed,taxiOnly),"taxi service survives when coupon is hidden");
         sequenceRegression();
         scopeRegression();
         System.out.println("PASS AmapCardRulesTest checks="+checks);
@@ -82,6 +89,7 @@ public class AmapCardRulesTest {
         Options weather=new Options();
         weather.values.put(Config.K_FEED_BOARD,false);weather.values.put(Config.K_FEED_CONTENT,false);
         weather.values.put(Config.K_FEED_FESTIVAL,false);weather.values.put(Config.K_TAXI_CARD,false);
+        weather.values.put(Config.K_TAXI_HOME_PROMOTION,false);
         String[] names={"", "", "", "navContinuation", "frequentLocations", "taxiQS", "hourlyWeather", "taxiQSMarket", ""};
         Map<Integer,JSONObject> waiting=new TreeMap<>();int next=1;boolean rendered=false;
         for(int i=0;i<names.length;i++){
@@ -93,12 +101,14 @@ public class AmapCardRulesTest {
             String original=frame.toString();JSONObject out=AmapData.stream(frame,weather);
             check(out!=null,"no sequence hole at "+(i+1));
             check(out.getInt("seq")==i+1&&out.getString("task_id").equals("fixture-task"),"transport identity unchanged");
-            check(out.getBoolean("is_done")== (i==8)&&out.getBoolean("has_more")&&out.getInt("next_page_num")==2,"transport flags unchanged");
+            check(out.getBoolean("is_done")==(i==8)&&out.getBoolean("has_more")==(i!=8)&&out.getInt("next_page_num")==2,"transport flags close pagination only at terminal");
             check(out.getJSONObject("component").getString("id").equals("component-"+i),"component id unchanged");
             check(out.getJSONObject("component").getJSONObject("extra_info").getInt("card_pos")==i,"component metadata unchanged");
             if(i==5||i==7){
                 JSONObject empty=out.getJSONObject("component");
                 check(!empty.has("data")&&empty.getString("type").equals("markdown")&&empty.getString("text").isEmpty()&&empty.getBoolean("is_done"),"hidden taxi is empty completed component");
+            }else if(i==8){
+                check(!out.getBoolean("has_more")&&out.getJSONObject("component").getString("type").equals("markdown"),"terminal clears has_more without dropping component");
             }else check(out==frame,"visible/control packets are passed through byte-for-byte");
             check(original.equals(frame.toString()),"cached source not mutated");
             waiting.put(out.getInt("seq"),out);

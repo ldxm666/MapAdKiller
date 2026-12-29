@@ -34,6 +34,15 @@ class LearnedProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val out = Bundle()
         try {
+            if (method == AmapToolDiscovery.METHOD) {
+                val ctx = context ?: return out
+                val pkg = org.navkit.core.EmbeddedSettingsPolicy.AMAP
+                if (extras != null && callingPackage == pkg &&
+                    ctx.packageManager.getPackageUid(pkg, 0) == android.os.Binder.getCallingUid()) {
+                    out.putBoolean("saved", AmapToolDiscovery.persist(ctx, extras))
+                }
+                return out
+            }
             if (method == org.navkit.core.ModuleLiveUpdate.METHOD) {
                 val ctx = context ?: return out
                 val pkg = callingPackage ?: return out

@@ -114,10 +114,19 @@ public final class BaiduPoiAdsTest {
                 "phoenix_dom_travelguide", "travelguide",
                 "phoenix_dom_poilocalrec", "poilocalrec",
                 "hotelbookingsuite", "hotelnearbyhotsale2",
-                "ctservicecardnew", "carcouponsnew"}) {
+                "ctservicecardnew", "carcouponsnew", "cardcoupon",
+                "hotelnewuserplan", "hotelfloatrecommend", "hotellottiecard"}) {
             check(hidden.contains(expected), "hiddenCards contains " + expected + " when poi_hotel_info=false");
             check(BaiduPoiAds.shouldDropCard(expected), "shouldDropCard(" + expected + ") when poi_hotel_info=false");
         }
+        check(!BaiduPoiAds.shouldDropCard("hotelbookingv2") && !BaiduPoiAds.shouldDropCard("hotelinfo"),
+                "hotel own room booking cards preserved");
+        check(BaiduRoute.isPromoRouteTip("一键打车 立享优惠"), "POI taxi tip bubble detected");
+        check(!BaiduRoute.isPromoRouteTip("前方500米右转"), "normal navigation tip preserved");
+        String yfSample = "var x=1;Object.keys(i).length>0&&\"hotel_accurate\"===i.container_name&&(i.container_name=\"hotel_reduce_accurate\");this.data.set(\"accurateCard\",i);";
+        String yfPatched = BaiduPageScripts.filterRouteYfPage(yfSample);
+        check(!yfPatched.equals(yfSample) && yfPatched.contains("hotel_reduce_accurate") && yfPatched.contains("i={}"),
+                "BMNavTalosYFPage strips hotel_accurate / hotel_reduce_accurate bargain card");
         check(BaiduPoiAds.ALLOWED_CARDS.contains("ugcbgccard"), "ugcbgccard in ALLOWED_CARDS");
         check(BaiduPoiAds.isCardAllowed("ugcbgccard"), "isCardAllowed(ugcbgccard)");
         check(BaiduPoiAds.isCardAllowed("phoenix_dom_ugcbgccard"), "isCardAllowed(phoenix_dom_ugcbgccard)");

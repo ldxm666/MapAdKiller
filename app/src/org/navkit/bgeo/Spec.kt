@@ -107,6 +107,7 @@ class Spec private constructor() {
         /** Separate render-loop cards; never alter shared phoneInfo.gk or server data. */
         const val K_MINE_OPS = "mine_ops"
         const val K_MINE_AD = "mine_ad"
+        const val K_MINE_SKIN_PROMOTION = "mine_skin_promotion"
         /** 右上角红色「签到 / 领现金」悬浮按钮 */
         const val K_MINE_SIGN = "mine_sign"
 
@@ -182,7 +183,7 @@ class Spec private constructor() {
             // 首页工具面板紧凑排列：默认**关**。上一版把父容器高度压塌过（图标被裁、压到下一行），
             // 真机确认干净之前不上线。
             if (K_HOME_TOOLS_COMPACT == key || org.navkit.core.AppSlimmer.K_SLIM_AUTO == key || Cfg.K_DEBUG == key) return false
-            if (K_AI_NOW == key || K_POI_HOTEL_INFO == key) return false
+            if (K_AI_NOW == key || K_POI_HOTEL_INFO == key || K_MINE_SKIN_PROMOTION == key) return false
             if (key != null && key.startsWith(K_TOOL)) {
                 return !TOOLS_DEFAULT_OFF.contains(key.substring(K_TOOL.length))
             }
@@ -314,11 +315,23 @@ class Spec private constructor() {
                 "道路救援", "充电桩地图", "停车场地图", "旅游", "美食团购",
                 "休闲娱乐", "全民共建", "低碳星球", "足迹", "收藏",
                 "语音包", "运动", "度小满借钱", "极速借款", "借钱",
-                "出行保", "红包卡券", "订单"
+                "出行保", "红包卡券", "订单", "IP广场",
+                "骑手地图", "开始跑步", "跑步路线", "货车行程", "骑行路线",
+                "看新车", "高价卖车", "爱车估值", "我的店铺", "跑腿", "我的旅程", "皮肤",
+                "看好房", "语音玩法", "发起护航", "玩转地图", "马克地图", "出游攻略", "街景打卡",
+                "电影院", "地点报错", "驾驶培训", "新增地点", "旅游攻略", "高铁游", "丽人美发", "拍照赚钱"
         )
 
         /** hook 侧发现、经广播回报上来的额外格子文案（设置页合并展示） */
         private val DISCOVERED = java.util.LinkedHashSet<String>()
+
+        @JvmStatic
+        fun toolLabel(title: String?): String? = when (val name = title?.trim()) {
+            null, "" -> null
+            "公交地铁" -> "公共交通"
+            "ＩＰ广场", "IP 广场" -> "IP广场"
+            else -> name
+        }
 
         /** 追加发现到的宫格文案；返回是否有变化（有变化需要让 CATS 缓存失效） */
         @JvmStatic
@@ -327,9 +340,8 @@ class Spec private constructor() {
             synchronized(Spec::class.java) {
                 var changed = false
                 for (s in labels) {
-                    if (s == null) continue
-                    val t = s.trim { it <= ' ' }
-                    if (t.length == 0 || t.length > 12) continue
+                    val t = toolLabel(s) ?: continue
+                    if (t.length > 32 || t.any(Char::isISOControl)) continue
                     if (DISCOVERED.add(t)) changed = true
                 }
                 if (changed) CATS = null   // 让设置页下次重建分类时带上新文案
@@ -450,7 +462,8 @@ class Spec private constructor() {
                                 Row(K_MINE_VOICE, "热门语音", null, false),
                                 Row(K_MINE_CAR, "我的车", null, false), Row(K_MINE_CARNAV, "导航车标（区块）", null, false),
                                 Row(K_MINE_BUILD, "全民共建 / 反馈中心", null, false), Row(K_MINE_SPORT, "百度运动", null, false),
-                                Row(K_MINE_GRID, "顶部图标宫格", null, false))),
+                                Row(K_MINE_GRID, "顶部图标宫格", null, false),
+                                Row(K_MINE_SKIN_PROMOTION, "我的页皮肤推广浮层", null, false))),
                         Cat(CAT_BAR, "底栏", "打开 = 显示该标签，关闭 = 去除隐藏（剩余入口均分）。", bar.requireNoNulls()),
                         Cat(CAT_DIAG, "特殊功能", "百度 22.3.0 适配；所有扩展控制、后台省电、应用瘦身与诊断统一在此。后台项：打开 = 允许运行，关闭 = 拦截省电，改动后需强停重开百度。", arrayOf<Row>(
                                 Row(Cfg.K_PUSH_HARD_OFF, "推送长连接（硬档）", "打开 = 允许推送长连接；关闭 = 彻底拦截以省电。", false, true),
@@ -501,7 +514,7 @@ class Spec private constructor() {
             if (isCommuteChild(key) && !r.visible(K_HC)) return false
             if ((K_WX_MAP == key || K_WX_CARD == key || K_AI_NOW == key) && !r.visible(K_WEATHER)) return false
             if ((K_FEED_CHIPS == key || K_FEED_QUALITY == key) && !r.visible(K_FEED)) return false
-            if (key.startsWith("mine_") && K_MINE_APPLY != key && !r.visible(K_MINE_APPLY)) return true
+            if (key.startsWith("mine_") && K_MINE_APPLY != key && K_MINE_SKIN_PROMOTION != key && !r.visible(K_MINE_APPLY)) return true
             if ((K_TAB + TABS[0]) == key) return true
             return r.visible(key)
         }

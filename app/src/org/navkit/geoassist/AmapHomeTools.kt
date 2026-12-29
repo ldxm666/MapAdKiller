@@ -78,9 +78,9 @@ object AmapHomeTools {
             if (probe.pathMatch != true) { stop("path_mismatch"); return }
             val tree = api.getMethod("getDomTree").invoke(context)
             if (tree == null) { retry("tree_missing"); return }
-            // AjxDomTree.g performs exact attribute equality against its registered nodes.
-            val tool = tree.javaClass.getMethod("g", String::class.java, String::class.java)
-                    .invoke(tree, "id", "toolBoxContainer") as? View
+            // AjxDomTree's (String, String) -> View attribute lookup was `g` on 17.02 and `i` on 17.06.
+            val findByAttr = findViewByAttrMethod(tree.javaClass) ?: run { stop("tree_lookup_missing"); return }
+            val tool = findByAttr.invoke(tree, "id", "toolBoxContainer") as? View
             if (tool == null) { retry("root_missing"); return }
             val property = tool.javaClass.getMethod("getProperty").invoke(tool) ?: run { stop("property_missing"); return }
             val node = property.javaClass.getMethod("getNode").invoke(property) ?: run { stop("node_missing"); return }
@@ -131,6 +131,18 @@ object AmapHomeTools {
             probe.report("exception_${error.javaClass.simpleName}", attempt)
             H.log("event=home_tools_cell_failed type=${error.javaClass.simpleName}")
         }
+    }
+
+    private fun findViewByAttrMethod(treeClass: Class<*>): java.lang.reflect.Method? {
+        for (method in treeClass.methods) {
+            if (java.lang.reflect.Modifier.isStatic(method.modifiers)) continue
+            val params = method.parameterTypes
+            if (params.size == 2 && params[0] == String::class.java && params[1] == String::class.java &&
+                    View::class.java.isAssignableFrom(method.returnType)) {
+                return method
+            }
+        }
+        return null
     }
 
     private fun attribute(node: Any, key: String): Any? =

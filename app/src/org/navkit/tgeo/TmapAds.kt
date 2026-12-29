@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Rect
 import android.view.View
 import io.github.libxposed.api.XposedInterface
+import org.navkit.core.VisibleCardFilter
 
 /**
  * 腾讯地图 11.9.0 全链路纯广告 / 运营弹窗默认去除（无开关，始终生效）。
@@ -49,7 +50,143 @@ object TmapAds {
         installPoiDetailAds(cl)
         installGlobalPopupGuard(cl)
         installHomeBannerItem(cl)
+        installPoiShakeShare(cl)
+        installSearchHotwordGuard(cl)
+        val resume = H.method(Activity::class.java, "onResume")
+        H.hook(resume, "tmap_promo_card_views") { chain ->
+            val result = chain.proceed()
+            (chain.getThisObject() as? Activity)?.let(promoCards::bind)
+            result
+        }
     }
+
+    private const val DEFAULT_SEARCH_HINT = "搜索地点"
+    private val CLEAN_SEARCH_HINTS = setOf("搜索地点", "搜地点", "搜索地点、公交、地铁", "查找地点、公交、地铁")
+
+    @JvmStatic
+    fun isPromoSearchHint(text: String?, vlData: String?, actionType: String?, reportId: String?): Boolean {
+        if (!vlData.isNullOrBlank() || !actionType.isNullOrBlank() || !reportId.isNullOrBlank()) return true
+        val t = text?.trim().orEmpty()
+        return t.isNotEmpty() && t !in CLEAN_SEARCH_HINTS
+    }
+
+    private fun sanitizeSearchHint(hint: Any?): Boolean {
+        if (hint == null) return false
+        val text = H.call(hint, "getText") as? String
+        val vlData = H.call(hint, "getVlData") as? String
+        val actionType = H.call(hint, "getActionType") as? String
+        val reportId = H.call(hint, "getReportId") as? String
+        if (!isPromoSearchHint(text, vlData, actionType, reportId)) return false
+        try { hint.javaClass.getMethod("setText", String::class.java).invoke(hint, DEFAULT_SEARCH_HINT) } catch (_: Throwable) {}
+        for (setter in arrayOf("setVlData", "setVlSource", "setActionType", "setReportId", "setTouchKey", "setTraceId")) {
+            try { hint.javaClass.getMethod(setter, String::class.java).invoke(hint, "") } catch (_: Throwable) {}
+        }
+        try {
+            val typeCls = hint.javaClass.getMethod("getType").returnType
+            if (typeCls.isEnum) {
+                val constants = typeCls.enumConstants
+                val textType = constants?.firstOrNull {
+                    val n = it.toString().uppercase(java.util.Locale.US)
+                    n.contains("TEXT") || n.contains("NORMAL") || n.contains("DEFAULT")
+                }
+                if (textType != null) {
+                    hint.javaClass.getMethod("setType", typeCls).invoke(hint, textType)
+                }
+            }
+        } catch (_: Throwable) {}
+        Diag.hit("tmap_search_hotword_blocked")
+        return true
+    }
+
+    private fun installSearchHotwordGuard(cl: ClassLoader) {
+        val box = H.cls(cl, "com.tencent.map.common.view.SearchInputContainer") ?: return
+        val hintData = H.cls(cl, "com.tencent.map.common.view.SearchInputContainer\$HintData") ?: return
+        val hook = XposedInterface.Hooker { chain ->
+            val hint = chain.getArg(0)
+            if (sanitizeSearchHint(hint)) {
+                val args = chain.getArgs().toTypedArray()
+                if (args.size >= 2 && args[1] is Boolean) args[1] = java.lang.Boolean.FALSE
+                return@Hooker chain.proceed(args)
+            }
+            chain.proceed()
+        }
+        H.hookSig(box, "setHint", "tmap_search_hint_set", hook, hintData, java.lang.Boolean.TYPE)
+        H.hookSig(box, "updateTextHint", "tmap_search_hint_text", hook, hintData, java.lang.Boolean.TYPE)
+        H.hookSig(box, "updateVLHint", "tmap_search_hint_vl", XposedInterface.Hooker { chain ->
+            val hint = chain.getArg(0)
+            if (sanitizeSearchHint(hint)) {
+                try {
+                    val updateText = H.method(box, "updateTextHint", hintData, java.lang.Boolean.TYPE)
+                    updateText?.invoke(chain.getThisObject(), hint, java.lang.Boolean.FALSE)
+                } catch (_: Throwable) {}
+                return@Hooker null
+            }
+            chain.proceed()
+        }, hintData, java.lang.Boolean.TYPE)
+    }
+
+    private val promoCards = VisibleCardFilter(
+        VisibleCardFilter.Rule(Spec.K_HOME_BANNER, setOf("新人福利"), setOf("点击领取今日福利")) {
+            Cfg.visible(Spec.K_HOME_BANNER)
+        },
+        VisibleCardFilter.Rule(Spec.K_POI_AI_PROMPT, setOf("地名有什么来历吗？", "地名有什么来历吗?", "Ai+ 叮当在线，随时解答！", "叮当在线，随时解答！")) {
+            Cfg.visible(Spec.K_POI_AI_PROMPT)
+        },
+        VisibleCardFilter.Rule("mine_login_points_subtitle", setOf("前往积分中心领取奖励", "积分、打车券、惊喜升舱、热门皮肤，等你领！"),
+            distinctSectionLabels = setOf("立即登录")) { false },
+        log = H::log
+    )
+
+    private fun ownClass(cl: ClassLoader, name: String, dynamicOnly: Boolean): Class<*>? {
+        val c = H.cls(cl, name) ?: return null
+        return if (!dynamicOnly || c.classLoader === cl) c else null
+    }
+
+    private fun installPoiShakeShare(cl: ClassLoader, dynamicOnly: Boolean = false): Int {
+        val container = H.cls(cl, "com.tencent.kuikly.core.base.ViewContainer")
+        val block = H.cls(cl, "kotlin.jvm.functions.Function1")
+        val condition = H.cls(cl, "com.tencent.kuikly.core.directives.ConditionView")
+        val hook = XposedInterface.Hooker { chain ->
+            if (Cfg.visible(Spec.K_POI_SHAKE_SHARE)) chain.proceed() else null
+        }
+        var count = 0
+        if (container != null && block != null) {
+            val poiBtn = ownClass(cl, "com.tencent.map.kuiklyPoi.components.TapBleShareButtonKt", dynamicOnly)
+            val m = H.method(poiBtn, "a", container, block)
+            if (m != null && m.returnType == Void.TYPE && H.hook(m, "tmap_poi_shake_share", hook)) count++
+        }
+        val inline = ownClass(cl, "com.tencent.map.kuiklyPoi.components.MapComponentsView\$renderTapBleButton\$1\$2", dynamicOnly)
+        if (inline != null && condition != null) {
+            for (name in arrayOf("invoke", "c")) {
+                val m = H.method(inline, name, condition)
+                if (m != null && m.returnType == Void.TYPE && H.hook(m, "tmap_poi_shake_inline_$name", hook)) count++
+            }
+        }
+        count += installRouteShakeShare(cl, dynamicOnly)
+        return count
+    }
+
+    private fun installRouteShakeShare(cl: ClassLoader, dynamicOnly: Boolean): Int {
+        val routeBtn = ownClass(cl, "com.tencent.map.route.components.common.TapBleShareButtonKt", dynamicOnly) ?: return 0
+        val hook = XposedInterface.Hooker { chain ->
+            if (Cfg.visible(Spec.K_POI_SHAKE_SHARE)) chain.proceed() else null
+        }
+        var count = 0
+        for (m in routeBtn.declaredMethods) {
+            if (m.name == "TapBleShareButtonView" && m.returnType == Void.TYPE && m.parameterTypes.size == 2) {
+                if (H.hook(m, "tmap_route_shake_share", hook)) count++
+            }
+        }
+        return count
+    }
+
+    @JvmStatic
+    fun installPoiDynamic(cl: ClassLoader): Int =
+        installPoiDetailAds(cl, dynamicOnly = true) + installPoiShakeShare(cl, dynamicOnly = true)
+
+    @JvmStatic
+    fun installRouteDynamic(cl: ClassLoader): Int =
+        installRouteAds(cl, dynamicOnly = true) + installRouteShakeShare(cl, dynamicOnly = true)
 
     /** #82-1：骑手导航悬浮任务条 + 「VIP 领音乐会员」活动浮标。 */
     private fun installRiderNavAds(cl: ClassLoader) {
@@ -138,34 +275,37 @@ object TmapAds {
     }
 
     /** #82-2：骑手/驾车/公交路线页推广横幅、彩蛋、金币浮层与底部「顺路赚钱」。 */
-    private fun installRouteAds(cl: ClassLoader) {
-        swallowAll(cl, "com.tencent.map.route.components.operation.OperationBannerViewKt",
-            "operationBannerView", "tmap_route_op_banner")
-        swallowAll(cl, "com.tencent.map.route.components.operation.OperationEggViewKt",
-            "operationEggView", "tmap_route_op_egg")
-        swallowAll(cl, "com.tencent.map.route.components.operation.RiderCoinSplashOverlayKt",
-            "riderCoinSplashOverlay", "tmap_route_coin_splash")
-        swallowAll(cl, "com.tencent.map.route.components.common.HistoryRoutes.bus.BannerView.BusOperationBannerViewKt",
-            "BusOperationBanner", "tmap_route_bus_op_banner")
-        swallowAll(cl, "com.tencent.map.route.components.common.HistoryRoutes.bus.BannerView.BusBannerViewKt",
-            "BusBanner", "tmap_route_bus_banner")
+    private fun installRouteAds(cl: ClassLoader, dynamicOnly: Boolean = false): Int {
+        var count = 0
+        count += swallowAll(cl, "com.tencent.map.route.components.operation.OperationBannerViewKt",
+            "operationBannerView", "tmap_route_op_banner", dynamicOnly)
+        count += swallowAll(cl, "com.tencent.map.route.components.operation.OperationEggViewKt",
+            "operationEggView", "tmap_route_op_egg", dynamicOnly)
+        count += swallowAll(cl, "com.tencent.map.route.components.operation.RiderCoinSplashOverlayKt",
+            "riderCoinSplashOverlay", "tmap_route_coin_splash", dynamicOnly)
+        count += swallowAll(cl, "com.tencent.map.route.components.common.HistoryRoutes.bus.BannerView.BusOperationBannerViewKt",
+            "BusOperationBanner", "tmap_route_bus_op_banner", dynamicOnly)
+        count += swallowAll(cl, "com.tencent.map.route.components.common.HistoryRoutes.bus.BannerView.BusBannerViewKt",
+            "BusBanner", "tmap_route_bus_banner", dynamicOnly)
 
-        val opMgr = H.cls(cl, "com.tencent.map.route.components.operation.OperationManager")
-        if (opMgr != null) {
-            H.hookAll(opMgr, "peekBannerCache", "tmap_route_op_cache", H.VOID)
+        val opMgr = ownClass(cl, "com.tencent.map.route.components.operation.OperationManager", dynamicOnly)
+        if (opMgr != null && (!dynamicOnly || opMgr.declaredMethods.any { it.name == "peekBannerCache" })) {
+            count += H.hookAll(opMgr, "peekBannerCache", "tmap_route_op_cache", H.VOID)
         }
 
-        val actMgr = H.cls(cl, "com.tencent.map.operation.model.OperationActivityManager")
-        val actCb = H.cls(cl, "com.tencent.map.operation.model.OperationActivityManager\$b")
-        if (actMgr != null && actCb != null) {
-            H.hookSig(actMgr, "a", "tmap_op_activity_mgr", H.VOID,
-                Context::class.java, Integer.TYPE, actCb)
+        if (!dynamicOnly) {
+            val actMgr = H.cls(cl, "com.tencent.map.operation.model.OperationActivityManager")
+            val actCb = H.cls(cl, "com.tencent.map.operation.model.OperationActivityManager\$b")
+            if (actMgr != null && actCb != null) {
+                if (H.hookSig(actMgr, "a", "tmap_op_activity_mgr", H.VOID,
+                        Context::class.java, Integer.TYPE, actCb)) count++
+            }
         }
 
         // 路线底栏：移除「顺路赚钱 / 任务大厅」项并关闭角标
-        val bar = H.cls(cl, "com.tencent.map.route.components.common.FloatingBarView")
+        val bar = ownClass(cl, "com.tencent.map.route.components.common.FloatingBarView", dynamicOnly)
         if (bar != null) {
-            H.hookSig(bar, "setSecondaryItems", "tmap_route_floating_items",
+            if (H.hookSig(bar, "setSecondaryItems", "tmap_route_floating_items",
                 object : XposedInterface.Hooker {
                     override fun intercept(chain: XposedInterface.Chain): Any? {
                         val raw = chain.getArg(0) as? List<*> ?: return chain.proceed()
@@ -185,39 +325,70 @@ object TmapAds {
                         Diag.count("route_toolbar_ad", raw.size, removed)
                         return chain.proceed(arrayOf<Any?>(kept))
                     }
-                }, java.util.List::class.java)
-            H.hookSig(bar, "setShowRiderTaskHallNewBadge", "tmap_route_task_badge",
+                }, java.util.List::class.java)) count++
+            if (H.hookSig(bar, "setShowRiderTaskHallNewBadge", "tmap_route_task_badge",
                 object : XposedInterface.Hooker {
                     override fun intercept(chain: XposedInterface.Chain): Any? =
                         chain.proceed(arrayOf<Any?>(java.lang.Boolean.FALSE))
-                }, java.lang.Boolean.TYPE)
+                }, java.lang.Boolean.TYPE)) count++
         }
+        return count
     }
 
     @JvmStatic
     fun shouldBlockPoiSpecialGoods(): Boolean = !Cfg.visible(Spec.K_POI_SPECIAL_GOODS)
 
-    /** #82-3：地点详情页推广模块（活动 / 周边出行 / 打卡领礼 / 特惠商品 / 精选笔记 / 航拍与放烟花）。 */
-    private fun installPoiDetailAds(cl: ClassLoader) {
+    /** #82-3：地点详情页推广模块（活动 / 周边出行 / 打卡领礼 / 特惠商品 / 酒店订房 / 精选笔记 / 航拍与放烟花）。 */
+    private fun installPoiDetailAds(cl: ClassLoader, dynamicOnly: Boolean = false): Int {
         val p = "com.tencent.map.kuiklyPoi.pages.poidetail.components."
-        swallowAll(cl, p + "render.RenderNearbyActivityKt", "a", "tmap_poi_nearby_act")
-        swallowAll(cl, p + "render.RenderRecentActivityKt", "a", "tmap_poi_recent_act")
-        swallowAll(cl, p + "render.RenderPoiAroundMobilityKt", "a", "tmap_poi_around_mob")
-        swallowAll(cl, p + "render.RenderPoiCheckinGiftKt", "a", "tmap_poi_checkin_gift")
-        val specialGoods = H.cls(cl, p + "render.RenderPoiSpecialGoodsKt")
-        if (specialGoods != null) {
-            H.hookAll(specialGoods, "a", "tmap_poi_special_goods", object : XposedInterface.Hooker {
-                override fun intercept(chain: XposedInterface.Chain): Any? {
-                    if (!shouldBlockPoiSpecialGoods()) return chain.proceed()
-                    Diag.hit("tmap_poi_special_goods")
-                    return null
-                }
-            })
+        var count = 0
+        count += swallowAll(cl, p + "render.RenderNearbyActivityKt", "a", "tmap_poi_nearby_act", dynamicOnly)
+        count += swallowAll(cl, p + "render.RenderRecentActivityKt", "a", "tmap_poi_recent_act", dynamicOnly)
+        count += swallowAll(cl, p + "render.RenderPoiAroundMobilityKt", "a", "tmap_poi_around_mob", dynamicOnly)
+        count += swallowAll(cl, p + "render.RenderPoiCheckinGiftKt", "a", "tmap_poi_checkin_gift", dynamicOnly)
+        val specialHook = object : XposedInterface.Hooker {
+            override fun intercept(chain: XposedInterface.Chain): Any? {
+                if (!shouldBlockPoiSpecialGoods()) return chain.proceed()
+                Diag.hit("tmap_poi_special_goods")
+                return null
+            }
         }
-        swallowAll(cl, p + "noteList.PoiDetailNoteViewKt", "PoiDetailNoteView", "tmap_poi_note_view")
-        swallowAll(cl, p + "noteList.PoiDetailNoteGridViewKt", "a", "tmap_poi_note_grid")
-        swallowAll(cl, p + "headerView.views.FireworksViewKt", "a", "tmap_poi_fireworks")
-        swallowAll(cl, p + "headerView.OnMapLongClickHeaderViewKt", "a", "tmap_poi_longclick_promo")
+        val specialGoods = ownClass(cl, p + "render.RenderPoiSpecialGoodsKt", dynamicOnly)
+        if (specialGoods != null) count += H.hookAll(specialGoods, "a", "tmap_poi_special_goods", specialHook)
+        val hotelOrder = ownClass(cl, p + "HotelOrderViewKt", dynamicOnly)
+        if (hotelOrder != null) count += H.hookAll(hotelOrder, "a", "tmap_poi_hotel_order", specialHook)
+        val noteView = ownClass(cl, p + "noteList.PoiDetailNoteViewKt", dynamicOnly)
+        if (noteView != null) {
+            for (m in noteView.declaredMethods) {
+                if ((m.name == "PoiDetailNoteView" || m.name == "a") && m.returnType == Void.TYPE) {
+                    if (H.hook(m, "tmap_poi_note_view_${m.name}", object : XposedInterface.Hooker {
+                        override fun intercept(chain: XposedInterface.Chain): Any? {
+                            Diag.hit("tmap_poi_note_view")
+                            return null
+                        }
+                    })) count++
+                }
+            }
+        }
+        val aiCard = ownClass(cl, p + "AIdingdang.AIAssistantCardKt", dynamicOnly)
+        if (aiCard != null) {
+            val aiHook = XposedInterface.Hooker { chain ->
+                if (Cfg.visible(Spec.K_POI_AI_PROMPT)) chain.proceed()
+                else {
+                    Diag.hit("tmap_poi_ai_assistant_card")
+                    null
+                }
+            }
+            for (m in aiCard.declaredMethods) {
+                if ((m.name == "a" || m.name == "b") && m.returnType == Void.TYPE && m.parameterTypes.size == 2) {
+                    if (H.hook(m, "tmap_poi_ai_card_${m.name}", aiHook)) count++
+                }
+            }
+        }
+        count += swallowAll(cl, p + "noteList.PoiDetailNoteGridViewKt", "a", "tmap_poi_note_grid", dynamicOnly)
+        count += swallowAll(cl, p + "headerView.views.FireworksViewKt", "a", "tmap_poi_fireworks", dynamicOnly)
+        count += swallowAll(cl, p + "headerView.OnMapLongClickHeaderViewKt", "a", "tmap_poi_longclick_promo", dynamicOnly)
+        return count
     }
 
     /** #82-4：屏蔽启动全局推广弹窗（保留 poi_marker 与 app_icon 正常交互）。 */
@@ -239,12 +410,16 @@ object TmapAds {
     /** 首页 banner 数据绑定兜底（确保免 root 内置版无 geoassist 时同样生效）。 */
     private fun installHomeBannerItem(cl: ClassLoader) {
         val item = H.cls(cl, "com.tencent.map.ama.newhome.widget.HomeBannerItem") ?: return
-        H.hookAll(item, "setItemData", "tmap_home_banner_item", H.VOID)
+        H.hookAll(item, "setItemData", "tmap_home_banner_item", XposedInterface.Hooker { chain ->
+            if (Cfg.visible(Spec.K_HOME_BANNER)) chain.proceed() else null
+        })
     }
 
-    private fun swallowAll(cl: ClassLoader, className: String, methodName: String, tag: String) {
-        val cls = H.cls(cl, className) ?: return
-        H.hookAll(cls, methodName, tag, object : XposedInterface.Hooker {
+    private fun swallowAll(cl: ClassLoader, className: String, methodName: String, tag: String,
+                           dynamicOnly: Boolean = false): Int {
+        val cls = ownClass(cl, className, dynamicOnly) ?: return 0
+        if (dynamicOnly && cls.declaredMethods.none { it.name == methodName }) return 0
+        return H.hookAll(cls, methodName, tag, object : XposedInterface.Hooker {
             override fun intercept(chain: XposedInterface.Chain): Any? {
                 Diag.hit(tag)
                 return null

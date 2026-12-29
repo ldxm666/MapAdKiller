@@ -3994,6 +3994,24 @@ class MainActivity : Activity() {
         liveActivityCapsSub = capsSub
         capsCol.addView(capsSub, withTop(skin!!, 2))
         capsRow.addView(capsCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (LiveActivityPlatform.nativeSurface() != null) {
+            capsRow.setOnClickListener {
+                val pkg = embeddedHost ?: packageName
+                val action = runCatching {
+                    android.provider.Settings::class.java.getField("ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS")
+                        .get(null) as String
+                }.getOrDefault(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                val settings = Intent(action).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, pkg)
+                try {
+                    startActivity(settings)
+                } catch (_: android.content.ActivityNotFoundException) {
+                    runCatching {
+                        startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, pkg))
+                    }
+                }
+            }
+        }
         card.addView(capsRow)
 
         // 4) 发送测试实况通知
@@ -4051,7 +4069,14 @@ class MainActivity : Activity() {
             if (nativeSenderRow != null && (!enabled || !relay) && nativeSenderSub?.tag == true)
                 ModuleLiveUpdate.cancelAll(this)
             nativeSenderSub?.tag = enabled && relay
-            liveActivityCapsSub?.text = if (nativeSenderRow != null && native && extraStatus.isNullOrEmpty()) {
+            val nativeSurface = caps.nativeSurface
+            liveActivityCapsSub?.text = if (nativeSurface != null && extraStatus.isNullOrEmpty()) {
+                when {
+                    nativeSenderRow != null && !relay -> "$nativeSurface · 使用地图通知。可切换为由模块发送。"
+                    !caps.nativePromotedSupported -> "$nativeSurface · 点此打开系统通知设置，允许实时动态。"
+                    else -> "$nativeSurface · 系统已允许实时动态。实际展示由当前系统决定。"
+                }
+            } else if (nativeSenderRow != null && native && extraStatus.isNullOrEmpty()) {
                 when {
                     !relay -> "使用地图原通知，胶囊取决于地图的实时动态权限。"
                     !caps.nativePromotedSupported -> "请在系统设置中允许模块发送通知和实时动态。"

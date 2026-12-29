@@ -134,6 +134,10 @@ object Config {
      * 内容流/出行节一起"炸开"。新键只控制这一种 card type。
      */
     const val K_TAXI_CARD = "taxi_card"
+    const val K_TAXI_HOME_PROMOTION = "taxi_home_promotion"
+    const val K_PLACE_HOUSEKEEPER = "place_housekeeper"
+    const val K_ROUTE_SUBSCRIPTION = "route_subscription_card"
+    const val K_ROUTE_RED_PACKET = "route_red_packet_card"
     // 打车首页原生运营区块，与地图首页的「去哪里打车」卡片独立。true = 显示。
     const val K_TAXI_ACTIVITY = "taxi_home_activity"
     const val K_TAXI_COUPON = "taxi_home_coupon"
@@ -541,7 +545,10 @@ object Config {
         if (key == K_TAXI_ACTIVITY || key == K_TAXI_COUPON || key == K_TAXI_AD
                 || key == K_TAXI_OPERATION || key == K_TAXI_TASK
                 || key == K_TAXI_VIP || key == K_TAXI_MILEAGE) return false
-        if (key != null && key.startsWith("tool_id_")) return false
+        if (key == K_TAXI_HOME_PROMOTION || key == K_PLACE_HOUSEKEEPER ||
+                key == K_ROUTE_SUBSCRIPTION || key == K_ROUTE_RED_PACKET) return false
+        if (key != null && key.startsWith("tool_id_"))
+            return key != AmapToolCatalog.FUEL_PROMOTION_KEY && key != "tool_id_544"
         if (key != null && key.startsWith(K_TOOL_PREFIX))
             return !TOOLS_DEFAULT_OFF.contains(key.substring(K_TOOL_PREFIX.length))
         // 「设置家 / 设置单位 / 常去地点」 is on by default.

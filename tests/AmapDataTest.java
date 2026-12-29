@@ -72,6 +72,16 @@ public final class AmapDataTest {
         check("tool_骑行".equals(AmapToolCatalog.key("105")), "cycling preserves existing saved selection");
         check(!Config.defaultVisible(AmapToolCatalog.key("544")), "unselected super-sale promotion defaults off");
         check(Config.defaultVisible(AmapToolCatalog.key("104")), "walking default matches its setting switch");
+        check(Config.defaultVisible(AmapToolCatalog.key("302")), "an unset stock charging tool is shown in the panel");
+        String extraTool = AmapToolCatalog.key("9017");
+        check("tool_id_9017".equals(extraTool), "new numeric tool IDs have stable preference keys");
+        check(AmapData.toolKeep("9017", all) && !AmapData.toolKeep("9017", new Options().off(extraTool)), "native slots respect explicit switches on newly served IDs");
+        String catalog = "{\"category\":[{\"tools\":[{\"id\":313},{\"id\":302}]}]}";
+        Options fuelOff = new Options().off(AmapToolCatalog.FUEL_PROMOTION_KEY);
+        String filteredCatalog = AmapData.catalog(catalog, fuelOff);
+        check(!filteredCatalog.contains("313") && filteredCatalog.contains("302"), "only promotional fuel tool is removed");
+        check(catalog.equals(AmapData.catalog(catalog, all)), "same native catalogue is restored immediately after reenabling fuel");
+        check(filteredCatalog.equals(AmapData.catalog(catalog, fuelOff)), "the same response can be filtered again after disabling fuel");
         JSONObject template = new JSONObject().put("king_switch", "1");
         for (int i = 0; i < 4; i++) {
             String id = AmapData.TOOLS[i][0];
@@ -100,9 +110,15 @@ public final class AmapDataTest {
         check(AmapData.stream(unknown, noFeed) == unknown, "unknown protocol passes through");
         JSONObject terminal = frame("tipsRanking", true);
         JSONObject finished = AmapData.stream(terminal, noFeed);
-        check(finished.getBoolean("is_done") && finished.getBoolean("has_more"), "server completion and pagination preserved");
+        check(finished.getBoolean("is_done") && !finished.getBoolean("has_more"), "terminal closes feed pagination when paged feed cards are off");
         check("fixture".equals(finished.getString("session_id")), "terminal metadata preserved");
         check(terminal.getBoolean("has_more"), "stream source not mutated");
+        JSONObject anonymousTerminal = new JSONObject().put("is_done", true).put("has_more", true).put("hasMore", true)
+            .put("session_id", "fixture").put("component", new JSONObject().put("type", "markdown").put("is_done", false));
+        JSONObject anonymousClosed = AmapData.stream(anonymousTerminal, noFeed);
+        check(anonymousClosed.getBoolean("is_done") && !anonymousClosed.getBoolean("has_more") && !anonymousClosed.getBoolean("hasMore"),
+            "anonymous terminal envelope stops empty load-more requests");
+        check(AmapData.stream(anonymousTerminal, all) == anonymousTerminal, "terminal pagination preserved when feed cards are enabled");
         check("markdown".equals(AmapData.stream(frame("hourlyWeather", false), new Options().off(Config.K_FEED_WEATHER)).getJSONObject("component").getString("type")), "weather ID filtered");
         check("markdown".equals(AmapData.stream(frame("frequentLocations", false), new Options().off(Config.K_HOME_CHIPS)).getJSONObject("component").getString("type")), "location chip ID filtered");
         check("/ws/promote/main-page/assets".equals(AmapData.requestPath("$aos.m5$/ws/promote/main-page/assets?scene=1")), "query stripped exactly");

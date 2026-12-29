@@ -178,6 +178,15 @@ public final class LiveActivityTest {
     }
 
     private static void testPlatform() {
+        check("荣耀灵动胶囊".equals(LiveActivityPlatform.nativeSurfaceForEnv("HONOR", "Honor", 36)),
+            "Android 16 HONOR reports the capsule surface");
+        check("三星 Now Bar".equals(LiveActivityPlatform.nativeSurfaceForEnv("samsung", "samsung", 36)),
+            "Android 16 Samsung reports Now Bar");
+        check(LiveActivityPlatform.nativeSurfaceForEnv("samsung", "samsung", 35) == null &&
+                LiveActivityPlatform.nativeSurfaceForEnv("HONOR", "HONOR", 35) == null,
+            "older vendor firmware is not labeled as a native Live Updates target");
+        check(LiveActivityPlatform.nativeSurfaceForEnv("Xiaomi", "Redmi", 36) == null,
+            "HyperOS is handled by its existing strategy");
         check(!LiveActivityPlatform.canShowXiaomiFocus(null, "com.autonavi.minimap"),
             "null context canShowXiaomiFocus returns false safely");
         check(LiveActivityPlatform.probeCapabilities(null, "com.autonavi.minimap") != null,

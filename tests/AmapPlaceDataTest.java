@@ -98,6 +98,16 @@ public final class AmapPlaceDataTest {
         check(filtered.getJSONObject("geographic").toString().equals(input.getJSONObject("geographic").toString()), "geographic information preserved");
         check(filtered.getBoolean("success") && filtered.getInt("code") == 200, "response status unchanged");
         check(output.equals(hide(output)), "a filtered response is idempotent");
+        JSONObject housing = fixture();
+        JSONObject housingData = housing.getJSONObject("data");
+        housingData.getJSONObject("modules")
+            .put("housing", new JSONObject().put("card_id", "house_17").put("title", "找房管家").put("actions", array("租房/出租", "买房/卖房")))
+            .put("amenities", new JSONObject().put("title", "位置及周边配套"));
+        housingData.getJSONObject("regions").put("details", array("house_17", "amenities"));
+        JSONObject withoutHousing = new JSONObject(AmapPlaceData.response(AmapPlaceData.DETAIL_PATH, housing.toString(), true, false)).getJSONObject("data");
+        check(!withoutHousing.getJSONObject("modules").has("housing") && withoutHousing.getJSONObject("modules").has(TITLE), "housekeeping switch independently removes the matching housing module");
+        check(withoutHousing.getJSONObject("regions").getJSONArray("details").toString().equals(array("amenities").toString()), "nearby amenities stay linked");
+        check(housing.toString().equals(AmapPlaceData.response(AmapPlaceData.DETAIL_PATH, housing.toString(), true, true)), "the housing switch can keep the original module");
         for (int i = 0; i < 40; i++) {
             check(output.equals(hide(raw)), "server refresh produces the same clean layout " + i);
             check(raw.equals(AmapPlaceData.response(AmapPlaceData.DETAIL_PATH, raw, true)), "switch restores untouched server data " + i);
@@ -161,6 +171,38 @@ public final class AmapPlaceDataTest {
         char[] oversized = new char[4 * 1024 * 1024 + 1];
         java.util.Arrays.fill(oversized, ' ');
         unchanged(new String(oversized), "oversized responses bypass parsing and preserve bytes");
+
+        // A4: residential house listing modules stripped while preserving amenities/gates
+        JSONObject houseList = fixture();
+        houseList.getJSONObject("data").getJSONObject("modules")
+            .put("poiDetailHouseRec", new JSONObject().put("card_id", "hrec_17").put("title", "本小区房源推荐").put("action", "打电话"))
+            .put("poiDetailAroundHouse", new JSONObject().put("card_id", "ahouse_17").put("title", "周边房源").put("action", "在线问"))
+            .put("poiDetailGates", new JSONObject().put("card_id", "gate_17").put("title", "出入口").put("items", array("3号门")));
+        houseList.getJSONObject("data").getJSONObject("regions").put("listContent", array("base_17", "hrec_17", "ahouse_17", "gate_17"));
+        JSONObject houseFiltered = new JSONObject(hide(houseList.toString())).getJSONObject("data");
+        check(!houseFiltered.getJSONObject("modules").has("poiDetailHouseRec")
+            && !houseFiltered.getJSONObject("modules").has("poiDetailAroundHouse"), "house listing modules removed");
+        check(houseFiltered.getJSONObject("modules").has("poiDetailGates"), "gates module preserved");
+        check(houseFiltered.getJSONObject("regions").getJSONArray("listContent").toString().equals(array("base_17", "gate_17").toString()),
+            "house listing region refs removed cleanly");
+
+        // A1/A3: route LLMSession promo filtering preserves parking/ETA cards
+        JSONObject skinFrame = new JSONObject().put("component", new JSONObject().put("id", "c1").put("cardName", "naviSkin")
+            .put("title", "导航个性化设置").put("tag", "限时特惠").put("btn", "抢购"));
+        JSONObject foodFrame = new JSONObject().put("component", new JSONObject().put("id", "c2").put("title", "终点附近上榜美食").put("tag", "扫街榜"));
+        JSONObject etaFrame = new JSONObject().put("component", new JSONObject().put("id", "c3").put("title", "未来用时概况"));
+        check(AmapData.isRouteStreamPromo(skinFrame), "A1 skin promo detected in route stream");
+        check(AmapData.isRouteStreamPromo(foodFrame), "A3 food ranking detected in route stream");
+        check(!AmapData.isRouteStreamPromo(etaFrame), "legitimate ETA card preserved in route stream");
+        check("".equals(AmapData.routeStream(skinFrame).getJSONObject("component").optString("text")), "A1 route stream frame blanked safely");
+        check(AmapData.routeStream(etaFrame) == etaFrame, "legitimate ETA frame untouched");
+
+        // A2: driving route taxi diversion endpoints return empty data
+        check(AmapData.handles("/ws/shield/dsp/app/taxi/diversion/v2"), "handles taxi diversion v2");
+        check(AmapData.handles("/ws/shield/maps/valueadded/private_car/multi_ridetype_recommend"), "handles multi_ridetype_recommend");
+        String divOut = AmapData.response("/ws/shield/dsp/app/taxi/diversion/v2", "{\"code\":1,\"data\":{\"price\":\"2元起\"}}", AmapData.CURRENT);
+        check(new JSONObject(divOut).getJSONObject("data").length() == 0, "taxi diversion data emptied cleanly");
+
         System.out.println("PASS " + assertions + " AMap place recommendation assertions");
     }
 }

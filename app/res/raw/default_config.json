@@ -1,7 +1,7 @@
 {
   "_app": "org.navkit.geoassist",
   "_ver": 2,
-  "_rev": 7,
+  "_rev": 8,
   "groups": {
     "nk_amap_prefs": {
       "alimama_splash_off": true,
@@ -12,6 +12,10 @@
       "subproc_job_off": false,
       "track_off": false,
       "poi_first_bubble": false,
+      "place_housekeeper": false,
+      "taxi_home_promotion": false,
+      "route_subscription_card": false,
+      "route_red_packet_card": false,
       "cruise_force_off": false,
       "ui_tools_order": "[]",
       "tab_探索": false,
@@ -210,6 +214,7 @@
       "mine_apply": true,
       "mine_ops": false,
       "mine_ad": false,
+      "mine_skin_promotion": false,
       "mine_voice": false,
       "mine_car": false,
       "mine_carnav": false,
@@ -248,6 +253,8 @@
       "ui_home_fav": true,
       "ui_home_feed": false,
       "ui_home_banner": false,
+      "poi_shake_share": false,
+      "poi_ai_prompt": false,
       "ui_look_and_look": false,
       "ui_poi_special_goods": false,
       "ui_map_icons": true,

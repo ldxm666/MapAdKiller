@@ -51,6 +51,7 @@ object TmapMine {
 
     @JvmStatic
     fun install(cl: ClassLoader) {
+        TmapMineDynamic.install(cl)
         val pc = H.cls(cl, PC) ?: return
 
         // ToolbarUtilsKt.a(boolean) creates the data list consumed directly by
@@ -130,32 +131,51 @@ object TmapMine {
                 }
             })
 
-        // #82-5 纯推广/运营卡片：积分中心 / 活动专区 / 我的小程序 — 渲染层与数据层双保险无条件拦截
+        // Keep the default-off operations cards reversible through the same switches.
         suppressComponent(cl, "com.tencent.map.personalCenter.components.PointsCenterComponentKt",
-            arrayOf("a", "b"), "tmap_my_points_comp")
+            arrayOf("a", "b"), Spec.K_MY_POINTS, "tmap_my_points_comp")
         suppressComponent(cl, "com.tencent.map.personalCenter.components.ActivityZoneComponentKt",
-            arrayOf("a"), "tmap_my_activity_comp")
+            arrayOf("a"), Spec.K_MY_ACTIVITY_ZONE, "tmap_my_activity_comp")
         suppressComponent(cl, "com.tencent.map.personalCenter.components.MiniProgramComponentKt",
-            arrayOf("a", "b"), "tmap_my_miniprogram_comp")
+            arrayOf("a", "b"), Spec.K_MY_MINIPROGRAM, "tmap_my_miniprogram_comp")
 
-        nullOutAlways(pc, "setPointsCenterData", "access\$setPointsCenterData", "my_points")
+        nullOut(pc, "setPointsCenterData", "access\$setPointsCenterData", Spec.K_MY_POINTS, "my_points")
         nullOut(pc, "setPersonalizationData", "access\$setPersonalizationData",
             Spec.K_MY_PERSONALIZATION, "my_personalization")
-        nullOutAlways(pc, "setMiniProgramData", "access\$setMiniProgramData", "my_miniprogram")
-        nullOutAlways(pc, "setActivityZoneData", "access\$setActivityZoneData", "my_activity_zone")
+        nullOut(pc, "setMiniProgramData", "access\$setMiniProgramData", Spec.K_MY_MINIPROGRAM, "my_miniprogram")
+        nullOut(pc, "setActivityZoneData", "access\$setActivityZoneData", Spec.K_MY_ACTIVITY_ZONE, "my_activity_zone")
         // 「我的车辆」功能保留开关控制；「我要卖车」推广横幅无条件去除（#82-5）
         nullOut(pc, "setVehicleList", "access\$setVehicleList",
             Spec.K_MY_VEHICLE, "my_vehicle")
         nullOutAlways(pc, "setSellCarBannerData", "access\$setSellCarBannerData",
             "my_vehicle_banner")
+        val loginCfg = H.cls(cl, "com.tencent.map.personalCenter.hooks.ApolloLoginConfig")
+        if (loginCfg != null) {
+            H.hookSig(loginCfg, "getButtonText", "tmap_mine_login_guide_text", XposedInterface.Hooker { chain ->
+                val raw = chain.proceed() as? String
+                if (isPromoLoginSubtitle(raw)) "" else raw
+            })
+        }
     }
 
-    private fun suppressComponent(cl: ClassLoader, className: String, methods: Array<String>, tag: String) {
+    @JvmStatic
+    fun isPromoLoginSubtitle(raw: String?): Boolean {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return false
+        val lower = text.lowercase(java.util.Locale.US)
+        if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("qqmap://") || lower.startsWith("/")) {
+            return false
+        }
+        return text.contains("积分") || text.contains("奖励") || text.contains("领取") || text.contains("领") || text.contains("福利") || text.contains("券")
+    }
+
+    private fun suppressComponent(cl: ClassLoader, className: String, methods: Array<String>, key: String, tag: String) {
         val cls = H.cls(cl, className) ?: return
         for (m in methods) {
             H.hookAll(cls, m, "${tag}_$m", object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
-                    Diag.hit(tag)
+                    if (Cfg.visible(key)) return chain.proceed()
+                    Diag.count(tag, 1, 1)
                     return null
                 }
             })

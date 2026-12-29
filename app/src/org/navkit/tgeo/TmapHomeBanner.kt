@@ -26,22 +26,23 @@ object TmapHomeBanner {
         update = method
         H.hook(method, "tmap_home_promo_update", bannerHook())
         H.hook(resume, "tmap_home_promo_resume", resumeHook())
-        H.log("home_banner installed marketing_only=true")
+        H.log("home_banner installed marketing_only=true configurable=true")
     }
 
     @JvmStatic fun bannerHook(): XposedInterface.Hooker = object : XposedInterface.Hooker {
         override fun intercept(chain: XposedInterface.Chain): Any? {
             val self = chain.getThisObject() ?: return chain.proceed()
             val data = chain.getArg(0)
+            val allowed = Cfg.visible(Spec.K_HOME_BANNER)
             synchronized(views) {
                 val state = views[self]
-                if (state == null) views[self] = State(data, false)
+                if (state == null) views[self] = State(data, allowed)
                 else {
                     if (replay.get() != true) state.data = data
-                    state.allowed = false
+                    state.allowed = allowed
                 }
             }
-            if (data == null) return chain.proceed()
+            if (data == null || allowed) return chain.proceed()
             // Native null branch cancels animations/click masks and retains a kfx billboard.
             H.log("home_banner blocked")
             return chain.proceed(arrayOfNulls<Any>(1))
@@ -49,21 +50,22 @@ object TmapHomeBanner {
     }
 
     @JvmStatic fun resumeHook(): XposedInterface.Hooker = object : XposedInterface.Hooker {
-        override fun intercept(chain: XposedInterface.Chain): Any? = null
+        override fun intercept(chain: XposedInterface.Chain): Any? =
+            if (Cfg.visible(Spec.K_HOME_BANNER)) chain.proceed() else null
     }
 
-    /** Always-blocked marketing banner: no-op on preference refresh. */
     @JvmStatic fun refresh() {
         val method = update ?: return
+        val allowed = Cfg.visible(Spec.K_HOME_BANNER)
         val pending = synchronized(views) {
-            views.entries.filter { it.value.allowed }.map { it.key to it.value }
+            views.entries.filter { it.value.allowed != allowed }.map { it.key to it.value }
         }
         for ((view, state) in pending) {
             val previous = replay.get()
             replay.set(true)
             try {
-                method.invoke(view, null)
-                state.allowed = false
+                method.invoke(view, if (allowed) state.data else null)
+                synchronized(views) { state.allowed = allowed }
             } catch (error: Throwable) {
                 H.log("home_banner refresh_failed=" + error.javaClass.simpleName)
             } finally {

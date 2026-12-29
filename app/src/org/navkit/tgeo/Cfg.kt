@@ -396,7 +396,7 @@ class Cfg private constructor() {
             try {
                 val all = values()
                 if (all.isEmpty() && prefs() == null) return def
-                val value = all[key]
+                val value = all[key] as? Boolean ?: Spec.legacyToolKey(key)?.let { all[it] }
                 return if (value is Boolean) value else def
             } catch (t: Throwable) {
                 return def
@@ -418,9 +418,7 @@ class Cfg private constructor() {
         @JvmStatic
         fun toolVisible(toolId: String?): Boolean {
             if (toolId == null || toolId.length == 0) return true   // 认不出 → 保留
-            val value = values()[Spec.K_TOOL + toolId]
-            if (value is Boolean) return value
-            return Spec.defaultToolVisible(toolId)
+            return visible(Spec.toolKey(toolId))
         }
 
         /**
@@ -433,7 +431,8 @@ class Cfg private constructor() {
         fun explicit(key: String?): Boolean {
             if (key == null) return false
             try {
-                return values().containsKey(key)
+                val all = values()
+                return all.containsKey(key) || Spec.legacyToolKey(key)?.let(all::containsKey) == true
             } catch (t: Throwable) {
                 return false
             }

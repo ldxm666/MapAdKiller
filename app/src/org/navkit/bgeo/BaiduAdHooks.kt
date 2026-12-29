@@ -69,6 +69,97 @@ class BaiduAdHooks private constructor() {
                 BaiduHooks.hide(BaiduHooks.field(chain.getThisObject(), "mEventEntryView") as View?)
                 result
             })
+
+            // B1: 首页左侧悬浮 AI 气泡（「问我」）— GlobalAiEntranceView / AiEntranceView
+            for (name in arrayOf(
+                "com.baidu.baidumaps.aihome.globalai.GlobalAiEntranceView",
+                "com.baidu.baidumaps.aihome.globalai.AiEntranceView"
+            )) {
+                val cls = H.cls(cl, name) ?: continue
+                BaiduHooks.hook(cls, "setVisibility", "baidu_global_ai_vis_${cls.simpleName}", XposedInterface.Hooker { chain ->
+                    chain.proceed(arrayOf<Any?>(View.GONE))
+                }, Integer.TYPE)
+                for ((idx, ctor) in cls.declaredConstructors.withIndex()) {
+                    H.hook(ctor, "baidu_global_ai_ctor_${cls.simpleName}_$idx", XposedInterface.Hooker { chain ->
+                        val r = chain.proceed()
+                        (chain.thisObject as? View)?.visibility = View.GONE
+                        r
+                    })
+                }
+            }
+
+            // B2: 驾车路线页左上角语音/运营挂件（「陪伴团团 / 解锁语音」— FloatOpView）
+            for (name in arrayOf(
+                "com.baidu.baidumaps.operation.floatop.FloatOpView",
+                "com.baidu.voicesquare.module.postcard.view.FloatOpView"
+            )) {
+                val cls = H.cls(cl, name) ?: continue
+                for ((idx, ctor) in cls.declaredConstructors.withIndex()) {
+                    H.hook(ctor, "baidu_floatop_ctor_${cls.simpleName}_$idx", XposedInterface.Hooker { chain ->
+                        val r = chain.proceed()
+                        (chain.thisObject as? View)?.visibility = View.GONE
+                        r
+                    })
+                }
+                for (m in cls.declaredMethods) {
+                    if (m.returnType != Void.TYPE) continue
+                    if (m.name == "show" || m.name == "showTextLink" || m.name == "setFloatIconModel") {
+                        H.hook(m, "baidu_floatop_${cls.simpleName}_${m.name}_${m.parameterCount}", XposedInterface.Hooker { chain ->
+                            (chain.thisObject as? View)?.visibility = View.GONE
+                            null
+                        })
+                    }
+                }
+            }
+
+            // B3b: 运营弹窗 / 增长引擎弹窗 / 应用内领券悬浮横幅（PopAdDialog / PopAdView / PopBizView / CommonPopDialog）
+            val popDialog = H.cls(cl, "com.baidu.baidumaps.operation.popad.PopAdDialog")
+            if (popDialog != null) {
+                BaiduHooks.hook(popDialog, "onCreate", "baidu_popad_dialog", XposedInterface.Hooker { chain ->
+                    val r = chain.proceed()
+                    try { (chain.thisObject as? android.app.Dialog)?.dismiss() } catch (_: Throwable) {}
+                    r
+                }, android.os.Bundle::class.java)
+            }
+            for (name in arrayOf(
+                "com.baidu.baidumaps.operation.popad.PopAdView",
+                "com.baidu.baidumaps.operation.popad.PopBizView",
+                "com.baidu.baidumaps.operation.commonpop.CommonPopAutoCloseCustomView"
+            )) {
+                val cls = H.cls(cl, name) ?: continue
+                for ((idx, ctor) in cls.declaredConstructors.withIndex()) {
+                    H.hook(ctor, "baidu_popview_${cls.simpleName}_$idx", XposedInterface.Hooker { chain ->
+                        val r = chain.proceed()
+                        (chain.thisObject as? View)?.visibility = View.GONE
+                        r
+                    })
+                }
+                for (m in cls.declaredMethods) {
+                    if (m.returnType == Void.TYPE && (m.name == "bindBizData" || m.name == "onAttachedToWindow")) {
+                        H.hook(m, "baidu_popview_${cls.simpleName}_${m.name}_${m.parameterCount}", XposedInterface.Hooker { chain ->
+                            (chain.thisObject as? View)?.visibility = View.GONE
+                            null
+                        })
+                    }
+                }
+            }
+            val commonPop = H.cls(cl, "com.baidu.baidumaps.operation.commonpop.CommonPopDialog")
+            if (commonPop != null) {
+                BaiduHooks.hook(commonPop, "onViewAttachedToWindow", "baidu_commonpop_attach", XposedInterface.Hooker { chain ->
+                    val v = chain.getArg(0) as? View
+                    if (v != null) v.visibility = View.GONE
+                    try { commonPop.getMethod("dismiss").invoke(chain.thisObject) } catch (_: Throwable) {}
+                    null
+                }, View::class.java)
+            }
+            val commonPopRepo = H.cls(cl, "com.baidu.baidumaps.operation.commonpop.repo.CommonPopRepository")
+            if (commonPopRepo != null) {
+                for (m in commonPopRepo.declaredMethods) {
+                    if (m.name == "e" && m.returnType == Void.TYPE && m.parameterCount == 2) {
+                        H.hook(m, "baidu_commonpop_repo_refresh", SUPPRESS)
+                    }
+                }
+            }
         }
 
         private fun findSplashLinkageEventMethod(cl: ClassLoader, operation: Class<*>?): java.lang.reflect.Method? {

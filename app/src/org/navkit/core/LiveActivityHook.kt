@@ -467,6 +467,8 @@ class LiveActivityHook private constructor() {
             val embeddedHyperOsPromoted = isEmbedded &&
                 strategy == LiveActivityPlatform.Strategy.ANDROID_NATIVE &&
                 LiveActivityPlatform.isXiaomiHyperOs()
+            val oemNativePromoted = strategy == LiveActivityPlatform.Strategy.ANDROID_NATIVE &&
+                context != null && LiveActivityPlatform.nativeSurface() != null && LiveActivityPlatform.supportsNativePromoted(context)
 
             val moduleSender = !isEmbedded && Build.VERSION.SDK_INT >= 36 &&
                 strategy == LiveActivityPlatform.Strategy.ANDROID_NATIVE && LiveActivityConfig.moduleSender()
@@ -620,7 +622,7 @@ class LiveActivityHook private constructor() {
                         notification = notification,
                         state = state,
                         context = context,
-                        forceRebuildForPromoted = embeddedHyperOsPromoted
+                        forceRebuildForPromoted = embeddedHyperOsPromoted || oemNativePromoted
                     )
                     if (embeddedHyperOsPromoted) {
                         activePromotedKeyByPkg[pkg] = notifKey

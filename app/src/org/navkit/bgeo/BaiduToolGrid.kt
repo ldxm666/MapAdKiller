@@ -34,11 +34,7 @@ class BaiduToolGrid private constructor() {
             H.hook(update, "baidu_tools_native_pack", object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     val source = chain.getArg(0) as? List<*> ?: return chain.proceed()
-                    val selected = source.filter { model ->
-                        val unit = BaiduHooks.fieldOrNull(model, "d")
-                        val label = BaiduHooks.fieldOrNull(BaiduHooks.fieldOrNull(unit, "b"), "a") as? String
-                        BaiduHooks.toolVisible(label)
-                    }
+                    val selected = source.filter { BaiduHooks.toolVisible(BaiduHooks.toolModelLabel(it)) }
                     val self = chain.getThisObject()
                     val binding = BaiduHooks.fieldOrNull(self, "mBinding") ?: return chain.proceed()
                     val rows = arrayOf("row1Container", "row2Container", "row3Container").map {

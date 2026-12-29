@@ -11,11 +11,12 @@ object AmapCardRules {
     fun key(name: String?): String? {
         val id = name.orEmpty().lowercase(java.util.Locale.ROOT).replace(Regex("[_\\-\\s]"), "")
         return when {
-            id.contains("sharetriptaxi") || id == "taxiqs" || id == "taxiqsmarket" -> Config.K_TAXI_CARD
+            id == "taxiqsmarket" -> Config.K_TAXI_HOME_PROMOTION
+            id.contains("sharetriptaxi") || id == "taxiqs" -> Config.K_TAXI_CARD
             id == "frequentlocations" || id == "frequentlocation" -> Config.K_HOME_CHIPS
             id.contains("weather") -> Config.K_FEED_WEATHER
             id.contains("tipsranking") || id.contains("ranking") || id.contains("bangdan") || id.contains("榜单") -> Config.K_FEED_BOARD
-            id == "ridesharerecruit" || id.contains("festival") || id.contains("promote") || id.contains("activity") || id.contains("coupon") -> Config.K_FEED_FESTIVAL
+            id == "ridesharerecruit" || id == "qs年终彩蛋卡" || id.contains("festival") || id.contains("promote") || id.contains("activity") || id.contains("coupon") -> Config.K_FEED_FESTIVAL
             id.contains("contentcenter") || id.contains("contentfeed") || id == "feed" || id.startsWith("recommend") -> Config.K_FEED_CONTENT
             else -> null
         }
@@ -27,11 +28,14 @@ object AmapCardRules {
         // Inspect identities, never arbitrary text, URLs or nested business payloads.
         val nodes = arrayOf(card, component, card.optJSONObject("extra_info"), card.optJSONObject("extraInfo"),
                 component?.optJSONObject("extra_info"), component?.optJSONObject("extraInfo"))
+        // A marketing identity takes precedence over a generic taxi identity in the envelope.
+        var match: String? = null
         for (node in nodes) if (node != null) for (field in fields) {
             val found = key(node.optString(field))
-            if (found != null) return found
+            if (found == Config.K_TAXI_HOME_PROMOTION) return found
+            if (match == null) match = found
         }
-        return null
+        return match
     }
 
     @JvmStatic

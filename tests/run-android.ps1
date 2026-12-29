@@ -15,7 +15,8 @@ $moduleJar = Join-Path $BuildDirectory 'build\classes.jar'
 $apiClasses = Join-Path $BuildDirectory 'build\stubs'
 $serviceJar = Join-Path $projectRoot 'app\libs\service-classes.jar'
 $interfaceJar = Join-Path $projectRoot 'app\libs\interface-102.0.0.jar'
-& "$jdkBin\javac.exe" -encoding UTF-8 --release 8 -classpath "$androidJar;$moduleJar;$apiClasses;$serviceJar;$interfaceJar" -d "$taskBuild\classes" (Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.java' | ForEach-Object FullName)
+$kotlinStdlib = Join-Path $projectRoot 'app\libs\kotlin-stdlib-1.9.23.jar'
+& "$jdkBin\javac.exe" -encoding UTF-8 --release 8 -classpath "$androidJar;$moduleJar;$apiClasses;$serviceJar;$interfaceJar;$kotlinStdlib" -d "$taskBuild\classes" (Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.java' | ForEach-Object FullName)
 if ($LASTEXITCODE -ne 0) { throw 'Test compile failed' }
 & "$jdkBin\jar.exe" -cf "$taskBuild\tests.jar" -C "$taskBuild\classes" .
 # API stubs belong only in the separate test dex, never in the release APK.

@@ -46,6 +46,34 @@ class HomeClean private constructor() {
 
         /** 底部行程/天气卡是百度 Talos（类 React）渲染的，没有资源 id，只能按卡内文案 + 瀑布流结构定位 */
         private val WX_WORDS = arrayOf("天气", "行程助手", "重要行程放地图")
+        private val minePromotions = org.navkit.core.VisibleCardFilter(
+            org.navkit.core.VisibleCardFilter.Rule(Spec.K_MINE_SKIN_PROMOTION, setOf("白蛇：浮生皮肤", "白蛇:浮生皮肤")) {
+                Cfg.visible(Spec.K_MINE_SKIN_PROMOTION, Spec.defaultVisible(Spec.K_MINE_SKIN_PROMOTION))
+            },
+            org.navkit.core.VisibleCardFilter.Rule("baidu_inapp_coupon_tianjiang",
+                titleContains = setOf("天降神券", "天降红包", "天降5-"),
+                distinctSectionLabels = setOf("预订商品", "景区门票", "全网比价", "驾车", "开始导航")
+            ) { false },
+            org.navkit.core.VisibleCardFilter.Rule("baidu_inapp_coupon_lingquan",
+                titles = setOf("去领券"),
+                companionContains = setOf("红包"),
+                distinctSectionLabels = setOf("预订商品", "景区门票", "全网比价", "驾车", "开始导航")
+            ) { false },
+            org.navkit.core.VisibleCardFilter.Rule("baidu_inapp_coupon_shiyong",
+                titles = setOf("去使用"),
+                companionContains = setOf("天降"),
+                distinctSectionLabels = setOf("预订商品", "景区门票", "全网比价", "驾车", "开始导航")
+            ) { false },
+            org.navkit.core.VisibleCardFilter.Rule("baidu_poi_taxi_bubble",
+                titleContains = setOf("一键打车", "立享优惠"),
+                distinctSectionLabels = setOf("周边", "分享", "导航", "到这去")
+            ) { false },
+            org.navkit.core.VisibleCardFilter.Rule("baidu_route_voice_float",
+                titles = setOf("陪伴团团", "解锁语音"),
+                distinctSectionLabels = setOf("开始导航", "沿途搜", "驾车", "智能推荐")
+            ) { false },
+            log = H::log
+        )
 
         @JvmStatic
         fun install(cl: ClassLoader) {
@@ -59,6 +87,7 @@ class HomeClean private constructor() {
                         val self = chain.getThisObject()
                         if (self is Activity) {
                             sAct = self
+                            minePromotions.bind(self)
                             post(self)
                         }
                         return r
@@ -222,6 +251,8 @@ class HomeClean private constructor() {
                 n += applyFeed(decor)
                 n += applyMine(decor)
                 n += applySearchChips(decor)
+                val globalAi: View? = Anchors.find(decor, "global_ai_btn_container", 0)
+                if (globalAi != null && hide(globalAi)) n++
                 dumpComponentIds(decor)   // TEMP probe
 
                 if (Cfg.debug()) {
@@ -320,34 +351,11 @@ class HomeClean private constructor() {
                     if (Cfg.debug()) {
                         H.log(Log.INFO, MainHook.TAG, "toolGrid row" + (r + 1) + "[" + i + "]=" + label)
                     }
-                    if (toolCellHidden(label) && hide(cell)) n++
+                    if (!BaiduHooks.toolItemVisible(label) && hide(cell)) n++
                 }
                 // Packing belongs to the native model adapter, never a second geometry pass.
             }
             return n
-        }
-
-        /**
-         * 宫格文案 → 配置键。服务端可能下发别名（例如「公交地铁」/「公共交通」），
-         * 所以做双向 contains；未知文案一律返回 false（**保持可见**，失效安全）。
-         *
-         * <p>遍历的是 {@link Spec#toolLabels()}（静态清单 ∪ 已发现文案），
-         * 与设置页生成开关用的清单**完全一致** —— 否则新发现文案会出现
-         * 「设置页有开关、勾了不生效」。
-         */
-        private fun toolCellHidden(label: String): Boolean {
-            if (label == "公交地铁") return !BaiduHooks.toolVisible(label)
-            val labels = Spec.toolLabels()
-            for (i in labels.indices) {
-                val k = labels[i]
-                if (k == label || label.contains(k) || k.contains(label)) {
-                    return !Cfg.visible(Spec.K_TOOL + k)
-                }
-            }
-            // 未知文案：保持可见，并回报给设置页补开关。
-            if (Cfg.debug()) H.log(Log.INFO, MainHook.TAG, "toolGrid unknown cell kept visible: " + label)
-            BaiduHooks.reportUnknownTool(label)
-            return false
         }
 
         // ══════════════════════════════════════════════════ ③ 回家 / 去公司

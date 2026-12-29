@@ -407,9 +407,11 @@ internal object ModuleLiveUpdate {
             Icon.createWithBitmap(HyperIslandPayload.drawNavBadgeBitmap(it, accent))
         }
         val points = data.getIntArray("points")?.takeIf { it.size <= 2 }
-        if (s.progressPercent < 0 || !LiveUpdateCompat.attachProgressStyle(builder, s, tracker, points)) {
+        val needsProgressStyle = s.progressPercent >= 0 || LiveActivityPlatform.nativeSurface() != null
+        if (!needsProgressStyle || !LiveUpdateCompat.attachProgressStyle(builder, s, tracker, points)) {
             builder.setStyle(Notification.BigTextStyle().bigText(s.detail))
         }
+        LiveUpdateCompat.requestPromotion(builder, s)
         val n = builder.build()
         LiveUpdateCompat.applyExtrasInPlace(n, s)
         nm.notify(pkg, ID, n)

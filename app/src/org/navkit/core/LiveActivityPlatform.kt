@@ -34,7 +34,8 @@ class LiveActivityPlatform private constructor() {
         @JvmField val isColorOs: Boolean,
         @JvmField val nativePromotedSupported: Boolean,
         @JvmField val promotedPermissionGranted: Boolean,
-        @JvmField val resolvedStrategy: Strategy
+        @JvmField val resolvedStrategy: Strategy,
+        @JvmField val nativeSurface: String?
     ) {
         fun summaryText(): String {
             val parts = ArrayList<String>(6)
@@ -51,6 +52,7 @@ class LiveActivityPlatform private constructor() {
             }
             parts.add("native_promoted=" + nativePromotedSupported)
             parts.add("perm_promoted=" + promotedPermissionGranted)
+            if (nativeSurface != null) parts.add("native_surface=" + nativeSurface)
             return parts.joinToString(" ")
         }
     }
@@ -58,6 +60,20 @@ class LiveActivityPlatform private constructor() {
     companion object {
         private const val PERM_POST_PROMOTED = "android.permission.POST_PROMOTED_NOTIFICATIONS"
         private const val URI_MIUI_PUBLIC = "content://miui.statusbar.notification.public"
+
+        @JvmStatic
+        fun nativeSurfaceForEnv(manufacturer: String?, brand: String?, sdkInt: Int): String? {
+            if (sdkInt < 36) return null
+            val device = listOf(manufacturer, brand).map { it.orEmpty().trim().lowercase(Locale.ROOT) }
+            return when {
+                "honor" in device -> "荣耀灵动胶囊"
+                "samsung" in device -> "三星 Now Bar"
+                else -> null
+            }
+        }
+
+        @JvmStatic
+        fun nativeSurface(): String? = nativeSurfaceForEnv(Build.MANUFACTURER, Build.BRAND, Build.VERSION.SDK_INT)
 
         @JvmStatic
         fun isXiaomiHyperOs(): Boolean {
@@ -306,7 +322,8 @@ class LiveActivityPlatform private constructor() {
                 isColorOs = colorOs,
                 nativePromotedSupported = nativePromoted,
                 promotedPermissionGranted = permPromoted,
-                resolvedStrategy = strategy
+                resolvedStrategy = strategy,
+                nativeSurface = if (strategy == Strategy.ANDROID_NATIVE) nativeSurface() else null
             )
         }
 

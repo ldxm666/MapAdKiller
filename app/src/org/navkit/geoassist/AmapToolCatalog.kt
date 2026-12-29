@@ -9,6 +9,8 @@ import org.json.JSONObject
  * Host catalog data takes priority; these native routes also work before the first catalog fetch.
  */
 object AmapToolCatalog {
+    const val FUEL_PROMOTION_ID = "313"
+    const val FUEL_PROMOTION_KEY = "tool_id_313"
     // id, display name, category, native schema, icon URL. Contains no account or location data.
     @JvmField
     val ENTRIES: Array<Array<String>> = arrayOf(
@@ -40,7 +42,10 @@ object AmapToolCatalog {
         arrayOf("458", "家电维修", "服务", "amapuri://c3/commonCustomerRetainPage?sceneType=fullPageLead&sceneTypeParam=%7B%22campaignId%22%3A%2210003257%22%7D", "https://gw.alicdn.com/imgextra/i1/O1CN013AKErkZ39fG0Gzew_!!6000000003408-2-tps-135-135.png"),
         arrayOf("471", "医美", "服务", "amapuri://search/general?keyword=%E5%8C%BB%E7%BE%8E", "https://gw.alicdn.com/imgextra/i2/O1CN01SsRCE1iBYzA0Gzew_!!6000000004386-2-tps-135-135.png"),
         arrayOf("485", "二手车", "服务", "amapuri://search/general?keyword=%E4%BA%8C%E6%89%8B%E8%BD%A6&superid=z_87_96&user_geoobj_range=30000", "https://gw.alicdn.com/imgextra/i2/O1CN01es67NP9KhaJ0Gzew_!!6000000003844-2-tps-135-135.png"),
-        arrayOf("490", "加油充电", "服务", "amapuri://search/general?keyword=%E5%8A%A0%E6%B2%B9%E7%AB%99&superid=a_05&searchInputType=btn", "https://gw.alicdn.com/imgextra/i3/O1CN01Y3njf7uiAIK0Gzew_!!6000000005534-2-tps-135-135.png"),
+        arrayOf("490", "加油站", "服务", "amapuri://search/general?keyword=%E5%8A%A0%E6%B2%B9%E7%AB%99&superid=a_05&searchInputType=btn", "https://gw.alicdn.com/imgextra/i3/O1CN01Y3njf7uiAIK0Gzew_!!6000000005534-2-tps-135-135.png"),
+        arrayOf("570", "神算", "服务", "amapuri://webview/amaponline?url=https%3A%2F%2Faicharge-h5.amap.com%2F%23%2Fchat%3Fgd_from%3Doutside&forbid_show_loading=1&hide_title=0&sourceApplication=outside", "https://img.alicdn.com/imgextra/i2/O1CN016HLQnPerIGF0Gzew_!!6000000004783-2-tps-135-135.png"),
+        arrayOf("542", "高德代泊", "服务", "amapuri://webview/amaponline?url=https%3A%2F%2Fwww.cjlcar.com%2Famap-h5-html%2F%23%3Fchannels%3Dgongjvxiang%26gd_from%3Dgongjvxiang&sourceApplication=gongjvxiang&urlType=0&contentType=autonavi&hide_title=1", "https://gw.alicdn.com/imgextra/i2/O1CN01W27hlVXTnPL0Gzew_!!6000000004074-2-tps-135-135.png"),
+        arrayOf("571", "AI成长星球", "其他", "amapuri://webview/amaponline?url=https%3A%2F%2Fcache.gaode.com%2Factivity%2Fai_science_h5%2Findex.html&hide_title=1&sourceApplication=tools&contentType=autonavi&urlType=0", "https://img.alicdn.com/imgextra/i4/O1CN01oRxPdSriY7L0Gzew_!!6000000000341-2-tps-135-135.png"),
         arrayOf("501", "超市", "服务", "amapuri://search/general?keyword=超市&superid=q_87_167", "https://gw.alicdn.com/imgextra/i3/O1CN011FgfOsrB2sE0Gzew_!!6000000002224-2-tps-135-135.png"),
         arrayOf("522", "附近工作", "服务", "amapuri://c3/jobPortal?from=home_ball&templateId=jobPortal&effectiveVersion=16.08.0&atLeastVersion=22.74.13.11", "https://gw.alicdn.com/imgextra/i3/O1CN01McAL7G6fBeL0Gzew_!!6000000004157-2-tps-135-135.png"),
         arrayOf("529", "ETC办理", "服务", "amapuri://webview/amaponline?url=https%3A%2F%2Fetc.cyzl.com%2Fwetc%2Fetc_for_gaode%2Findex.html%23%2Findex%3FshopId%3D1502689708888301568%26actId%3D1778310790621&forbid_show_loading=1&hide_title=0", "https://gw.alicdn.com/imgextra/i3/O1CN01NAQs16ZEF1E0Gzew_!!6000000005793-2-tps-135-135.png"),
@@ -194,8 +199,12 @@ object AmapToolCatalog {
     @JvmStatic
     fun key(id: String?): String? {
         if (id == null) return null
-        return KEYS[id]
+        return KEYS[id] ?: if (isNumericId(id)) "tool_id_$id" else null
     }
+
+    internal fun builtIn(id: String): Boolean = id in KEYS
+
+    internal fun isNumericId(id: String): Boolean = id.length in 1..10 && id.all { it in '0'..'9' }
 
     @JvmStatic
     fun item(entry: Array<String>): JSONObject {

@@ -80,8 +80,14 @@ class AmapPanel private constructor() {
                             "首页卡片", arrayOf(
                                 PanelTypes.Item(Config.K_FEED_WEATHER, "天气卡片"),
                                 PanelTypes.Item(Config.K_TAXI_CARD, "去哪里打车卡片"),
+                                PanelTypes.Item(Config.K_TAXI_HOME_PROMOTION, "首页打车惊喜优惠券"),
                             )
                         ),
+                        arrayOf<Any?>("地点与路线推广", arrayOf(
+                            PanelTypes.Item(Config.K_PLACE_HOUSEKEEPER, "地点详情找房管家"),
+                            PanelTypes.Item(Config.K_ROUTE_SUBSCRIPTION, "订阅我的专属出行资讯"),
+                            PanelTypes.Item(Config.K_ROUTE_RED_PACKET, "路线页口令红包"),
+                        )),
                     ), "所有界面元素开关逻辑统一：打开 = 显示保留，关闭 = 去除隐藏。开屏广告、热词轮播、顶部推广蓝条、推荐活动流、打车页广告与地点推荐流已默认强制去除，无需开关。"
                 ),
 
@@ -492,6 +498,10 @@ class AmapPanel private constructor() {
                 on.addAll(off)
                 out.add(arrayOf<Any?>(group, on.toArray(arrayOf<PanelTypes.Item>())))
             }
+            val learned = org.navkit.geoassist.AmapToolDiscovery.learned().entries.sortedBy { it.value }
+            if (learned.isNotEmpty()) out.add(arrayOf<Any?>("新发现工具", learned.map { (id, title) ->
+                PanelTypes.Item("tool_id_$id", title, "工具 ID $id")
+            }.toTypedArray()))
             return out.toArray(arrayOf<Array<Any?>>())
         }
 

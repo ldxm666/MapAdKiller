@@ -105,14 +105,22 @@ public final class BaiduMineCardsTest {
         // Non-embedded mode with service == null must return false instead of writing local prefs.
         set("embState",0);
         Field svcField=App.class.getDeclaredField("service");svcField.setAccessible(true);
-        Object prevSvc=svcField.get(null);svcField.set(null,null);
         Field hostEmb=org.navkit.geoassist.HostInfo.class.getDeclaredField("embedded");hostEmb.setAccessible(true);
-        // HostInfo.isEmbedded() returns false in full-module tests when package is not embedded.
-        values.put("test_non_emb_key",true);
-        check(!App.write("test_non_emb_key",false),"non-embedded write with null service returns false");
-        check(Boolean.TRUE.equals(values.get("test_non_emb_key")),"non-embedded null service does not mutate local prefs");
-        svcField.set(null,prevSvc);
-        set("embState",1);
+        Object prevSvc=svcField.get(null);
+        Object previousHostMode=hostEmb.get(null);
+        try {
+            svcField.set(null,null);
+            // The embedded build defaults to local preferences when host evidence is absent.
+            // Set the host verdict explicitly to exercise the standalone write path in both builds.
+            hostEmb.set(null,Boolean.FALSE);
+            values.put("test_non_emb_key",true);
+            check(!App.write("test_non_emb_key",false),"non-embedded write with null service returns false");
+            check(Boolean.TRUE.equals(values.get("test_non_emb_key")),"non-embedded null service does not mutate local prefs");
+        } finally {
+            hostEmb.set(null,previousHostMode);
+            svcField.set(null,prevSvc);
+            set("embState",1);
+        }
         Runtime runtime=new Runtime();BaiduMineCards.track(runtime);
         Method publish=BaiduMineCards.Companion.getClass().getDeclaredMethod("publish");publish.setAccessible(true);
         values.put(Spec.K_MINE_APPLY,true);

@@ -96,18 +96,21 @@ class BaiduTalos private constructor() {
         @Synchronized
         private fun adapt(module: String?, path: String?): String? {
             if (path == null || module == null) return path
-            if ("userCore" != module && "userCenter" != module && "HomeFeed" != module) return path
+            val isRouteYf = "BMNavTalosYFPage" == module || "bdmap.aide.yfPage" == module ||
+                path.contains("/bdmap.aide.yfPage/")
+            if ("userCore" != module && "userCenter" != module && "HomeFeed" != module && !isRouteYf) return path
+            val effectiveModule = if (isRouteYf) "BMNavTalosYFPage" else module
             try {
                 val requested = File(path)
                 val source = File(requested.parentFile, "index.android.bundle")
                 val canonical = source.canonicalPath
                 if (!H.isWithinHostSubdir(canonical, MainHook.PKG_BMAP, "files/talos/dpmbundles")) return path
-                if (!source.isFile || source.length() > 4 * 1024 * 1024) return path
+                if (!source.isFile || source.length() > 6 * 1024 * 1024) return path
                 val original = read(source)
-                val key = sourceKey(module, canonical, original)
+                val key = sourceKey(effectiveModule, canonical, original)
                 val cached = paths[key]
                 if (cached != null && File(cached).isFile) return cached
-                val result = BaiduPageScripts.adapt(module, original)
+                val result = BaiduPageScripts.adapt(effectiveModule, original)
                 if (result == original) {
                     paths[key] = canonical
                     return canonical

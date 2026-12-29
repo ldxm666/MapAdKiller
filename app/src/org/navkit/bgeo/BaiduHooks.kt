@@ -285,18 +285,30 @@ class BaiduHooks private constructor() {
             }
             BaiduCommute.install(cl)
             BaiduToolGrid.install(cl)
+            BaiduMoreTools.install(cl)
             // Feed data and user-center card bindings are handled in their own Talos bundle only.
             BaiduTalos.install(cl)
         }
         @JvmStatic
-        fun toolVisible(title: String?): Boolean {
-            if (!Cfg.visible(Spec.K_TOOLS)) return false
-            var name = title
-            if ("公交地铁" == name) name = "公共交通"
-            for (known in Spec.toolLabels()) if (known == name) return Cfg.visible(Spec.K_TOOL + known)
-            // 静态清单里没有的文案：保持可见（失效安全），同时回报给设置页补一个开关。
-            reportUnknownTool(name)
-            return true
+        fun toolVisible(title: String?): Boolean =
+            Cfg.visible(Spec.K_TOOLS) && toolItemVisible(title)
+
+        /** The same per-tool preference is used by the homepage and native More catalogue. */
+        @JvmStatic
+        fun toolItemVisible(title: String?): Boolean {
+            val name = Spec.toolLabel(title) ?: return true
+            if (name !in Spec.toolLabels()) reportUnknownTool(name)
+            val key = Spec.K_TOOL + name
+            return Cfg.visible(key, Spec.defaultVisible(key))
+        }
+
+        internal fun toolModelLabel(model: Any?): String? {
+            val unit = fieldOrNull(model, "d")
+            val name = fieldOrNull(fieldOrNull(unit, "b"), "a") as? String ?: return null
+            val displayed = if (name.indexOf('<') >= 0 || name.indexOf('&') >= 0)
+                android.text.Html.fromHtml(name, android.text.Html.FROM_HTML_MODE_COMPACT).toString()
+            else name
+            return Spec.toolLabel(displayed)
         }
         /**
          * 把静态清单里没有的宫格文案回报给设置页（App 侧 → {@link Spec#mergeDiscovered}）。
@@ -304,7 +316,7 @@ class BaiduHooks private constructor() {
          */
         @JvmStatic
         fun reportUnknownTool(label: String?) {
-            if (label == null || label.length == 0 || label.length > 12) return
+            if (label == null || label.isEmpty() || label.length > 32 || label.any(Char::isISOControl)) return
             if (!discoveredTools.add(label)) return
             H.log("toolGrid discovered new label: " + label)
             if (Spec.mergeDiscovered(listOf(label))) Spec.persistDiscovered()

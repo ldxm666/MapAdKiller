@@ -1572,7 +1572,7 @@ object TmapTools {
             var explicitOff = false
             for (i in cells.indices) {
                 val id = cellId(cells[i])
-                if (id != null && id.length > 0 && Cfg.explicit(Spec.K_TOOL + id)) {
+                if (!id.isNullOrEmpty() && Cfg.explicit(Spec.toolKey(id))) {
                     explicitOff = true
                     break
                 }

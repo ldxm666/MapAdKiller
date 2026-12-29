@@ -48,6 +48,8 @@ class Spec private constructor() {
 
         /** 首页独立活动横幅，不包含原生业务提示。 */
         const val K_HOME_BANNER = "ui_home_banner"
+        const val K_POI_SHAKE_SHARE = "poi_shake_share"
+        const val K_POI_AI_PROMPT = "poi_ai_prompt"
 
         /** 地点详情「大家都在看」 */
         const val K_LOOK_AND_LOOK = "ui_look_and_look"
@@ -135,11 +137,7 @@ class Spec private constructor() {
                 java.util.LinkedHashSet(
                     listOf(
                         K_HOME_FEED,
-                        K_HOME_BANNER,
                         K_LOOK_AND_LOOK,
-                        K_MY_POINTS,
-                        K_MY_MINIPROGRAM,
-                        K_MY_ACTIVITY_ZONE
                     )
                 )
             )
@@ -177,6 +175,8 @@ class Spec private constructor() {
                         K_POI_SPECIAL_GOODS,   // 地点详情特惠商品 / 酒店价格
                         K_HOME_FEED,           // 首页下方推荐信息流卡片
                         K_HOME_BANNER,         // 首页独立活动横幅
+                        K_POI_SHAKE_SHARE,
+                        K_POI_AI_PROMPT,
                         K_LOOK_AND_LOOK,       // 地点详情「大家都在看」
                         K_MY_POINTS,           // 我的 · 积分中心
                         K_MY_MINIPROGRAM,      // 我的 · 小程序
@@ -316,7 +316,7 @@ class Spec private constructor() {
             "xiaochengxu_fuwu=小程序,paotuiqusong=跑腿取送,maiyao=买药,guahao=挂号," +
             "movie=电影票,banjia=拉货搬家,newweather=天气,XIEcheng=校园特权卡," +
             "meishi=美食,jiudian=酒店,jingdian=景点,repair=小修小补,liren=丽人," +
-            "yinhang_shouye=银行服务,naicha_diandian=奶茶点单,crowding=人流量预测," +
+            "yinhang_shouye=银行服务,naicha_diandan=奶茶点单,crowding=人流量预测," +
             "reserve=景区预约,ebtyj=鹅家守护,itinerary=指南,footprint=足迹," +
             "favorites=收藏,theme=特色主题,gift=活动专区,voice=导航语音,signin=积分兑礼," +
             "didianyanzheng=地点验证,business=商户中心,xqchebiao=心情车标," +
@@ -354,7 +354,7 @@ class Spec private constructor() {
                     } else {
                         learnedIds[i]
                     }
-                    map.put(learnedIds[i], title)
+                    map[toolKey(learnedIds[i]).removePrefix(K_TOOL)] = title
                 }
             }
             TOOL_IDS = map.keys.toTypedArray()
@@ -366,6 +366,12 @@ class Spec private constructor() {
 
         @Volatile
         private var LEARNED_TITLES: Array<String>? = null
+
+        @JvmStatic
+        fun toolKey(id: String): String = K_TOOL + if (id == "naicha_diandian") "naicha_diandan" else id
+
+        @JvmStatic
+        fun legacyToolKey(key: String?): String? = if (key == toolKey("naicha_diandan")) K_TOOL + "naicha_diandian" else null
 
         /** 设置页收到 hook 回报后调用：把真实工具目录交给本表（与内置表合并）。 */
         @JvmStatic
@@ -472,6 +478,9 @@ class Spec private constructor() {
                     arrayOf(
                         Row(K_SEEK_CHIPS, "搜索框上方快捷入口", "问一问、厕所、超市、美食等横向入口。", false),
                         Row(K_HOME_FAV, "设置家 / 设置公司", null, false),
+                        Row(K_HOME_BANNER, "首页新人福利 / 推广横幅", null, false),
+                        Row(K_POI_AI_PROMPT, "地点详情 AI 提问气泡", null, false),
+                        Row(K_POI_SHAKE_SHARE, "地点详情和路线页摇一摇", null, false),
                         Row(
                             K_POI_SPECIAL_GOODS, "地点详情特惠商品 / 酒店价格",
                             "打开 = 保留地点详情页中的特惠商品与房型/套餐价格卡片；关闭 = 默认去除。重进详情页生效。",
@@ -501,10 +510,13 @@ class Spec private constructor() {
                 ),
                 Cat(
                     CAT_MINE, "我的页",
-                    "推广卡片默认全部去除；以下仅保留功能卡片（打开 = 显示，关闭 = 隐藏）。", arrayOf(
+                    "打开 = 显示，关闭 = 隐藏。已打开的我的页请退出后重新进入。", arrayOf(
                         Row(K_MY_FAVORITES, "收藏所在快捷入口整排", "关闭后整排与占位一起消失。", false),
                         Row(K_MY_PERSONALIZATION, "个性化设置", null, false),
-                        Row(K_MY_VEHICLE, "我的车辆", null, false)
+                        Row(K_MY_VEHICLE, "我的车辆", null, false),
+                        Row(K_MY_POINTS, "积分中心", null, false),
+                        Row(K_MY_MINIPROGRAM, "我的小程序", null, false),
+                        Row(K_MY_ACTIVITY_ZONE, "活动专区", null, false)
                     )
                 ),
                 Cat(

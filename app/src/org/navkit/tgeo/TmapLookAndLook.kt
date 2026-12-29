@@ -75,22 +75,35 @@ object TmapLookAndLook {
 
     @JvmStatic
     fun install(cl: ClassLoader) {
-        val render = H.cls(cl, RENDER)
-        H.hookAll(render, "a", "tmap_look_render", object : XposedInterface.Hooker {
-            override fun intercept(chain: XposedInterface.Chain): Any? {
-                Diag.count("look_render", 1, 1)
-                if (Cfg.debug()) H.log(Log.INFO, MainHook.TAG, "tmap_look: render suppressed")
-                return null
-            }
-        })
+        installInternal(cl, dynamicOnly = false)
+    }
 
-        val attr = H.cls(cl, ATTR)
-        H.hookAll(attr, "updateFromStillWatchingData", "tmap_look_data",
-            object : XposedInterface.Hooker {
+    @JvmStatic
+    fun installDynamic(cl: ClassLoader): Int = installInternal(cl, dynamicOnly = true)
+
+    private fun installInternal(cl: ClassLoader, dynamicOnly: Boolean): Int {
+        var count = 0
+        val render = H.cls(cl, RENDER)?.takeIf { !dynamicOnly || it.classLoader === cl }
+        if (render != null && (!dynamicOnly || render.declaredMethods.any { it.name == "a" })) {
+            count += H.hookAll(render, "a", "tmap_look_render", object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
-                    Diag.hit("look_data")
+                    Diag.count("look_render", 1, 1)
+                    if (Cfg.debug()) H.log(Log.INFO, MainHook.TAG, "tmap_look: render suppressed")
                     return null
                 }
             })
+        }
+
+        val attr = H.cls(cl, ATTR)?.takeIf { !dynamicOnly || it.classLoader === cl }
+        if (attr != null && (!dynamicOnly || attr.declaredMethods.any { it.name == "updateFromStillWatchingData" })) {
+            count += H.hookAll(attr, "updateFromStillWatchingData", "tmap_look_data",
+                object : XposedInterface.Hooker {
+                    override fun intercept(chain: XposedInterface.Chain): Any? {
+                        Diag.hit("look_data")
+                        return null
+                    }
+                })
+        }
+        return count
     }
 }

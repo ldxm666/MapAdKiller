@@ -64,24 +64,39 @@ object AmapProtocolHooks {
                 val scene = try { sceneField?.get(chain.getThisObject()) as? String } catch (_: Throwable) { null }
                 val scoped = isHomeStream(chain.getThisObject(), sceneField)
                 H.log("amap_stream scoped=" + scoped + if (Config.debugLog()) " scene=" + scene.orEmpty().take(64) else "")
-                if (target == null || !scoped) return chain.proceed()
+                if (target == null) return chain.proceed()
                 val proxy = Proxy.newProxyInstance(cl, arrayOf<Class<*>>(callback), object : InvocationHandler {
                     override fun invoke(self: Any?, method: Method, args: Array<Any?>?): Any? {
                         var a = args
                         if ("onMessageReceived" == method.name && a != null && a.size == 1 && a[0] is JSONObject) {
                             val source = a[0] as JSONObject
-                            if (Config.debugLog()) traceHomeFrame(source)
-                            var result: JSONObject? = source
-                            try {
-                                result = AmapData.stream(source, AmapData.CURRENT)
-                            } catch (e: Exception) {
-                                diagnose("stream", e)
+                            if (scoped) {
+                                if (Config.debugLog()) traceHomeFrame(source)
+                                var result: JSONObject? = source
+                                try {
+                                    result = AmapData.stream(source, AmapData.CURRENT)
+                                } catch (e: Exception) {
+                                    diagnose("stream", e)
+                                }
+                                val name = AmapData.cardName(source).ifEmpty { "terminal" }
+                                if (reportedCards.add(name)) H.log("amap_stream card=" + name +
+                                        " visible=" + AmapCardRules.visible(source, AmapData.CURRENT) + " forwarded=" + (result != null))
+                                if (result == null) return null
+                                a = arrayOf<Any?>(result)
+                            } else {
+                                var result: JSONObject = source
+                                try {
+                                    result = AmapData.routeStream(source)
+                                } catch (e: Exception) {
+                                    diagnose("route_stream", e)
+                                }
+                                val name = AmapData.cardName(source).ifEmpty { "terminal" }
+                                val dropped = result !== source
+                                if (reportedCards.add("route|$name|$dropped")) {
+                                    H.log("amap_route_stream scene=" + scene.orEmpty().take(48) + " card=" + name + " dropped=" + dropped)
+                                }
+                                if (dropped) a = arrayOf<Any?>(result)
                             }
-                            val name = AmapData.cardName(source).ifEmpty { "terminal" }
-                            if (reportedCards.add(name)) H.log("amap_stream card=" + name +
-                                    " visible=" + AmapCardRules.visible(source, AmapData.CURRENT) + " forwarded=" + (result != null))
-                            if (result == null) return null
-                            a = arrayOf<Any?>(result)
                         }
                         try {
                             return method.invoke(target, *(a ?: emptyArray<Any?>()))
@@ -278,6 +293,8 @@ object AmapProtocolHooks {
             || raw.contains("promotion-web")
             || raw.contains("sharedtrip")
             || raw.contains("content_info")
+            || raw.contains("diversion")
+            || raw.contains("multi_ridetype_recommend")
     }
 
     private fun installResponses(cl: ClassLoader) {

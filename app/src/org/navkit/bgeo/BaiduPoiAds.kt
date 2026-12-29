@@ -79,7 +79,7 @@ class BaiduPoiAds private constructor() {
     companion object {
 
         /** 本地 H5 模板的补丁 schema；动画/结构变了改这个值即可强制重建缓存。 */
-        private const val SCHEMA = "poi-detail-cards-v4"
+        private const val SCHEMA = "poi-detail-cards-v6"
         /** 单次复制的模板体积上限（实测 web 目录 5.8MB）。 */
         private const val MAX_BYTES = 48L * 1024 * 1024
         /** 模板目录特征：必须是 component3/runtime 下的详情模板。 */
@@ -174,8 +174,8 @@ class BaiduPoiAds private constructor() {
                         "houseoverview",
                         // faqcard：22.1.20 的新名字
                         "faqcard",
-                        // 22.3.0 新增推广卡
-                        "carcouponsnew")
+                        // 22.3.0 新增推广卡与酒店新人券/促销横幅（保留酒店自身房型 hotelbookingv2 / hotelinfo）
+                        "carcouponsnew", "cardcoupon", "hotelnewuserplan", "hotelfloatrecommend", "hotellottiecard")
         )
 
         private val PREPARED: MutableMap<String, String> = java.util.LinkedHashMap<String, String>()
