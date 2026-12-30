@@ -293,6 +293,10 @@ object Config {
     // ── 本地伪登录态（按需开启，默认关闭，重启生效）────────────────────────────────
     // amap_fake_login：未登录时伪造本地登录态 + 抑制登录页入口/预登录页拦截（真实登录透传）；关闭时不安装任何钩子。
     const val K_AMAP_FAKE_LOGIN = "amap_fake_login"
+    // ── 滑动地图保持底搜/面板不动（默认关闭，按需开启）──────────────────────────
+    // true = 拦截 BasicBizUnit.h() 的地图手势自动下沉避让；false = 保持高德原生行为。
+    // 通过 Config.Flag 热读取，面板切换后即时生效，无需强停重开。
+    const val K_KEEP_PANEL_ON_GESTURE = "keep_panel_on_gesture"
     const val K_VOICE_CLASSIC = "voice_classic"
     const val K_LIGHT_RUNTIME = "light_runtime"
     // The map's default page is kept; removing it invalidates navigation return targets.
@@ -537,7 +541,8 @@ object Config {
         if (K_PUSH_KILL_OFF == key || K_PUSH_HARD_OFF == key
                 || K_SUBPROC_LOTUSPOOL_OFF == key || K_SUBPROC_JOB_OFF == key
                 || K_TRACK_OFF == key) return false
-        if (K_AMAP_FPS_ON == key || K_AMAP_BUILDING_ON == key || K_VOICE_CLASSIC == key) return false
+        if (K_AMAP_FPS_ON == key || K_AMAP_BUILDING_ON == key || K_VOICE_CLASSIC == key ||
+                K_KEEP_PANEL_ON_GESTURE == key) return false
         // 高德本地伪登录态与地点详情顶部信息气泡均默认关闭：
         if (K_AMAP_FAKE_LOGIN == key || K_HOME_MSG_BAR == key || K_POI_FIRST_BUBBLE == key) return false
         if (K_DEBUG_LOG == key || K_TOOLS_ALLOWLIST == key || K_MAP_POI == key
