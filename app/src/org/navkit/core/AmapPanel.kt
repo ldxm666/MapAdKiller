@@ -55,6 +55,11 @@ class AmapPanel private constructor() {
                                     "搜索页快捷金刚位（实验）",
                                     "搜索框下方彩色入口（美食 / 酒店 / 门票 / 加油 / 超划算 / 扫街榜）。关闭后去除该排（首次进入会有约 0.3 秒闪隐）。"
                                 ),
+                                PanelTypes.Item(
+                                    Config.K_KEEP_PANEL_ON_GESTURE,
+                                    "滑动地图时保持搜索框不动",
+                                    "默认关闭（保持原生避让）；打开后手指在地图上滑动或缩放时，底部搜索框与面板不再自动下沉。开关即时生效。"
+                                ),
                             )
                         ),
                         arrayOf<Any?>(
