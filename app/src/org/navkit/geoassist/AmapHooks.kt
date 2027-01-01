@@ -1,5 +1,7 @@
 package org.navkit.geoassist
 
+import io.github.libxposed.api.XposedInterface
+
 /** Exact application entry points. No view traversal or SDK discovery in AMap. */
 object AmapHooks {
 
@@ -49,6 +51,7 @@ object AmapHooks {
         feature("navi_scale") { AmapNaviScale.install(cl) }
         defer("search_grid") { AmapSearchGrid.install(cl) }
         feature("home") { AmapNativeHome.install(cl) }
+        feature("gesture_keep_panel") { AmapKeepPanelOnGesture.install(cl) }
         feature("tabs") { AmapTabLayout.install(cl) }
         // Cached activity widgets can show during the first home frame, before DEFER_MS.
         feature("widgets") { AmapMapWidget.install(cl) }
@@ -127,5 +130,28 @@ object AmapHooks {
             H.log("event=feature_skipped name=" + name + " reason=" + error.javaClass.simpleName)
         }
         H.logv("event=feature_probe name=" + name + " hooks=" + (H.ok.get() - before))
+    }
+}
+
+/** 高德地图手势避让开关：按住地图滑动或双指缩放时，阻止底部搜索框/面板自动下沉避让。
+ *
+ * 17.06.0.2020 实测锚点：MapHomeMapEventController 在 onMoveBegin、ACTION_MOVE 与
+ * onMapLevelChange 时统一调用 BasicBizUnit.h()V；该方法在面板非 COLLAPSED 时会重设
+ * minHeight 并 setPanelState(COLLAPSED, true)，使底搜跟随面板下移（叠加隐藏底栏压缩高度后
+ * 位移观感异常）。精确拦截这个无参入口即可保持面板位置，同时保留手动上拉/下拉与单击空白沉浸。
+ */
+object AmapKeepPanelOnGesture {
+
+    private val FLAG: Config.Flag = Config.flag(Config.K_KEEP_PANEL_ON_GESTURE)
+
+    @JvmStatic
+    fun install(cl: ClassLoader) {
+        val unit = H.cls(cl, "com.autonavi.bundle.amaphome.page.bizunit.BasicBizUnit")
+        H.hookSig(unit, "h", "amap_keep_panel_on_gesture", object : XposedInterface.Hooker {
+            override fun intercept(chain: XposedInterface.Chain): Any? {
+                if (!FLAG.on()) return chain.proceed()
+                return null
+            }
+        })
     }
 }

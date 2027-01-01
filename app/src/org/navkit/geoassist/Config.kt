@@ -292,6 +292,10 @@ object Config {
     const val K_AMAP_FPS_ON = "amap_fps_on"
     const val K_AMAP_FPS_TARGET = "amap_fps_target"
     const val K_AMAP_BUILDING_ON = "amap_building_on"
+    // ── 滑动地图保持底搜/面板不动（默认关闭，按需开启）──────────────────────────
+    // true = 拦截 BasicBizUnit.h() 的地图手势自动下沉避让；false = 保持高德原生行为。
+    // 通过 Config.Flag 热读取，面板切换后即时生效，无需强停重开。
+    const val K_KEEP_PANEL_ON_GESTURE = "keep_panel_on_gesture"
     const val K_VOICE_CLASSIC = "voice_classic"
     const val K_LIGHT_RUNTIME = "light_runtime"
     // The map's default page is kept; removing it invalidates navigation return targets.
@@ -538,7 +542,8 @@ object Config {
         if (K_PUSH_KILL_OFF == key || K_PUSH_HARD_OFF == key
                 || K_SUBPROC_LOTUSPOOL_OFF == key || K_SUBPROC_JOB_OFF == key
                 || K_TRACK_OFF == key) return false
-        if (K_AMAP_FPS_ON == key || K_AMAP_BUILDING_ON == key || K_VOICE_CLASSIC == key) return false
+        if (K_AMAP_FPS_ON == key || K_AMAP_BUILDING_ON == key || K_VOICE_CLASSIC == key ||
+                K_KEEP_PANEL_ON_GESTURE == key) return false
         if (K_HOME_MSG_BAR == key || K_POI_FIRST_BUBBLE == key) return false
         if (K_DEBUG_LOG == key || K_TOOLS_ALLOWLIST == key || K_MAP_POI == key
                 || K_TOOL_COLOR_ICON == key || K_PLACE_RECOMMEND == key) return false
