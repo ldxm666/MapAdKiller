@@ -1,90 +1,127 @@
 package org.navkit.tgeo;
 
 import android.content.SharedPreferences;
-import io.github.libxposed.api.XposedInterface;
+import android.os.Looper;
 import java.lang.reflect.*;
 import java.util.*;
 
-/** Failure recovery and engine replacement against production annotation logic. */
+/** POI migration, home lifecycle and restoration without ever masking the annotation layer. */
 public final class TmapAnnotationsTest {
-    private static int checks;
+    private static int checks, commits;
     private static final Map<String,Object> values=new HashMap<>();
-    private static Method update,request,bind;
     private static void check(boolean ok,String message){checks++;if(!ok)throw new AssertionError(message);}
-    private static void visible(boolean v){values.put(Spec.K_MAP_ANNOTATIONS,v);Cfg.invalidate();}
-    private static void update(Render r,boolean home)throws Exception{update.invoke(TmapAnnotations.INSTANCE,r,home);}
-    public static final class Render {
-        boolean labels=true,roads=true,fail;int calls;
-        public void setContentVisible(int mask,boolean v){
-            calls++;if(fail)throw new IllegalStateException("temporary-renderer");
-            if((mask&8)!=0)labels=v;if((mask&1)!=0)roads=v;
-        }
+    private static void set(Object state,String name,Object value)throws Exception{
+        Field f=state.getClass().getDeclaredField(name);f.setAccessible(true);f.set(state,value);
     }
-    public static final class Node {
-        public Object map,mMapEngine,mJNIWrapper,mTXMap;
-        Render render;
-        public Render getMapRenderController(){return render;}
+    private static int bit(String key){
+        int index=Arrays.asList(TmapPoiStyles.KEYS).indexOf(key);
+        if(index<0)throw new AssertionError("missing category "+key);
+        return 1<<index;
     }
-    public static final class Base {
-        final Node scene=new Node();boolean home=true;
-        public Node getSceneSwitch(){return scene;}
-        public boolean isHomePage(){return home;}
-        void engine(Render r){Node n=new Node();n.render=r;n.mTXMap=n;n.mJNIWrapper=n;n.mMapEngine=n;scene.map=n;}
+    private static SharedPreferences.Editor editor(){
+        Map<String,Object> pending=new HashMap<>();
+        return (SharedPreferences.Editor)Proxy.newProxyInstance(SharedPreferences.Editor.class.getClassLoader(),
+            new Class[]{SharedPreferences.Editor.class},(p,m,a)->{
+                if(m.getName().equals("putBoolean")){pending.put((String)a[0],a[1]);return p;}
+                if(m.getName().equals("commit")){commits++;values.putAll(pending);return true;}
+                throw new AssertionError(m.getName());
+            });
     }
-    public static final class Chain implements XposedInterface.Chain {
-        final Render render;final Object[] args;int calls;RuntimeException error;
-        Chain(Render r,int mask,boolean v){render=r;args=new Object[]{mask,v};}
-        public Executable getExecutable(){return null;}
-        public Object getThisObject(){return render;}
-        public List<Object> getArgs(){return Arrays.asList(args);}
-        public Object getArg(int i){return args[i];}
-        public Object proceed(){calls++;if(error!=null)throw error;render.setContentVisible((Integer)args[0],(Boolean)args[1]);return "native-result";}
-        public Object proceed(Object[] a){throw new AssertionError("mask or arguments changed");}
-        public Object proceedWith(Object t){throw new AssertionError("receiver changed");}
-        public Object proceedWith(Object t,Object[] a){return proceed(a);}
-    }
-    public static void main(String[] ignored)throws Exception{
+    private static void setup()throws Exception{
         SharedPreferences prefs=(SharedPreferences)Proxy.newProxyInstance(SharedPreferences.class.getClassLoader(),new Class[]{SharedPreferences.class},(p,m,a)->{
+            if(m.getName().equals("edit"))return editor();
             if(m.getName().equals("getAll"))return new HashMap<>(values);
             if(m.getName().equals("contains"))return values.containsKey(a[0]);
             if(m.getName().startsWith("get"))return values.getOrDefault(a[0],a[1]);return null;
         });
         for(String key:new String[]{"localCache","resolved"}){Field f=Cfg.class.getDeclaredField(key);f.setAccessible(true);f.set(null,prefs);}
         Field embedded=Cfg.class.getDeclaredField("embState");embedded.setAccessible(true);embedded.set(null,1);
-        update=TmapAnnotations.class.getDeclaredMethod("update",Object.class,boolean.class);update.setAccessible(true);
-        request=TmapAnnotations.class.getDeclaredMethod("request",XposedInterface.Chain.class,Object.class,int.class,boolean.class);request.setAccessible(true);
-        bind=TmapAnnotations.class.getDeclaredMethod("bind",Object.class);bind.setAccessible(true);
-        visible(false);
-        Render r=new Render();r.fail=true;update(r,true);
-        check(r.labels,"failed hide retains visible native labels");
-        r.fail=false;update(r,true);check(!r.labels,"failed hide retries successfully");
-        r.fail=true;visible(true);update(r,true);check(!r.labels,"failed restore remains pending");
-        r.fail=false;update(r,true);check(r.labels,"restore retries after renderer recovers");
-        visible(false);update(r,true);
-        Chain failed=new Chain(r,8,false);failed.error=new IllegalArgumentException("native-failure");
-        try{request.invoke(TmapAnnotations.INSTANCE,failed,r,8,false);throw new AssertionError("exception swallowed");}
-        catch(InvocationTargetException e){check(e.getCause()==failed.error,"native exception identity preserved");}
-        check(failed.calls==1,"throwing original executes once");
-        visible(true);update(r,true);check(r.labels,"failed native request cannot poison restore baseline");
-        for(int mask:new int[]{1,2,7,8,9,24,65535})for(boolean v:new boolean[]{false,true}){
-            visible(false);update(r,true);Chain c=new Chain(r,mask,v);
-            Object result=request.invoke(TmapAnnotations.INSTANCE,c,r,mask,v);
-            check(c.calls==1&&"native-result".equals(result),"original call and result preserved for "+mask);
-            if((mask&1)!=0)check(r.roads==v,"road bit follows native request");
-            if((mask&8)!=0){check(!r.labels,"successful native annotation request remains masked");visible(true);update(r,true);check(r.labels==v,"restores successful native intent");}
+        Cfg.invalidate();
+    }
+    private static void migration(String old,String... children){
+        values.clear();values.put(old,false);Cfg.invalidate();
+        int mask=bit(old);
+        for(String key:children){
+            mask|=bit(key);
+            check(!Cfg.explicit(key)&&!Cfg.visible(key)&&!App.read(key),"old preference inherited by "+key);
         }
-        // An engine missing during initial lifecycle must remain eligible for refresh.
-        visible(false);Base b=new Base();bind.invoke(TmapAnnotations.INSTANCE,b);
-        Render first=new Render();b.engine(first);TmapAnnotations.refresh();
-        check(!first.labels,"late engine is bound by refresh");
-        Render second=new Render();b.engine(second);TmapAnnotations.refresh();
-        check(first.labels&&!second.labels,"replacement engine receives mask and old engine is restored");
-        b.home=false;TmapAnnotations.refresh();check(second.labels,"search/navigation scene restores labels");
-        b.home=true;TmapAnnotations.refresh();check(!second.labels,"returning home reapplies mask");
-        for(int i=0;i<30;i++){
-            visible(true);TmapAnnotations.refresh();check(second.labels,"live enable "+i);
-            visible(false);TmapAnnotations.refresh();check(!second.labels,"live disable "+i);
+        check(TmapPoiCategories.hiddenMask()==mask,"only old family inherited "+old);
+        check(App.write(children[0],true)&&Cfg.explicit(children[0]),"explicit new choice");
+        mask&=~bit(children[0]);
+        check(TmapPoiCategories.hiddenMask()==mask,"new choice wins");
+        int before=commits;
+        check(App.write(old,true)&&commits==before+1,"split siblings frozen atomically");
+        mask&=~bit(old);
+        check(TmapPoiCategories.hiddenMask()==mask,"old key now independent");
+        for(int i=1;i<children.length;i++)check(Cfg.explicit(children[i])&&!App.read(children[i]),"preserved child "+children[i]);
+        check(App.write(Spec.K_MAP_ANNOTATIONS,false)&&TmapPoiCategories.hiddenMask()==TmapPoiStyles.ALL,"master hides business points");
+        check(App.write(Spec.K_MAP_ANNOTATIONS,true)&&TmapPoiCategories.hiddenMask()==mask,"master retains selections");
+    }
+    public static final class Sdk {
+        public Object mMapEngine=this,mJNIWrapper=this,mTXMap=this;
+        int renderCalls, writes;boolean fail;String path="derived";float enabled=-1f;
+        public Sdk getMapRenderController(){return this;}
+        public void setContentVisible(int type,boolean value){renderCalls++;}
+        public Sdk getStylizationController(){return this;}
+        public void setStylizationAssetPath(String path){
+            writes++;if(fail)throw new IllegalStateException("temporary");this.path=path;
         }
+        public void setStylizationParam(String key,float value){enabled=value;}
+    }
+    public static final class Base {
+        public Sdk map;Boolean home=true;
+        public Base getSceneSwitch(){return this;}
+        public Boolean isHomePage(){return home;}
+    }
+    private static Object derivative(Sdk sdk)throws Exception{
+        Method state=TmapPoiCategories.class.getDeclaredMethod("state",Object.class);state.setAccessible(true);
+        Object s=state.invoke(TmapPoiCategories.INSTANCE,sdk);
+        sdk.path="derived";
+        set(s,"applied","derived");set(s,"original","native");set(s,"enabled",0f);
+        return s;
+    }
+    public static void main(String[] ignored)throws Exception{
+        if(Looper.getMainLooper()==null)Looper.prepareMainLooper();
+        setup();
+        migration("ui_poi_transport","ui_poi_metro","ui_poi_bus","ui_poi_parking","ui_poi_fuel","ui_poi_charging","ui_poi_auto");
+        migration("ui_poi_leisure","ui_poi_entertainment","ui_poi_sports");
+        migration("ui_poi_services","ui_poi_office","ui_poi_restroom");
+        values.clear();Cfg.invalidate();
+        for(String key:TmapPoiStyles.KEYS){
+            check(App.write(key,false)&&TmapPoiCategories.hiddenMask()==bit(key),"single hidden "+key);
+            check(App.write(key,true)&&TmapPoiCategories.hiddenMask()==0,"single restored "+key);
+        }
+        for(String key:TmapPoiStyles.KEYS)check(App.write(key,false),"turn off "+key);
+        check(TmapPoiCategories.hiddenMask()==TmapPoiStyles.ALL,"manual all-off equals master");
+        values.put(Spec.K_MAP_ANNOTATIONS,false);Cfg.invalidate();
+        Method bind=TmapAnnotations.class.getDeclaredMethod("bind",Object.class);bind.setAccessible(true);
+        Base b=new Base();bind.invoke(TmapAnnotations.INSTANCE,b);
+        Sdk first=new Sdk();b.map=first;TmapAnnotations.refresh();
+        Object s=derivative(first);
+        Method home=TmapPoiCategories.class.getDeclaredMethod("homeStyle",s.getClass());home.setAccessible(true);
+        check((Boolean)home.invoke(TmapPoiCategories.INSTANCE,s),"late engine bound on home");
+        set(s,"sceneObserved",true);
+        for(Integer scene:new Integer[]{null,0,1,36,42}){
+            set(s,"scene",scene);
+            boolean expected=scene!=null&&(scene==0||scene==36);
+            check((Boolean)home.invoke(TmapPoiCategories.INSTANCE,s)==expected,"style scene guard "+scene);
+        }
+        set(s,"scene",0);
+        b.home=false;first.fail=true;TmapAnnotations.refresh();
+        check(first.writes==1&&"derived".equals(first.path),"failed restore pending");
+        first.fail=false;TmapPoiCategories.refresh();
+        check("native".equals(first.path)&&first.enabled==0f,"native restore retries with original disabled flag");
+        check(!(Boolean)home.invoke(TmapPoiCategories.INSTANCE,s),"search overrides stale home scene");
+        b.home=true;TmapAnnotations.refresh();derivative(first);
+        Sdk second=new Sdk();b.map=second;TmapAnnotations.refresh();
+        check("native".equals(first.path),"old engine restored on replacement");
+        derivative(second);b.home=null;TmapAnnotations.refresh();
+        check("native".equals(second.path),"unknown scene stays native");
+        b.home=true;TmapAnnotations.refresh();derivative(second);
+        Method detach=TmapAnnotations.class.getDeclaredMethod("detach",Object.class);detach.setAccessible(true);
+        detach.invoke(TmapAnnotations.INSTANCE,b);
+        check("native".equals(second.path),"detach restores original");
+        check(first.renderCalls==0&&second.renderCalls==0,"road and place labels never toggled");
         System.out.println("PASS TmapAnnotationsTest checks="+checks);
     }
 }

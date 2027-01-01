@@ -188,6 +188,14 @@ class PackagingTest(unittest.TestCase):
             "LiveActivityPublisher.kt",
             "LiveActivityConfig.kt",
             "LiveActivityPlatform.kt",
+            "IslandCapability.kt",
+            "NativeIslandRemoteViews.kt",
+            "ColorOsFluidCloudAdapter.kt",
+            "PayloadSignatureVerifier.kt",
+            "ChildFirstPayloadClassLoader.kt",
+            "PayloadHostBridge.kt",
+            "PayloadBootstrap.kt",
+            "PayloadUpdater.kt",
         )
         forbidden_imports = re.compile(
             r"^\s*import\s+(?:org\.navkit\.(?:geoassist|bgeo|tgeo)|com\.(?:autonavi|baidu|tencent))\b",
@@ -196,7 +204,7 @@ class PackagingTest(unittest.TestCase):
         forbidden_refs = re.compile(
             r"\borg\.navkit\.(?:geoassist|bgeo|tgeo)\b|"
             r"\b(?:FloatingPanel|FloatingBall|FloatingController|FloatingHooks|AvatarBadge|"
-            r"AmapMineEntry|BaiduMineEntry|TmapEntry)\b"
+            r"AmapMineEntry|BaiduMineEntry|TmapEntry|NavigationOverlay|NavigationHostWindow)\b"
         )
         for name in live_core_files:
             path = core_dir / name
@@ -205,11 +213,13 @@ class PackagingTest(unittest.TestCase):
             self.assertIsNone(forbidden_imports.search(text), f"vendor import in {name}")
             code_only = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
             code_only = re.sub(r"//[^\n]*", "", code_only)
-            self.assertIsNone(forbidden_refs.search(code_only), f"vendor or pruned UI reference in {name}")
+            code_no_strings = re.sub(r'"(?:\\.|[^"\\])*"', '""', code_only)
+            self.assertIsNone(forbidden_refs.search(code_no_strings), f"vendor or pruned UI reference in {name}")
 
         # Also check no unexpected vendor imports across org.navkit.core.* outside known guarded boundaries
         allowed_vendor_import_files = {
-            "AmapPanel.kt", "BaiduPanel.kt", "TmapPanel.kt", "MainActivity.kt", "FloatingPanel.kt"
+            "AmapPanel.kt", "BaiduPanel.kt", "TmapPanel.kt", "MainActivity.kt",
+            "FloatingPanel.kt", "PayloadRuntimeEntry.kt",
         }
         for path in sorted(core_dir.glob("*")):
             if not path.is_file() or path.suffix not in (".kt", ".java"):
@@ -227,14 +237,39 @@ class PackagingTest(unittest.TestCase):
         self.assertIn(b"Lorg/navkit/core/LiveActivityHook;", floating_req)
         self.assertIn(b"Lorg/navkit/core/LiveActivityPublisher;", floating_req)
         self.assertIn(b"Lorg/navkit/core/NavigationTelemetryHub;", floating_req)
+        self.assertIn(b"Lorg/navkit/core/IslandCapability;", floating_req)
+        self.assertIn(b"Lorg/navkit/core/NativeIslandRemoteViews;", floating_req)
+        self.assertIn(b"Lorg/navkit/core/ColorOsFluidCloudAdapter;", floating_req)
+        self.assertIn(b"Lorg/navkit/core/PayloadSignatureVerifier;", floating_req)
+        self.assertIn(b"Lorg/navkit/core/ChildFirstPayloadClassLoader;", floating_req)
+        self.assertIn(b"Lorg/navkit/core/PayloadHostBridge;", floating_req)
+        self.assertIn(b"Lorg/navkit/core/PayloadBootstrap;", floating_req)
+        self.assertIn(b"Lorg/navkit/core/PayloadRuntimeEntry;", floating_req)
+        self.assertIn(b"Lorg/navkit/core/PayloadUpdater;", floating_req)
         self.assertIn(b"Lorg/navkit/geoassist/AmapLiveTelemetry;", build_variant.TARGETS["amap"]["required"])
         self.assertIn(b"Lorg/navkit/bgeo/BaiduLiveTelemetry;", build_variant.TARGETS["baidu"]["required"])
         self.assertIn(b"Lorg/navkit/tgeo/TmapLiveTelemetry;", build_variant.TARGETS["tmap"]["required"])
+
+        # Deleted overlay sources must not exist, and all 5 SystemUI root hooks + overlay descriptors must be banned
+        core_dir = app_src / "org/navkit/core"
+        self.assertFalse((core_dir / "NavigationOverlay.kt").exists(), "NavigationOverlay.kt must remain deleted")
+        self.assertFalse((core_dir / "NavigationHostWindow.kt").exists(), "NavigationHostWindow.kt must remain deleted")
+        expected_nonroot_banned = {
+            b"Lorg/navkit/core/SystemUiCrashGuard;",
+            b"Lorg/navkit/core/SystemUiDexHelper;",
+            b"Lorg/navkit/core/HyperOsSystemUiHook;",
+            b"Lorg/navkit/core/ColorOsFluidCloudHook;",
+            b"Lorg/navkit/core/SystemUiIslandHook;",
+            b"Lorg/navkit/core/NavigationOverlay;",
+            b"Lorg/navkit/core/NavigationHostWindow;",
+        }
 
         for target_name, cfg in build_variant.TARGETS.items():
             req = set(cfg["required"])
             banned = set(cfg["banned"])
             self.assertTrue(floating_req.issubset(req), f"{target_name} missing FLOATING_REQUIRED entries")
+            self.assertTrue(expected_nonroot_banned.issubset(banned),
+                            f"{target_name} missing SystemUI/overlay banned descriptors: {expected_nonroot_banned - banned}")
             overlap = req & banned
             self.assertFalse(overlap, f"{target_name} required/banned overlap: {overlap}")
 

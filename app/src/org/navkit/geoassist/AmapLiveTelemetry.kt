@@ -11,6 +11,7 @@ import org.navkit.core.LiveActivityConfig
 import org.navkit.core.TurnGlyph
 import org.navkit.core.ModuleLiveUpdate
 import org.navkit.core.NavMode
+import org.navkit.core.NavigationLeg
 import org.navkit.core.NavigationTelemetry
 import org.navkit.core.NavigationTelemetryHub
 import org.navkit.core.TrafficLightState
@@ -51,19 +52,49 @@ object AmapLiveTelemetry {
     private val lastSampleLogAt = AtomicLong(0L)
     private val loggedIconSample = AtomicBoolean(false)
     private val loggedLaneSample = AtomicBoolean(false)
+    private val pages = Collections.synchronizedMap(java.util.WeakHashMap<Any, Long>())
 
-    private val NEXT_STEP_DIST_REGEX = Pattern.compile(
-        "(?:前方|距离|距)?\\s*(\\d+(?:\\.\\d+)?\\s*(?:公里|km|米|m))",
-        Pattern.CASE_INSENSITIVE
-    )
+    private fun NavMode.matches(expected: NavMode): Boolean = this == expected ||
+        (expected == NavMode.CYCLING && this == NavMode.EBIKE) ||
+        (expected == NavMode.BUS && (this == NavMode.METRO || this == NavMode.MIXED))
+
+    private fun beginBusiness(type: Int) {
+        val mode = when (type) {
+            BIZ_FOOT -> NavMode.WALKING
+            BIZ_RIDE -> NavMode.CYCLING
+            BIZ_BUS -> NavMode.BUS
+            BIZ_DRIVE_LIVE_VIEW -> NavMode.DRIVING
+            else -> return
+        }
+        // A wearable reconnect or another renderer for this trip is not a user restart.
+        val active = NavigationTelemetryHub.latestFresh(PKG)
+        if (NavigationTelemetryHub.currentSessionId(PKG) == 0L ||
+            (active != null && !active.mode.matches(mode) && active.mode != NavMode.MIXED)) {
+            NavigationTelemetryHub.markStarted(PKG)
+        }
+    }
+
+    private fun bindPage(page: Any?, mode: NavMode) {
+        if (page == null) return
+        val active = NavigationTelemetryHub.latestFresh(PKG)
+        if (active != null && active.mode == NavMode.MIXED) return
+        val session = NavigationTelemetryHub.currentSessionId(PKG)
+        pages[page] = if (session == 0L || active != null && !active.mode.matches(mode))
+            NavigationTelemetryHub.markStarted(PKG) else session
+    }
+
+    private fun finishPage(page: Any?) {
+        if (page != null) pages.remove(page)?.let { NavigationTelemetryHub.clear(PKG, it) }
+    }
+
+    private const val DISTANCE = """\d+(?:\.\d+)?\s*(?:公里|千米|km|米|m)(?![a-z/])"""
+    private const val DURATION = """\d+(?:\.\d+)?\s*(?:小时(?:\s*\d+\s*分(?:钟)?)?|分钟|min|分)"""
+    private val NEXT_STEP_DIST_REGEX = Pattern.compile("($DISTANCE)", Pattern.CASE_INSENSITIVE)
     private val REMAINING_DIST_REGEX = Pattern.compile(
-        "(?:剩余|全程剩余|还剩)\\s*(\\d+(?:\\.\\d+)?\\s*(?:公里|km|米|m))",
+        "(?:剩余(?:距离|里程)?|还剩|距(?:离)?(?:终点|目的地))[：:\\s]*约?\\s*($DISTANCE)",
         Pattern.CASE_INSENSITIVE
     )
-    private val REMAINING_TIME_REGEX = Pattern.compile(
-        "(?:约|剩余|还需)?\\s*(\\d+(?:\\.\\d+)?\\s*(?:小时|分钟|min|分))",
-        Pattern.CASE_INSENSITIVE
-    )
+    private val REMAINING_TIME_REGEX = Pattern.compile("($DURATION)", Pattern.CASE_INSENSITIVE)
     private val ETA_REGEX = Pattern.compile("(?:预计)?\\s*(\\d{1,2}:\\d{2})\\s*到达")
     private val ROAD_REGEX = Pattern.compile(
         "(?:进入|沿|驶入|转入|去往)\\s*([\\u4e00-\\u9fa5A-Za-z0-9·_-]{2,18})"
@@ -156,6 +187,9 @@ object AmapLiveTelemetry {
 
         // 2. WearableService (Java -> AMapDeviceManager entry)
         resolveClass(cl, "com.amap.bundle.wearable.WearableService")?.let { c ->
+            ok += hookAllSafe(c, "bizBegin", "amap_lt_wear_svc_begin") { args ->
+                (args.firstOrNull() as? Number)?.let { beginBusiness(it.toInt()) }
+            }
             ok += hookAllSafe(c, "sendMessage", "amap_lt_wear_svc_msg") { args ->
                 val bizType = (args.getOrNull(0) as? Number)?.toInt() ?: return@hookAllSafe
                 val payload = args.getOrNull(1) as? String ?: return@hookAllSafe
@@ -178,6 +212,68 @@ object AmapLiveTelemetry {
     @Volatile private var nativeDrive = false
     private var iconReader: java.lang.reflect.Method? = null
 
+    // Both 17.06 variants use PerfOptUtils.a(String) to read these AJX counters on
+    // AjxRouteCarNaviPage.destroy. The shared store can still contain the prior trip.
+    private var routeStatReader: java.lang.reflect.Method? = null
+    private data class RouteStats(val meters: Int, val seconds: Int, val total: Int)
+    private class DrivePage(val session: Long, val baseline: RouteStats?) {
+        @Volatile var savedTime: Pair<Long, String>? = null
+        @Volatile var last = baseline
+    }
+    @Volatile private var drivePage: DrivePage? = null
+
+    private fun readRouteStats(): RouteStats? {
+        val reader = routeStatReader ?: return null
+        return runCatching {
+            fun value(key: String): Int {
+                val number = reader.invoke(null, key)?.toString()?.toDoubleOrNull() ?: return -1
+                return number.takeIf { it >= 1 && it <= Int.MAX_VALUE }?.toInt() ?: -1
+            }
+            RouteStats(value("remainDistance"), value("remainTime"), value("distance"))
+        }.getOrNull()
+    }
+
+    private fun openDrivePage() {
+        beginBusiness(BIZ_DRIVE_LIVE_VIEW)
+        drivePage = DrivePage(NavigationTelemetryHub.currentSessionId(PKG), readRouteStats())
+    }
+
+    private fun currentDrivePage() = drivePage?.takeIf {
+        it.session != 0L && it.session == NavigationTelemetryHub.currentSessionId(PKG)
+    }
+
+    private fun resumeDriving() {
+        val previous = NavigationTelemetryHub.latestFresh(PKG, maxAgeMs = Long.MAX_VALUE)
+        if (previous == null || previous.mode == NavMode.DRIVING) NavigationTelemetryHub.markResumed(PKG)
+    }
+
+    // The continue-navigation card stores remaining time in seconds. Saving its data
+    // is a telemetry update only. It can happen before the first LiveView frame.
+    private fun saveDriveSummary(raw: String) {
+        val page = currentDrivePage() ?: return
+        val data = JSONObject(raw)
+        val time = formatOptionalTime(data, "remainTime")
+        val distance = formatOptionalDist(data, "remainDistance")
+        if (time.isNotEmpty()) page.savedTime = SystemClock.uptimeMillis() to time
+        if (time.isNotEmpty() || distance.isNotEmpty()) mergeDriveSummary(distance, time, session = page.session)
+    }
+
+    private fun mergeDriveSummary(distance: String, time: String, eta: String = "",
+                                  lane: String = "", progress: Int = -1, session: Long = 0L) {
+        val active = NavigationTelemetryHub.latestFresh(PKG)?.takeIf { it.mode == NavMode.DRIVING } ?: return
+        if (session != 0L && active.sessionId != session) return
+        val updated = active.copy(
+            remainingDistance = distance.ifBlank { active.remainingDistance },
+            remainingTime = time.ifBlank { active.remainingTime },
+            etaText = eta.ifBlank { active.etaText },
+            laneGuidance = lane.ifBlank { active.laneGuidance },
+            progressPercent = if (progress in 0..100) progress else active.progressPercent
+        )
+        if (updated != active) NavigationTelemetryHub.mergePartial(PKG) {
+            if (it == null || it === active) updated else it
+        }
+    }
+
     // Type 6 closes LiveView when Amap comes to the foreground. It does NOT end the trip.
     private fun endNativeRoute() {
         nativeDrive = false
@@ -187,19 +283,46 @@ object AmapLiveTelemetry {
 
     private fun hookDriveAndTrafficLight(cl: ClassLoader): Int {
         var ok = 0
-        if (Build.VERSION.SDK_INT >= 36 && !HostPrefs.embedded()) {
-            resolveClass(cl, "com.amap.bundle.drive.ajx.module.ModuleDriveNavi")?.let { c ->
-                ok += hookAllSafe(c, "onCalRoute", "amap_lt_native_route") { args ->
-                    endNativeRoute()
-                    nativeDrive = LiveActivityConfig.nativeSenderActive()
-                    if (nativeDrive) {
-                        iconReader = runCatching { cl.loadClass("com.autonavi.jni.ajx3.platform.ackor.AjxFileInfo")
-                            .getMethod("getFileDataByPath", String::class.java) }.getOrNull()
-                        val payload = args.firstOrNull() as? String ?: return@hookAllSafe
-                        ModuleLiveUpdate.drivePlan = AmapDriveRoute.read(cl, payload)?.let { it::enrich }
-                    }
+        routeStatReader = runCatching {
+            cl.loadClass("com.amap.bundle.perfopt.util.PerfOptUtils").getMethod("a", String::class.java)
+                .takeIf { java.lang.reflect.Modifier.isStatic(it.modifiers) && it.returnType == Any::class.java }
+        }.getOrNull()
+        resolveClass(cl, "com.amap.bundle.drive.navi.drivenavi.normal.page.AjxRouteCarNaviPage", optional = true)?.let { c ->
+            ok += hookAllSafe(c, "onCreate", "amap_lt_drive_page", invokeAfter = false) { openDrivePage() }
+        }
+        resolveClass(cl, "com.amap.bundle.drive.ajx.module.ModuleDriveCommonBusinessImpl", optional = true)?.let { c ->
+            ok += hookAllSafe(c, "saveContinueNavi", "amap_lt_drive_summary") { args ->
+                (args.firstOrNull() as? String)?.let(::saveDriveSummary)
+            }
+        }
+        resolveClass(cl, "com.amap.bundle.drive.common.dialog.continuenavi.ModuleRouteFeatureCard", optional = true)?.let { c ->
+            ok += hookAllSafe(c, "startContinueCarNavigation", "amap_lt_drive_continue", requireTrue = true) {
+                resumeDriving()
+            }
+        }
+        resolveClass(cl, "com.amap.bundle.drive.DriveNaviService")?.let { c ->
+            ok += hookAllSafe(c, "startNavi", "amap_lt_drive_start") {
+                beginBusiness(BIZ_DRIVE_LIVE_VIEW)
+            }
+        }
+        resolveClass(cl, "com.amap.bundle.drive.ajx.module.ModuleDriveNavi")?.let { c ->
+            ok += hookAllSafe(c, "doNaviFinish", "amap_lt_native_end") {
+                endNativeRoute()
+                clearIfMode(NavMode.DRIVING)
+            }
+        }
+        resolveClass(cl, "com.amap.bundle.drive.ajx.module.ModuleDriveNavi")?.let { c ->
+            ok += hookAllSafe(c, "onCalRoute", "amap_lt_native_route") { args ->
+                endNativeRoute()
+                val active = LiveActivityConfig.isEnabled() &&
+                    LiveActivityConfig.platformMode() != LiveActivityConfig.PLATFORM_OFF
+                nativeDrive = active
+                if (active) {
+                    iconReader = runCatching { cl.loadClass("com.autonavi.jni.ajx3.platform.ackor.AjxFileInfo")
+                        .getMethod("getFileDataByPath", String::class.java) }.getOrNull()
+                    val payload = args.firstOrNull() as? String ?: return@hookAllSafe
+                    ModuleLiveUpdate.drivePlan = AmapDriveRoute.read(cl, payload)?.let { it::enrich }
                 }
-                ok += hookAllSafe(c, "doNaviFinish", "amap_lt_native_end") { endNativeRoute() }
             }
         }
         // Oppo Drive Live View (DriveLiveViewNaviInfo / DriveLiveViewTrafficLightInfo / lanes).
@@ -356,23 +479,31 @@ object AmapLiveTelemetry {
             }
         }
         resolveClass(cl, "com.autonavi.minimap.route.foot.page.AjxFootNaviPage")?.let { c ->
-            ok += hookAllSafe(c, "onNotifyChange", "amap_lt_foot_notify") { args ->
+            ok += hookAllSafeWithThis(c, "onCreate", "amap_lt_foot_create") { page, _ ->
+                bindPage(page, NavMode.WALKING)
+            }
+            ok += hookAllSafeWithThis(c, "onNotifyChange", "amap_lt_foot_notify") { page, args ->
+                if (page != null && pages[page]?.let { it != NavigationTelemetryHub.currentSessionId(PKG) } == true) return@hookAllSafeWithThis
                 val title = args.getOrNull(0) as? String ?: ""
                 val text = args.getOrNull(1) as? String ?: ""
                 handleWalkBikeText(NavMode.WALKING, title, text)
             }
-            ok += hookAllSafe(c, "destroy", "amap_lt_foot_destroy") { _ ->
-                clearIfMode(NavMode.WALKING)
+            ok += hookAllSafeWithThis(c, "destroy", "amap_lt_foot_destroy") { page, _ ->
+                finishPage(page)
             }
         }
         resolveClass(cl, "com.autonavi.minimap.route.ride.dest.page.AjxRideNaviPageNew")?.let { c ->
-            ok += hookAllSafe(c, "onNotifyChange", "amap_lt_ride_notify") { args ->
+            ok += hookAllSafeWithThis(c, "onCreate", "amap_lt_ride_create") { page, _ ->
+                bindPage(page, NavMode.CYCLING)
+            }
+            ok += hookAllSafeWithThis(c, "onNotifyChange", "amap_lt_ride_notify") { page, args ->
+                if (page != null && pages[page]?.let { it != NavigationTelemetryHub.currentSessionId(PKG) } == true) return@hookAllSafeWithThis
                 val title = args.getOrNull(0) as? String ?: ""
                 val text = args.getOrNull(1) as? String ?: ""
                 handleWalkBikeText(NavMode.CYCLING, title, text)
             }
-            ok += hookAllSafe(c, "destroy", "amap_lt_ride_destroy") { _ ->
-                clearIfMode(NavMode.CYCLING)
+            ok += hookAllSafeWithThis(c, "destroy", "amap_lt_ride_destroy") { page, _ ->
+                finishPage(page)
             }
         }
         return ok
@@ -409,12 +540,8 @@ object AmapLiveTelemetry {
                     content = args.getOrNull(2) as? String ?: ""
                 )
             }
-            ok += hookAllSafe(c, "cancelForegroundNotification", "amap_lt_ajx_fg_cancel") { args ->
-                val id = args.getOrNull(0) as? String ?: ""
-                if (isRouteChannelHint(id)) {
-                    NavigationTelemetryHub.clear(PKG)
-                }
-            }
+            // Foreground notifications can be withdrawn on returning to the map.
+            // Only matching business/page end events close the navigation session.
         }
 
         resolveClass(cl, "com.autonavi.bundle.amaphome.compat.service.NotifyServiceImpl")?.let { c ->
@@ -424,9 +551,6 @@ object AmapLiveTelemetry {
                 val title = args.getOrNull(2) as? String ?: ""
                 val content = args.getOrNull(3) as? String ?: ""
                 handleNotificationChannelUpdate(chKey, title, content)
-            }
-            ok += hookAllSafe(c, "clearPush", "amap_lt_notify_svc_clr") { _ ->
-                NavigationTelemetryHub.clear(PKG)
             }
         }
 
@@ -584,10 +708,7 @@ object AmapLiveTelemetry {
 
     private fun handleDriveLiveView(dataType: Int, dataStr: String) {
         when (dataType) {
-            6 -> {
-                clearIfMode(NavMode.DRIVING)
-                return
-            }
+            6 -> return // Foreground closes this renderer only. bizEnd / doNaviFinish end navigation.
             1 -> {
                 if (dataStr.isNotEmpty()) handleTrafficLightPayload(dataStr)
                 return
@@ -596,7 +717,7 @@ object AmapLiveTelemetry {
                 if (dataStr.isNotEmpty() && dataStr != "[]") {
                     val lane = parseLaneJsonOrText(dataStr)
                     if (lane.isNotEmpty()) {
-                        NavigationTelemetryHub.updateDriving(PKG, modeIconKey = if (nativeDrive) "nav" else "drive", laneGuidance = lane)
+                        mergeDriveSummary("", "", lane = lane)
                     }
                 }
                 return
@@ -608,7 +729,7 @@ object AmapLiveTelemetry {
                     }
                     val lane = parseLaneJsonOrText(dataStr)
                     if (lane.isNotEmpty()) {
-                        NavigationTelemetryHub.updateDriving(PKG, modeIconKey = if (nativeDrive) "nav" else "drive", laneGuidance = lane)
+                        mergeDriveSummary("", "", lane = lane)
                     }
                 }
                 return
@@ -632,20 +753,53 @@ object AmapLiveTelemetry {
                     }
                     val nextAction = d.optString("nextAction", "").trim()
                     val nextTarget = d.optString("nextTarget", "").trim()
-                    val remDist = formatOptionalDist(d, "remainDistance", "remainDist", "routeRemainDist", "route_remain_dist")
-                    val remTime = formatOptionalTime(d, "remainTime", "routeRemainTime", "route_remain_time")
+                    var remDist = formatOptionalDist(d, "remainDistance", "remainDist", "routeRemainDist", "route_remain_dist")
+                    var remTime = formatOptionalTime(d, "remainTime", "routeRemainTime", "route_remain_time")
                     val eta = d.optString("eta", d.optString("etaText", "")).trim()
                     val lane = d.optString("lane", d.optString("laneGuidance", "")).trim()
-                    val progress = d.optInt("progress", d.optInt("progressPercent", -1))
-
-                    val turns = if (LiveActivityConfig.nativeSenderActive()) ModuleLiveUpdate.turnsIn(nextAction) else null
-                    val extracted = turns?.first ?: extractManeuver(nextAction)
+                    var progress = d.optInt("progress", d.optInt("progressPercent", -1))
+                    if (stepDist.isEmpty() && nextAction.isEmpty() && nextTarget.isEmpty()) {
+                        mergeDriveSummary(remDist, remTime, eta, lane, progress)
+                        return
+                    }
                     val prev = NavigationTelemetryHub.latestFresh(PKG)
+                    val page = currentDrivePage()
+                    if (page != null && (remDist.isEmpty() || remTime.isEmpty())) {
+                        val baseline = page.baseline
+                        val stats = if (baseline != null) readRouteStats() else null
+                        if (stats != null && baseline != null) {
+                            val last = page.last
+                            page.last = stats
+                            // AJX writes individual fields. An updated total alone cannot prove
+                            // that remaining distance or time belongs to the newly opened route.
+                            if (remDist.isEmpty() && stats.meters > 0 && stats.meters != baseline.meters &&
+                                (stats.total <= 0 || stats.meters <= stats.total) &&
+                                (stats.meters != last?.meters || prev?.remainingDistance.isNullOrEmpty())) {
+                                remDist = formatMeters(stats.meters)
+                                if (progress !in 0..100 && stats.total > 0) {
+                                    progress = ((stats.total - stats.meters) * 100L / stats.total).toInt()
+                                }
+                            }
+                            if (remTime.isEmpty() && stats.seconds != baseline.seconds &&
+                                (stats.seconds != last?.seconds || prev?.remainingTime.isNullOrEmpty())) {
+                                remTime = formatSeconds(stats.seconds)
+                            }
+                        }
+                        if (remTime.isEmpty() && prev?.remainingTime.isNullOrEmpty()) remTime = page.savedTime?.takeIf {
+                            SystemClock.uptimeMillis() - it.first in 0L..NavigationTelemetryHub.DEFAULT_TTL_MS
+                        }?.second.orEmpty()
+                        if (currentDrivePage() !== page) return
+                    }
+
+                    val enriched = nativeDrive || (LiveActivityConfig.isEnabled() &&
+                        LiveActivityConfig.platformMode() != LiveActivityConfig.PLATFORM_OFF)
+                    val turns = if (enriched) ModuleLiveUpdate.turnsIn(nextAction) else null
+                    val extracted = turns?.first ?: extractManeuver(nextAction)
                     val keepPrevTurn = extracted.isEmpty() &&
                         (nextAction.isEmpty() || nextAction == "进入" || nextAction == "沿" || nextAction == "驶入" ||
-                            nativeDrive && nextAction == "去往") &&
+                            enriched && nextAction == "去往") &&
                         prev != null && prev.mode == NavMode.DRIVING &&
-                        (!nativeDrive || AmapDriveRoute.sameStep(prev, nextTarget, nextAction, stepDist)) &&
+                        (!enriched || AmapDriveRoute.sameStep(prev, nextTarget, nextAction, stepDist)) &&
                         prev.modeIconKey in setOf("left", "right", "uturn", "roundabout", "straight", "arrive")
                     val maneuver = when {
                         extracted.isNotEmpty() -> extracted
@@ -691,7 +845,9 @@ object AmapLiveTelemetry {
                 H.log(Log.INFO, TAG, "event=amap_lt_icon_sample iconType=${iconPath.take(120)}")
             }
             val (iconKey, maneuver) = decodeAmapTurnIconType(iconPath)
-            if (nativeDrive && iconPath.matches(Regex(""".*/amap_bundle_lib_drivecommon/src/img/sou\d{1,3}@2x\.webp"""))) {
+            val enriched = nativeDrive || (LiveActivityConfig.isEnabled() &&
+                LiveActivityConfig.platformMode() != LiveActivityConfig.PLATFORM_OFF)
+            if (enriched && iconPath.matches(Regex(""".*/amap_bundle_lib_drivecommon/src/img/sou\d{1,3}@2x\.webp"""))) {
                 TurnGlyph.update(iconPath, maneuver) {
                     val bytes = iconReader?.invoke(null, iconPath) as? ByteArray ?: return@update null
                     if (bytes.size !in 1..65536) return@update null
@@ -715,8 +871,10 @@ object AmapLiveTelemetry {
         val numMatcher = Pattern.compile("(?:sou|maneuver|turn|icon)[_-]?(\\d{1,2})(?:\\D|$)").matcher(lower)
         if (numMatcher.find()) {
             val code = numMatcher.group(1)?.toIntOrNull() ?: -1
-            if (nativeDrive && code == 65) return Pair("left", "靠左行驶")
-            if (nativeDrive && code == 66) return Pair("right", "靠右行驶")
+            val enriched = nativeDrive || (LiveActivityConfig.isEnabled() &&
+                LiveActivityConfig.platformMode() != LiveActivityConfig.PLATFORM_OFF)
+            if (enriched && code == 65) return Pair("left", "靠左行驶")
+            if (enriched && code == 66) return Pair("right", "靠右行驶")
             when (code) {
                 2, 6, 20 -> return Pair("left", "左转")
                 3, 7, 21 -> return Pair("right", "右转")
@@ -836,21 +994,23 @@ object AmapLiveTelemetry {
             val msg = root.optJSONObject("message") ?: return
             val status = msg.optInt("status", -1)
             val isArrived = msg.optBoolean("isArrived", false)
-            if (status == 0 || isArrived) {
-                NavigationTelemetryHub.clear(PKG)
-                return
-            }
-            val bizStr = root.optString("bizType", "")
-            val mode = explicitMode ?: when {
-                bizStr == "102" || bizStr.equals("ride", ignoreCase = true) -> NavMode.CYCLING
-                else -> NavMode.WALKING
-            }
-
             val firstDesc = msg.optString("first_desc", "").trim()
             val secondDesc = msg.optString("second_desc", "").trim()
             val combined = "$firstDesc $secondDesc".trim()
-            if (combined.isEmpty()) return
-
+            val biz = root.optString("bizType", msg.optString("bizType")).lowercase(Locale.ROOT)
+            val vehicle = msg.optString("vehicleType", root.optString("vehicleType")).lowercase(Locale.ROOT)
+            val mode = when {
+                explicitMode == NavMode.WALKING || biz in setOf("101", "foot", "walk") -> NavMode.WALKING
+                electric(vehicle) || electric(biz) || electric(combined) -> NavMode.EBIKE
+                explicitMode != null -> explicitMode
+                biz in setOf("102", "ride", "bike") || combined.contains("骑行") -> NavMode.CYCLING
+                combined.contains("步行") -> NavMode.WALKING
+                else -> return
+            }
+            if (status == 0 || isArrived) {
+                clearIfMode(mode)
+                return
+            }
             val segRemain = positiveInt(
                 msg.optInt("segment_remain_dist", -1),
                 msg.optInt("segment_remain_length", -1),
@@ -869,11 +1029,10 @@ object AmapLiveTelemetry {
             val maneuver = extractManeuver(firstDesc)
                 .ifEmpty { extractManeuver(secondDesc) }
                 .ifEmpty { footRideIconToManeuver(msg.optInt("icon", -1)) }
-            val defaultIcon = if (mode == NavMode.CYCLING) "bike" else "walk"
-            val iconKey = maneuverToIconKey(maneuver, defaultIcon)
+            val iconKey = maneuverToIconKey(maneuver, "nav")
 
             val nextDist = if (segRemain > 0) formatMeters(segRemain)
-            else extractGroup(NEXT_STEP_DIST_REGEX, firstDesc)
+            else nextStepDistance(firstDesc)
 
             val nextRoad = msg.optString("next_route_name", "").trim()
                 .ifEmpty { extractGroup(ROAD_REGEX, secondDesc) }
@@ -884,6 +1043,9 @@ object AmapLiveTelemetry {
 
             val remTime = if (routeRemainTime > 0) formatSeconds(routeRemainTime)
             else extractGroup(REMAINING_TIME_REGEX, combined)
+            val eta = extractGroup(ETA_REGEX, combined)
+            if (combined.isEmpty() && maneuver.isEmpty() && nextDist.isEmpty() && nextRoad.isEmpty() &&
+                remDist.isEmpty() && remTime.isEmpty()) return
 
             val progress = if (routeTotalDist > 0 && routeRemainDist in 0..routeTotalDist) {
                 (((routeTotalDist - routeRemainDist).toLong() * 100L) / routeTotalDist.toLong())
@@ -901,6 +1063,7 @@ object AmapLiveTelemetry {
                 nextRoadName = nextRoad,
                 remainingDistance = remDist,
                 remainingTime = remTime,
+                etaText = eta,
                 progressPercent = progress
             )
         } catch (_: Throwable) {
@@ -914,7 +1077,14 @@ object AmapLiveTelemetry {
             val title = p.optString("title", "").trim()
             val content = p.optString("content", "").trim()
             val subContent = p.optString("subContent", "").trim()
-            if (title.isEmpty() && content.isEmpty()) return
+            if (title.isEmpty() && content.isEmpty()) {
+                if (subContent.isNotEmpty()) mergeDriveSummary(
+                    extractGroup(REMAINING_DIST_REGEX, subContent),
+                    extractGroup(REMAINING_TIME_REGEX, subContent),
+                    extractGroup(ETA_REGEX, subContent)
+                )
+                return
+            }
             handleGenericNavText(title, "$content $subContent".trim(), "drive")
         } catch (_: Throwable) {
         }
@@ -974,13 +1144,40 @@ object AmapLiveTelemetry {
     private fun handleTransitJson(rawJson: String) {
         try {
             val jo = JSONObject(rawJson)
-            val title = jo.optString("title", jo.optString("mainTitle", "")).trim()
-            val content = jo.optString("content", jo.optString("subTitle", "")).trim()
-            if (title.isNotEmpty() || content.isNotEmpty()) {
-                handleTransitText(title, content, "bus")
+            val msg = jo.optJSONObject("message") ?: jo
+            val title = msg.optString("title", msg.optString("mainTitle", "")).trim()
+            val content = msg.optString("content", msg.optString("subTitle", "")).trim()
+            val segments = msg.optJSONArray("legs") ?: msg.optJSONArray("segments")
+            val legs = ArrayList<NavigationLeg>()
+            if (segments != null && segments.length() in 1..32) {
+                for (i in 0 until segments.length()) {
+                    val segment = segments.optJSONObject(i)
+                    val name = segment?.optString("mode", segment.optString("type")).orEmpty()
+                    val mode = segmentMode(name)
+                    if (mode == null || segment == null) {
+                        legs.clear()
+                        break
+                    }
+                    legs.add(NavigationLeg(mode, segment.optString("lineName").ifEmpty {
+                        formatOptionalDist(segment, "distance")
+                    }))
+                }
+            }
+            val index = msg.optInt("currentLeg", msg.optInt("currentSegmentIndex", -1))
+            if (title.isNotEmpty() || content.isNotEmpty() || index in legs.indices) {
+                handleTransitText(title, content, "bus", legs, index)
             }
         } catch (_: Throwable) {
         }
+    }
+
+    private fun segmentMode(name: String): NavMode? = when (name.lowercase(Locale.ROOT)) {
+        "foot", "walk", "walking", "步行" -> NavMode.WALKING
+        "bike", "ride", "cycling", "骑行" -> NavMode.CYCLING
+        "ebike", "e_bike", "电动车", "电动自行车" -> NavMode.EBIKE
+        "bus", "公交" -> NavMode.BUS
+        "metro", "subway", "地铁" -> NavMode.METRO
+        else -> null
     }
 
     private fun handleRouteNaviInfoJson(jo: JSONObject) {
@@ -1008,15 +1205,21 @@ object AmapLiveTelemetry {
         status: Int,
         icon: Int
     ) {
+        val b = bizType.lowercase(Locale.ROOT)
         if (status == 0 && title.isEmpty() && content.isEmpty()) {
-            NavigationTelemetryHub.clear(PKG)
+            when (b) {
+                "101", "foot", "walk" -> clearIfMode(NavMode.WALKING)
+                "102", "ride", "bike", "ebike" -> clearIfMode(NavMode.CYCLING)
+                "103", "bus", "subway", "transit" -> clearIfMode(NavMode.BUS)
+                "111", "drive", "car" -> clearIfMode(NavMode.DRIVING)
+            }
             return
         }
-        val b = bizType.lowercase(Locale.ROOT)
         when {
-            b.contains("ride") -> handleWalkBikeText(NavMode.CYCLING, title, content, icon)
-            b.contains("foot") || b.contains("walk") -> handleWalkBikeText(NavMode.WALKING, title, content, icon)
-            b.contains("bus") || b.contains("subway") || b.contains("transit") ->
+            electric(b) -> handleWalkBikeText(NavMode.EBIKE, title, content, icon)
+            b == "102" || b.contains("ride") || b == "bike" -> handleWalkBikeText(NavMode.CYCLING, title, content, icon)
+            b == "101" || b.contains("foot") || b.contains("walk") -> handleWalkBikeText(NavMode.WALKING, title, content, icon)
+            b == "103" || b.contains("bus") || b.contains("subway") || b.contains("transit") ->
                 handleTransitText(title, content, b)
             else -> handleGenericNavText(title, content, b)
         }
@@ -1028,7 +1231,7 @@ object AmapLiveTelemetry {
         val combined = "$title $content"
 
         when {
-            ch.contains("bus") || ch.contains("transfer") -> {
+            ch.contains("bus") || ch.contains("transfer") || ch.contains("subway") || ch.contains("metro") -> {
                 if (isGenericBoilerplate(combined) && hasActionableTransitTelemetry()) return
                 handleTransitText(title, content, ch)
             }
@@ -1036,17 +1239,17 @@ object AmapLiveTelemetry {
                 if (isGenericBoilerplate(combined) && hasActionableModeTelemetry(NavMode.WALKING)) return
                 handleWalkBikeText(NavMode.WALKING, title, content)
             }
-            ch.contains("ride") || ch.contains("noti_ride") || ch.contains("danche") -> {
+            ch.contains("ebike") || ch.contains("e_bike") -> handleWalkBikeText(NavMode.EBIKE, title, content)
+            ch.contains("ride") || ch.contains("bike") || ch.contains("danche") -> {
                 if (isGenericBoilerplate(combined) && hasActionableModeTelemetry(NavMode.CYCLING)) return
                 handleWalkBikeText(NavMode.CYCLING, title, content)
+            }
+            ch.contains("cruise") || ch.contains("edog") -> {
+                if (!isGenericBoilerplate(combined)) publishCruise(combined)
             }
             ch.contains("car") || ch.contains("drive") -> {
                 if (isGenericBoilerplate(combined) && hasActionableModeTelemetry(NavMode.DRIVING)) return
                 handleDrivingText(title, content)
-            }
-            ch.contains("bg_cruise") || ch.contains("edog") -> {
-                if (isGenericBoilerplate(combined) && hasActionableModeTelemetry(NavMode.CRUISE)) return
-                handleGenericNavText(title, content, ch)
             }
             ch.contains("jiaoche") || ch.contains("taxi") -> {
                 publishSimpleMode(NavMode.TAXI, "taxi", title, content)
@@ -1069,7 +1272,11 @@ object AmapLiveTelemetry {
             handleTransitText(title, content, channelHint)
             return
         }
-        if (combined.contains("骑行")) {
+        if (combined.contains("巡航")) {
+            publishCruise(combined)
+            return
+        }
+        if (electric(combined) || combined.contains("骑行")) {
             handleWalkBikeText(NavMode.CYCLING, title, content)
             return
         }
@@ -1098,19 +1305,24 @@ object AmapLiveTelemetry {
                 state = lightState,
                 seconds = lightSec,
                 roadName = extractGroup(ROAD_REGEX, combined),
-                distance = extractGroup(NEXT_STEP_DIST_REGEX, combined)
+                distance = nextStepDistance(combined)
             )
             if (extractManeuver(combined).isEmpty()) return
         }
 
         val maneuver = extractManeuver(combined)
         val iconKey = maneuverToIconKey(maneuver, "drive")
-        val nextDist = extractGroup(NEXT_STEP_DIST_REGEX, combined)
+        val nextDist = nextStepDistance(combined)
         val nextRoad = extractGroup(ROAD_REGEX, combined)
         val remDist = extractGroup(REMAINING_DIST_REGEX, combined)
         val remTime = extractGroup(REMAINING_TIME_REGEX, combined)
         val eta = extractGroup(ETA_REGEX, combined)
         val lane = extractGroup(LANE_REGEX, combined)
+        if (maneuver.isEmpty() && nextDist.isEmpty() && nextRoad.isEmpty() &&
+            NavigationTelemetryHub.latestFresh(PKG)?.mode == NavMode.DRIVING) {
+            mergeDriveSummary(remDist, remTime, eta, lane)
+            return
+        }
 
         NavigationTelemetryHub.updateDriving(
             pkg = PKG,
@@ -1125,15 +1337,27 @@ object AmapLiveTelemetry {
         )
     }
 
-    private fun handleWalkBikeText(mode: NavMode, title: String, content: String, iconCode: Int = -1) {
+    private fun electric(value: String): Boolean =
+        value in setOf("ebike", "e_bike", "electric_bike", "电动车", "电动自行车") ||
+            value.contains("电动车导航") || value.contains("电动自行车导航") || value.contains("电动车骑行")
+
+    private fun publishCruise(text: String) {
+        val info = Regex("""(?:限速\s*\d{1,3}(?:公里/小时|km/h)?|前方缓行|前方拥堵|道路畅通|注意测速|注意安全)""")
+            .find(text)?.value.orEmpty()
+        NavigationTelemetryHub.publish(PKG, NavigationTelemetry(mode = NavMode.CRUISE,
+            maneuver = info.ifEmpty { "巡航" }, modeIconKey = "cruise",
+            nextRoadName = extractGroup(ROAD_REGEX, text)))
+    }
+
+    private fun handleWalkBikeText(requestedMode: NavMode, title: String, content: String, iconCode: Int = -1) {
         val combined = "$title $content".trim()
         if (combined.isEmpty()) return
+        val mode = if (requestedMode == NavMode.CYCLING && electric(combined)) NavMode.EBIKE else requestedMode
         if (isGenericBoilerplate(combined) && hasActionableModeTelemetry(mode)) return
 
         val maneuver = extractManeuver(combined).ifEmpty { footRideIconToManeuver(iconCode) }
-        val defaultIcon = if (mode == NavMode.CYCLING) "bike" else "walk"
-        val iconKey = maneuverToIconKey(maneuver, defaultIcon)
-        val nextDist = extractGroup(NEXT_STEP_DIST_REGEX, combined)
+        val iconKey = maneuverToIconKey(maneuver, "nav")
+        val nextDist = nextStepDistance(combined)
         val nextRoad = extractGroup(ROAD_REGEX, combined)
         val remDist = extractGroup(REMAINING_DIST_REGEX, combined)
         val remTime = extractGroup(REMAINING_TIME_REGEX, combined)
@@ -1152,23 +1376,44 @@ object AmapLiveTelemetry {
         )
     }
 
-    private fun handleTransitText(title: String, content: String, channelHint: String) {
+    private fun handleTransitText(title: String, content: String, channelHint: String,
+                                  route: List<NavigationLeg> = emptyList(), index: Int = -1) {
         val combined = "$title $content".trim()
-        if (combined.isEmpty()) return
-
+        if (combined.isEmpty() && index !in route.indices) return
+        val parts = if (route.isEmpty() && '→' in combined) combined.split('→') else emptyList()
+        val textLegs = if (parts.size in 2..16) parts.mapNotNull { part ->
+            val label = part.trim().removePrefix("当前").trimStart('【', ' ', '：').trimEnd('】')
+            val kind = listOf("电动车", "步行", "骑行", "地铁", "公交").firstOrNull(label::startsWith)
+                ?: return@mapNotNull null
+            NavigationLeg(segmentMode(kind) ?: return@mapNotNull null, label.removePrefix(kind).trim())
+        }.takeIf { it.size == parts.size }.orEmpty() else emptyList()
+        val legs = route.ifEmpty { textLegs }
+        val current = if (route.isNotEmpty()) index else parts.indices.filter {
+            parts[it].trim().startsWith("当前") || parts[it].trim().startsWith("【")
+        }.singleOrNull() ?: -1
+        val activeLeg = legs.getOrNull(current)
+        val instruction = if (textLegs.isEmpty()) combined else parts.getOrNull(current).orEmpty()
         val mode = when {
-            combined.contains("换乘") ||
-                ((combined.contains("步行") || combined.contains("骑行")) &&
-                    (combined.contains("上车") || combined.contains("出站") ||
-                        combined.contains("地铁") || combined.contains("公交"))) -> NavMode.MIXED
-            combined.contains("地铁") || combined.contains("号线") ||
-                combined.contains("进站") || combined.contains("出站") -> NavMode.METRO
+            legs.size > 1 || instruction.contains("换乘") ||
+                ((instruction.contains("步行") || instruction.contains("骑行")) &&
+                    (instruction.contains("上车") || instruction.contains("出站") ||
+                        instruction.contains("地铁") || instruction.contains("公交"))) -> NavMode.MIXED
+            activeLeg?.mode == NavMode.METRO || channelHint.contains("metro") || channelHint.contains("subway") ||
+                instruction.contains("地铁") || instruction.contains("号线") ||
+                instruction.contains("进站") || instruction.contains("出站") -> NavMode.METRO
             else -> NavMode.BUS
         }
+        publishTransit(instruction, channelHint, mode, legs, current)
+    }
 
+    private fun publishTransit(combined: String, channelHint: String, mode: NavMode,
+                               legs: List<NavigationLeg>, current: Int) {
+        val leg = legs.getOrNull(current)
         val stage = when {
-            combined.contains("到达目的地") || combined.contains("已到达终点") -> TransitStage.ARRIVED
+            combined.contains("已到达目的地") || combined.contains("已到达终点") -> TransitStage.ARRIVED
             combined.contains("换乘") -> TransitStage.TRANSFER
+            leg != null && leg.mode in setOf(NavMode.WALKING, NavMode.CYCLING, NavMode.EBIKE) ->
+                if (current == legs.lastIndex) TransitStage.WALK_TO_DESTINATION else TransitStage.WALK_TO_STATION
             combined.contains("出站") || combined.contains("步行至终点") ||
                 combined.contains("步行去往终点") -> TransitStage.WALK_TO_DESTINATION
             (combined.contains("步行至") || combined.contains("步行到") ||
@@ -1190,13 +1435,15 @@ object AmapLiveTelemetry {
             else -> TransitStage.NONE
         }
 
-        val lineName = extractGroup(LINE_REGEX, combined)
+        val lineName = extractGroup(LINE_REGEX, combined).ifEmpty {
+            leg?.takeIf { it.mode == NavMode.METRO || it.mode == NavMode.BUS }?.label.orEmpty()
+        }
         val nextStop = extractGroup(NEXT_STOP_REGEX, combined)
         val targetStop = extractGroup(TARGET_STOP_REGEX, combined)
         val remStops = extractGroup(REMAINING_STOPS_REGEX, combined).toIntOrNull() ?: -1
         val arrivalText = extractGroup(ARRIVAL_REGEX, combined)
         val alighting = remStops in 0..1 ||
-            combined.contains("即将到达") || combined.contains("准备下车") ||
+            (stage == TransitStage.RIDING_TRANSIT && combined.contains("即将到达")) || combined.contains("准备下车") ||
             combined.contains("即将下车") || combined.contains("下站下车") ||
             combined.contains("到站下车") ||
             (remStops < 0 && combined.contains("下车提醒") && !combined.contains("每次"))
@@ -1205,7 +1452,7 @@ object AmapLiveTelemetry {
         } else {
             ""
         }
-        val nextDist = extractGroup(NEXT_STEP_DIST_REGEX, combined)
+        val nextDist = nextStepDistance(combined)
         val remDist = extractGroup(REMAINING_DIST_REGEX, combined)
         val remTime = extractGroup(REMAINING_TIME_REGEX, combined)
         val eta = extractGroup(ETA_REGEX, combined)
@@ -1221,6 +1468,8 @@ object AmapLiveTelemetry {
             arrivalCountdownText = arrivalText,
             alightingReminder = alighting,
             transferGuidance = transfer,
+            legs = legs,
+            currentLeg = current,
             nextStepDistance = nextDist,
             remainingDistance = remDist,
             remainingTime = remTime,
@@ -1236,7 +1485,7 @@ object AmapLiveTelemetry {
                 mode = mode,
                 maneuver = title.ifEmpty { mode.label },
                 modeIconKey = iconKey,
-                nextStepDistance = extractGroup(NEXT_STEP_DIST_REGEX, combined),
+                nextStepDistance = nextStepDistance(combined),
                 remainingDistance = extractGroup(REMAINING_DIST_REGEX, combined),
                 remainingTime = extractGroup(REMAINING_TIME_REGEX, combined),
                 etaText = extractGroup(ETA_REGEX, combined)
@@ -1352,13 +1601,14 @@ object AmapLiveTelemetry {
         methodName: String,
         id: String,
         invokeAfter: Boolean = true,
+        requireTrue: Boolean = false,
         onCall: (Array<Any?>) -> Unit
     ): Int {
         return try {
             H.hookAll(cls, methodName, id, object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     val result = if (invokeAfter) chain.proceed() else null
-                    if (LiveActivityConfig.isEnabled()) {
+                    if ((!requireTrue || result == true) && LiveActivityConfig.isEnabled()) {
                         try {
                             val args = chain.getArgs().toTypedArray()
                             onCall(args)
@@ -1405,9 +1655,11 @@ object AmapLiveTelemetry {
     }
 
     private fun clearIfMode(mode: NavMode) {
-        val cur = NavigationTelemetryHub.latestFresh(PKG) ?: return
-        if (cur.mode == mode) {
-            NavigationTelemetryHub.clear(PKG)
+        val cur = NavigationTelemetryHub.latestFresh(PKG, maxAgeMs = Long.MAX_VALUE)
+        if (mode == NavMode.DRIVING && cur == null) {
+            currentDrivePage()?.let { NavigationTelemetryHub.clear(PKG, it.session) }
+        } else if (cur != null && cur.mode.matches(mode)) {
+            NavigationTelemetryHub.clear(PKG, cur.sessionId)
         }
     }
 
@@ -1434,12 +1686,6 @@ object AmapLiveTelemetry {
         if (extractManeuver(text).isNotEmpty()) return false
         return text.contains("持续为您") || text.contains("正在为您") || text.contains("伴您出行") ||
             text.contains("正在导航") || text.contains("正在探测")
-    }
-
-    private fun isRouteChannelHint(id: String): Boolean {
-        val lower = id.lowercase(Locale.ROOT)
-        return lower.contains("car") || lower.contains("walk") || lower.contains("ride") ||
-            lower.contains("bus") || lower.contains("cruise") || lower.contains("edog")
     }
 
     private fun extractChannelIdString(chObj: Any?): String {
@@ -1532,7 +1778,8 @@ object AmapLiveTelemetry {
         text.contains("掉头") -> "掉头"
         text.contains("环岛") -> "环岛"
         text.contains("直行") -> "直行"
-        text.contains("到达") || text.contains("终点") -> "到达"
+        text.contains("已到达") || text.contains("到达目的地") || text.contains("到达终点") ||
+            text.trim() == "到达" -> "到达"
         else -> ""
     }
 
@@ -1565,38 +1812,22 @@ object AmapLiveTelemetry {
         return if (m.find()) (m.group(1) ?: "").trim() else ""
     }
 
-    private fun formatOptionalDist(jo: JSONObject, vararg keys: String): String {
-        for (k in keys) {
-            if (!jo.has(k)) continue
-            val raw = jo.opt(k) ?: continue
-            if (raw is Number) {
-                val v = raw.toInt()
-                if (v > 0) return formatMeters(v)
-            } else {
-                val s = raw.toString().trim()
-                if (s.isNotEmpty()) {
-                    val num = s.toIntOrNull()
-                    return if (num != null && num > 0) formatMeters(num) else s
-                }
-            }
-        }
-        return ""
-    }
+    private fun nextStepDistance(text: String) =
+        extractGroup(NEXT_STEP_DIST_REGEX, REMAINING_DIST_REGEX.matcher(text).replaceAll(" "))
 
-    private fun formatOptionalTime(jo: JSONObject, vararg keys: String): String {
+    private fun formatOptionalDist(jo: JSONObject, vararg keys: String) =
+        formatMetric(jo, keys, NEXT_STEP_DIST_REGEX, ::formatMeters)
+
+    private fun formatOptionalTime(jo: JSONObject, vararg keys: String) =
+        formatMetric(jo, keys, REMAINING_TIME_REGEX, ::formatSeconds)
+
+    private fun formatMetric(jo: JSONObject, keys: Array<out String>, pattern: Pattern,
+                             format: (Int) -> String): String {
         for (k in keys) {
-            if (!jo.has(k)) continue
-            val raw = jo.opt(k) ?: continue
-            if (raw is Number) {
-                val v = raw.toInt()
-                if (v > 0) return formatSeconds(v)
-            } else {
-                val s = raw.toString().trim()
-                if (s.isNotEmpty()) {
-                    val num = s.toIntOrNull()
-                    return if (num != null && num > 0) formatSeconds(num) else s
-                }
-            }
+            val value = jo.opt(k)?.toString()?.trim() ?: continue
+            val amount = value.toDoubleOrNull()
+            if (amount != null && amount >= 1 && amount <= Int.MAX_VALUE) return format(amount.toInt())
+            if (pattern.matcher(value).matches()) return value
         }
         return ""
     }
@@ -1611,15 +1842,11 @@ object AmapLiveTelemetry {
 
     private fun formatSeconds(seconds: Int): String {
         if (seconds <= 0) return ""
-        var rem = seconds
-        val sb = StringBuilder()
-        if (rem > 3540) {
-            sb.append(rem / 3600).append("小时")
-            rem %= 3600
+        val minutes = (seconds.toLong() + 59L) / 60L
+        return buildString {
+            if (minutes >= 60) append(minutes / 60).append("小时")
+            if (minutes % 60 != 0L) append(minutes % 60).append("分钟")
         }
-        val mins = kotlin.math.ceil(rem.toDouble() / 60.0).toInt().coerceAtLeast(1)
-        sb.append(mins).append("分钟")
-        return sb.toString()
     }
 
     private fun positiveInt(vararg vals: Int): Int {

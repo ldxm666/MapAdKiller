@@ -86,6 +86,8 @@ class Spec private constructor() {
         const val K_ROUTE_GUJIN = "route_gujin"
         /** 搜索框下面那排快捷入口（美食 / 加油站 / 景点 / 厕所 / 酒店…）。默认显示。 */
         const val K_SEARCH_CHIPS = "search_chips"
+        const val K_SEARCH_CATEGORIES = "search_categories"
+        const val K_SEARCH_VOICE = "search_voice"
 
         // ── 推荐信息流（展开态：频道栏 + 优质内容精选 + 推荐卡片，全部由 Talos 渲染） ──
         /** 整块推荐信息流 = component_container6 */
@@ -454,8 +456,10 @@ class Spec private constructor() {
                                 Row(K_WEATHER, "显示天气 / 行程栏", null, true), Row(K_WX_MAP, "地图天气条", null, false), Row(K_WX_CARD, "底部行程 / 天气卡", null, false),
                                 Row(K_AI_NOW, "AI此刻 / 首页主提示卡", "包含 AI 天气和行程主提示；重开百度生效。", false))),
                         Cat(CAT_TOOLS, "首页工具", "打开 = 显示，关闭 = 从首页工具宫格去除；保留原有点击功能。", tools.requireNoNulls()),
-                        Cat(CAT_SEARCH, "搜索与地点详情", "搜索框快捷入口与地点详情酒店价格/预订介绍（打开 = 显示保留，关闭 = 去除）。", arrayOf<Row>(
-                                Row(K_SEARCH_CHIPS, "显示搜索框快捷入口", "关闭后搜索框下面那排（美食 / 加油站 / 景点 / 厕所 / 酒店…）整体去除。", false),
+                        Cat(CAT_SEARCH, "搜索与地点详情", "分别控制首页和搜索页的快捷入口，以及地点详情中的酒店预订信息。", arrayOf<Row>(
+                                Row(K_SEARCH_CHIPS, "首页搜索框快捷入口", "控制首页搜索框下方的快捷入口。", false),
+                                Row(K_SEARCH_CATEGORIES, "搜索页分类图标", "控制搜索页上方的美食、酒店、景点等图标，家、公司、收藏仍保留。", false),
+                                Row(K_SEARCH_VOICE, "搜索页「点我说话」", "控制搜索页底部的语音入口，输入框和键盘的麦克风仍可使用。", false),
                                 Row(K_POI_HOTEL_INFO, "酒店价格与预订介绍", "打开 = 保留地点详情中的酒店房价、酒景套餐、附近酒店推荐卡片、地图酒店价格气泡/紫标及搜索联想酒店入口；关闭 = 默认去除（查看酒店自身基础详情与主动搜酒店不受影响）。重进页面生效。", false))),
                         Cat(CAT_MAP, "地图图层", "打开 = 显示对应兴趣点与店名，关闭 = 去除隐藏；地名、街道与路网始终保留。改动后需彻底关闭再打开百度。", BaiduLabelSettings.rows()),
                         Cat(CAT_MINE, "我的页", "广告与推广卡片默认全部去除；以下仅保留功能卡片（打开 = 显示，关闭 = 去除）。", arrayOf<Row>(

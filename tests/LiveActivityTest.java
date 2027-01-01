@@ -168,6 +168,25 @@ public final class LiveActivityTest {
         check(LiveActivityConfig.platformMode() == LiveActivityConfig.PLATFORM_COLOROS,
             "stringified int platform coerces cleanly");
 
+        // Multi-style config (STYLE_RELAY=0 default, STYLE_MIDNIGHT_TIMELINE=1, STYLE_PROGRESS=2)
+        check(LiveActivityConfig.normalizeStyle(0) == LiveActivityConfig.STYLE_RELAY &&
+            LiveActivityConfig.normalizeStyle(1) == LiveActivityConfig.STYLE_MIDNIGHT_TIMELINE &&
+            LiveActivityConfig.normalizeStyle(2) == LiveActivityConfig.STYLE_PROGRESS &&
+            LiveActivityConfig.normalizeStyle(-5) == LiveActivityConfig.STYLE_RELAY &&
+            LiveActivityConfig.normalizeStyle(9) == LiveActivityConfig.STYLE_RELAY,
+            "normalizeStyle clamps out-of-range values to STYLE_RELAY");
+        check(LiveActivityConfig.islandStyle() == LiveActivityConfig.STYLE_RELAY,
+            "unset islandStyle defaults to STYLE_RELAY");
+        remoteMap.put(LiveActivityConfig.KEY_ISLAND_STYLE, LiveActivityConfig.STYLE_MIDNIGHT_TIMELINE);
+        check(LiveActivityConfig.islandStyle() == LiveActivityConfig.STYLE_MIDNIGHT_TIMELINE,
+            "host islandStyle reads STYLE_MIDNIGHT_TIMELINE from remote prefs");
+        remoteMap.put(LiveActivityConfig.KEY_ISLAND_STYLE, "2");
+        check(LiveActivityConfig.islandStyle() == LiveActivityConfig.STYLE_PROGRESS,
+            "stringified islandStyle coerces to STYLE_PROGRESS");
+        remoteMap.remove(LiveActivityConfig.KEY_ISLAND_STYLE);
+        check(LiveActivityConfig.islandStyle() == LiveActivityConfig.STYLE_RELAY,
+            "removing islandStyle returns to default STYLE_RELAY");
+
         // Throttle >= 400ms & payload hash deduplication
         LiveActivityConfig.ThrottleGate gate = new LiveActivityConfig.ThrottleGate(400L);
         check(gate.shouldDeliver("nav:1", 101, 1000L), "first delivery accepted");
@@ -224,6 +243,94 @@ public final class LiveActivityTest {
         check(LiveActivityPlatform.resolveStrategyForEnv(4, true, 3, true, true, true, 36)
                 == LiveActivityPlatform.Strategy.NONE,
             "override=4 forces NONE");
+    }
+
+    private static void testEmbeddedPlatformFeedback() {
+        Bundle metadata = new Bundle();
+        String key = "com.xiaomi.xms.APP_ID";
+        check(LiveActivityPlatform.xiaomiAppIdDeclared(null) == null, "unavailable app metadata stays unknown");
+        check(!LiveActivityPlatform.hasXiaomiAppId(null) && !LiveActivityPlatform.hasXiaomiAppId(metadata),
+            "missing App ID is not declared");
+        metadata.putString("com.xiaomi.sdk.APP_ID", "123456");
+        metadata.putString("com.xiaomi.push.APP_ID", "appid=123456");
+        check(!LiveActivityPlatform.hasXiaomiAppId(metadata), "unrelated SDK and push declarations are not XMS");
+        metadata.putString(key, "appid= ");
+        check(!LiveActivityPlatform.hasXiaomiAppId(metadata), "empty App ID prefix is not a declaration");
+        metadata.putString(key, "  ");
+        check(!LiveActivityPlatform.hasXiaomiAppId(metadata), "blank XMS value is not a declaration");
+        metadata.putString(key, "123456");
+        check(LiveActivityPlatform.hasXiaomiAppId(metadata), "string App ID recognized");
+        metadata.putInt(key, 123);
+        check(LiveActivityPlatform.hasXiaomiAppId(metadata), "numeric manifest value recognized");
+        metadata.putLong(key, 12345678901L);
+        check(LiveActivityPlatform.hasXiaomiAppId(metadata), "large numeric XMS value recognized");
+        metadata.putInt(key, 0);
+        check(!LiveActivityPlatform.hasXiaomiAppId(metadata), "zero XMS ID rejected");
+        metadata.putBoolean(key, true);
+        check(!LiveActivityPlatform.hasXiaomiAppId(metadata), "boolean XMS ID rejected");
+        String declared = LiveActivityPlatform.xiaomiRequestHint(3, true, true);
+        check(declared.contains("v3") && declared.contains("已开启") && declared.contains("核验地图签名")
+            && !declared.contains("认证通过") && !declared.contains("123456"),
+            "focus permission and App ID cannot certify the map");
+        check(LiveActivityPlatform.xiaomiRequestHint(2, true, false).contains("未检测到 App ID"),
+            "missing declaration distinguished from permissions");
+        check(LiveActivityPlatform.xiaomiRequestHint(3, false, true).contains("系统通知设置"),
+            "disabled focus points to settings");
+        check(LiveActivityPlatform.xiaomiRequestHint(3, null, null).contains("权限未知"),
+            "provider failure must not be diagnosed as user denial");
+        check(LiveActivityPlatform.xiaomiRequestHint(3, true, null).contains("App ID 未知"),
+            "package query failure must not be diagnosed as missing metadata");
+        Notification receipt = new Notification();
+        receipt.extras = new Bundle();
+        receipt.extras.putBoolean("android.requestPromotedOngoing", true);
+        check(LiveActivityPublisher.testPromotionFlag(null, 35L) == null &&
+            LiveActivityPublisher.testPromotionFlag(receipt, 35L) == null,
+            "an absent or unrelated notification gives no confirmation");
+        receipt.extras.putLong("nk.live.test.promotion_check", 35L);
+        if (Build.VERSION.SDK_INT >= 36) {
+            check(Boolean.FALSE.equals(LiveActivityPublisher.testPromotionFlag(receipt, 35L)),
+                "the request extra alone does not prove Android promotion");
+            receipt.flags |= 0x40000; // API 36 Notification.FLAG_PROMOTED_ONGOING
+            check(Boolean.TRUE.equals(LiveActivityPublisher.testPromotionFlag(receipt, 35L)),
+                "only the system's flag confirms promotion");
+            check(LiveActivityPublisher.testPromotionFlag(receipt, 36L) == null &&
+                LiveActivityPublisher.testPromotionFlag(receipt, 0L) == null,
+                "late results cannot confirm a different test or Xiaomi template");
+        } else {
+            check(LiveActivityPublisher.testPromotionFlag(receipt, 35L) == null,
+                "Android promotion status unavailable before API 36");
+        }
+        for (int api : new int[]{35, 36}) {
+            for (boolean global : new boolean[]{false, true}) {
+                for (boolean promoted : new boolean[]{false, true}) {
+                    for (int mode = 0; mode <= 4; mode++) {
+                        LiveActivityPlatform.Strategy strategy = LiveActivityPlatform.resolveStrategyForEnv(
+                            mode, true, 3, true, false, promoted, api, true, global, false);
+                        IslandCapability.Snapshot snapshot = IslandCapability.probeForEnv(
+                            IslandCapability.Vendor.HYPEROS, api, true, 3, true, global, true,
+                            false, false, false, 0, false, false, promoted, false);
+                        IslandCapability.RenderRoute route = LiveActivityPlatform.embeddedRoute(strategy, api, mode);
+                        check(route == LiveActivityPlatform.resolveRouteFromSnapshot(snapshot, mode),
+                            "embedded preview and navigation agree for mode " + mode + " on API " + api);
+                        if (mode == 1 || (mode == 0 && (global || api < 36))) {
+                            check(route == IslandCapability.RenderRoute.HYPEROS_TEMPLATE_V2, "keep Xiaomi template");
+                        } else if (mode == 0) {
+                            check(route == IslandCapability.RenderRoute.ANDROID_LIVE_UPDATE,
+                                "disabled Android promotion does not grant Xiaomi authorization");
+                        } else if (mode == 4) {
+                            check(route == null, "off never posts");
+                        }
+                    }
+                }
+            }
+        }
+        LiveActivityPlatform.Strategy xiaomi = LiveActivityPlatform.Strategy.HYPEROS;
+        check(new LiveActivityPublisher.PublishResult(true, xiaomi, true, true, true, false, "")
+                .requestLabel().equals("已提交小米模板"), "report template submission only");
+        check(new LiveActivityPublisher.PublishResult(true, xiaomi, true, true, false, true, "")
+                .requestLabel().contains("Android"), "report actual extras even on a Xiaomi device");
+        check(new LiveActivityPublisher.PublishResult(false, xiaomi, true, true, true, false, "")
+                .requestLabel().equals("未发送"), "failed publish can't be reported as submitted");
     }
 
     private static void testParser() {
@@ -369,8 +476,11 @@ public final class LiveActivityTest {
         notif.bigContentView = bigRv;
         notif.headsUpContentView = headsUpRv;
 
+        notif.extras.putBoolean(LiveUpdateCompat.EXTRA_REQUEST_PROMOTED_ONGOING, true);
+        notif.extras.putString(LiveUpdateCompat.EXTRA_SHORT_CRITICAL_TEXT, "stale");
+        // 1. Default STYLE_RELAY (Template 14-1/14-2 with iconTextInfo + PIC_KEY_RELAY_MARK)
         HyperIslandPayload.ApplyResult res = HyperIslandPayload.apply(notif, state, 3, null);
-        check(res.applied, "HyperIslandPayload applied");
+        check(res.applied, "HyperIslandPayload applied (default STYLE_RELAY)");
         check(notif.contentView == contentRv && notif.bigContentView == bigRv && notif.headsUpContentView == headsUpRv,
             "HyperIslandPayload preserves all RemoteViews intact");
 
@@ -379,18 +489,52 @@ public final class LiveActivityTest {
         JSONObject root = new JSONObject(rawParam);
         JSONObject pv2 = root.getJSONObject("param_v2");
         check(pv2.getInt("protocol") == 3, "protocol=3");
+        check(!notif.extras.containsKey(LiveUpdateCompat.EXTRA_REQUEST_PROMOTED_ONGOING)
+            && !notif.extras.containsKey(LiveUpdateCompat.EXTRA_SHORT_CRITICAL_TEXT)
+            && pv2.getString("ticker").equals(notif.extras.getString(HyperIslandPayload.EXTRA_FOCUS_TICKER)),
+            "Xiaomi template removes stale Android promotion and provides its own ticker");
+        Notification cached = new Notification();
+        cached.extras.putBoolean(LiveUpdateCompat.EXTRA_REQUEST_PROMOTED_ONGOING, true);
+        HyperIslandPayload.applyCached(cached, rawParam, null);
+        check(!cached.extras.containsKey(LiveUpdateCompat.EXTRA_REQUEST_PROMOTED_ONGOING)
+            && pv2.getString("ticker").equals(cached.extras.getString(HyperIslandPayload.EXTRA_FOCUS_TICKER)),
+            "cached Xiaomi template stays on the same platform");
         check("navigation".equals(pv2.getString("business")), "business=navigation");
         check(pv2.getBoolean("updatable"), "updatable=true");
         check(!pv2.getBoolean("enableFloat"), "enableFloat=false");
-        check(pv2.has("highlightInfo") && pv2.has("baseInfo") && pv2.has("progressInfo"),
-            "param_v2 contains highlightInfo, baseInfo, progressInfo");
+        check(pv2.has("iconTextInfo") && !pv2.has("baseInfo") && !pv2.has("highlightInfo"),
+            "default STYLE_RELAY emits Relay iconTextInfo template: " + rawParam);
+        JSONObject relayAnim = pv2.getJSONObject("iconTextInfo").getJSONObject("animIconInfo");
+        check(HyperIslandPayload.PIC_KEY_RELAY_MARK.equals(relayAnim.getString("src")) && !relayAnim.has("type"),
+            "Relay animIconInfo uses PIC_KEY_RELAY_MARK without type");
+        check(rawParam.getBytes("UTF-8").length <= HyperIslandPayload.MAX_FOCUS_PARAM_BYTES,
+            "param_v2 payload stays within 3072 UTF-8 byte ceiling");
         JSONObject island = pv2.getJSONObject("param_island");
-        check(island.getInt("islandProperty") == 1, "islandProperty=1");
-        check(island.has("smallIslandArea") && island.has("bigIslandArea"),
-            "param_island contains smallIslandArea and bigIslandArea");
+        check(island.getInt("islandProperty") == 1 &&
+            HyperIslandPayload.COLOR_RELAY_HIGHLIGHT.equals(island.getString("highlightColor")),
+            "Relay param_island has islandProperty=1 and #C4ABFF highlight");
+        check(island.has("smallIslandArea") && island.has("bigIslandArea") &&
+            !island.getJSONObject("smallIslandArea").has("textInfo"),
+            "param_island contains valid smallIslandArea (no textInfo) and bigIslandArea");
         Bundle pics = notif.extras.getBundle(HyperIslandPayload.EXTRA_FOCUS_PICS);
-        check(pics != null && pics.getParcelable(HyperIslandPayload.PIC_KEY_NAV) instanceof Icon,
-            "miui.focus.pics contains navigation Icon");
+        check(pics != null && pics.getParcelable(HyperIslandPayload.PIC_KEY_RELAY_MARK) instanceof Icon,
+            "miui.focus.pics contains Relay mark Icon");
+
+        // 2. Explicit STYLE_PROGRESS (discrete Template 4: baseInfo + progressInfo + PIC_KEY_NAV)
+        Notification notifProg = new Notification();
+        notifProg.flags = Notification.FLAG_ONGOING_EVENT;
+        HyperIslandPayload.ApplyResult resProg = HyperIslandPayload.apply(
+            notifProg, state, 3, null, false, null, false, LiveActivityConfig.STYLE_PROGRESS);
+        check(resProg.applied, "HyperIslandPayload applied (STYLE_PROGRESS)");
+        String rawProg = notifProg.extras.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM);
+        JSONObject pv2Prog = new JSONObject(rawProg).getJSONObject("param_v2");
+        check(pv2Prog.has("baseInfo") && pv2Prog.has("progressInfo") && !pv2Prog.has("highlightInfo"),
+            "STYLE_PROGRESS param_v2 uses discrete Template 4 (baseInfo + progressInfo without highlightInfo soup)");
+        check(!pv2Prog.getJSONObject("progressInfo").has("isAutoProgress"),
+            "progressInfo never emits undocumented isAutoProgress");
+        Bundle picsProg = notifProg.extras.getBundle(HyperIslandPayload.EXTRA_FOCUS_PICS);
+        check(picsProg != null && picsProg.getParcelable(HyperIslandPayload.PIC_KEY_NAV) instanceof Icon,
+            "STYLE_PROGRESS miui.focus.pics contains PIC_KEY_NAV Icon");
 
         // Existing miui.focus.param must NOT be overwritten
         Notification hostOwned = new Notification();
@@ -456,24 +600,47 @@ public final class LiveActivityTest {
                 b.setDeleteIntent(pi);
             }
             Notification plain = b.build();
+            // (a) Default STYLE_RELAY rebuild
             LiveUpdateCompat.CompatResult rebuilt = LiveUpdateCompat.enhance(plain, state, builderCtx);
             check(rebuilt.applied && rebuilt.rebuilt && rebuilt.notification != null,
-                "standard notification rebuilt cleanly");
+                "standard notification rebuilt cleanly (default STYLE_RELAY)");
             Notification out = rebuilt.notification;
             check("nav_channel".equals(out.getChannelId()), "channelId preserved");
             if (pi != null) {
                 check(out.contentIntent == pi, "contentIntent preserved");
                 check(out.deleteIntent == pi, "deleteIntent preserved");
             }
-            check(out.actions != null && out.actions.length == 1, "actions preserved");
+            check(out.actions == null || out.actions.length == 0, "Relay omits bulky action rows");
             check(out.when == 123456789L, "when preserved");
             check((out.flags & Notification.FLAG_ONGOING_EVENT) != 0, "FLAG_ONGOING_EVENT preserved");
+            check(out.color == NavigationArtwork.COLOR_RELAY_ACCENT, "Relay accent color == #C4ABFF");
+            check(!out.extras.getBoolean(Notification.EXTRA_SHOW_WHEN, true), "Relay hides timestamp");
             check(out.extras.getBoolean(LiveUpdateCompat.EXTRA_REQUEST_PROMOTED_ONGOING, false),
                 "android.requestPromotedOngoing attached");
             check("500米右转".equals(out.extras.getString(LiveUpdateCompat.EXTRA_SHORT_CRITICAL_TEXT)),
                 "android.shortCriticalText attached");
+            check(!rebuilt.progressStyleAttached, "Relay layout does not attach ProgressStyle");
+
+            // (b) Explicit STYLE_PROGRESS rebuild preserves actions & attaches ProgressStyle on API 36+
+            LiveUpdateCompat.CompatResult rebuiltProg = LiveUpdateCompat.enhance(
+                plain, state, builderCtx, false, null, LiveActivityConfig.STYLE_PROGRESS);
+            check(rebuiltProg.applied && rebuiltProg.rebuilt && rebuiltProg.notification != null,
+                "standard notification rebuilt cleanly (STYLE_PROGRESS)");
+            Notification outProg = rebuiltProg.notification;
+            check("nav_channel".equals(outProg.getChannelId()), "STYLE_PROGRESS channelId preserved");
+            if (pi != null) {
+                check(outProg.contentIntent == pi, "STYLE_PROGRESS contentIntent preserved");
+                check(outProg.deleteIntent == pi, "STYLE_PROGRESS deleteIntent preserved");
+            }
+            check(outProg.actions != null && outProg.actions.length == 1, "STYLE_PROGRESS actions preserved");
+            check(outProg.when == 123456789L, "STYLE_PROGRESS when preserved");
+            check((outProg.flags & Notification.FLAG_ONGOING_EVENT) != 0, "STYLE_PROGRESS FLAG_ONGOING_EVENT preserved");
+            check(outProg.extras.getBoolean(LiveUpdateCompat.EXTRA_REQUEST_PROMOTED_ONGOING, false),
+                "STYLE_PROGRESS android.requestPromotedOngoing attached");
+            check("500米右转".equals(outProg.extras.getString(LiveUpdateCompat.EXTRA_SHORT_CRITICAL_TEXT)),
+                "STYLE_PROGRESS android.shortCriticalText attached");
             if (Build.VERSION.SDK_INT >= 36) {
-                check(rebuilt.progressStyleAttached, "ProgressStyle attached via reflection on API 36+");
+                check(rebuiltProg.progressStyleAttached, "ProgressStyle attached via reflection on API 36+");
             }
         }
     }
@@ -581,9 +748,16 @@ public final class LiveActivityTest {
     }
 
     private static void attachPlatformPrefs(final String pkg, final int platformMode) {
+        attachPlatformPrefs(pkg, platformMode, LiveActivityConfig.STYLE_RELAY);
+    }
+
+    private static void attachPlatformPrefs(final String pkg, final int platformMode, final int islandStyle) {
         final Map<String, Object> prefs = new HashMap<>();
         prefs.put(LiveActivityConfig.K_LIVE_ACTIVITY_ENABLED, Boolean.TRUE);
         prefs.put(LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM, platformMode);
+        if (islandStyle != LiveActivityConfig.STYLE_RELAY) {
+            prefs.put(LiveActivityConfig.KEY_ISLAND_STYLE, islandStyle);
+        }
         LiveActivityConfig.attachHost(new XposedModule() {
             @Override
             public SharedPreferences getRemotePreferences(String group) {
@@ -939,23 +1113,54 @@ public final class LiveActivityTest {
         };
         List<Bitmap> renderedBitmaps = new ArrayList<>();
         for (String key : iconKeys) {
+            NavMode m = NavMode.DRIVING;
+            TransitStage stg = TransitStage.NONE;
+            TrafficLightState tl = TrafficLightState.NONE;
+            int tlSec = -1;
+            if ("walk".equals(key)) m = NavMode.WALKING;
+            else if ("bike".equals(key)) m = NavMode.CYCLING;
+            else if ("bus".equals(key)) { m = NavMode.BUS; stg = TransitStage.RIDING_TRANSIT; }
+            else if ("metro".equals(key)) { m = NavMode.METRO; stg = TransitStage.RIDING_TRANSIT; }
+            else if ("transfer".equals(key)) { m = NavMode.MIXED; stg = TransitStage.TRANSFER; }
+            else if ("wait".equals(key)) { m = NavMode.BUS; stg = TransitStage.WAITING_ARRIVAL; }
+            else if ("light_red".equals(key)) { tl = TrafficLightState.RED; tlSec = 15; }
+            else if ("light_green".equals(key)) { tl = TrafficLightState.GREEN; tlSec = 15; }
+            else if ("light_yellow".equals(key)) { tl = TrafficLightState.YELLOW; tlSec = 3; }
+            else if ("arrive".equals(key)) { stg = TransitStage.ARRIVED; }
             NavigationNotificationParser.NavigationState st = new NavigationNotificationParser.NavigationState(
                 "测试标题 " + key, "测试详情", "200米", 50, false, key,
-                "测试子内容", NavMode.DRIVING, TransitStage.NONE,
-                TrafficLightState.NONE, -1, "", -1, false, NavigationNotificationParser.COLOR_BLUE
+                "测试子内容", m, stg,
+                tl, tlSec, "", -1, false, NavigationNotificationParser.COLOR_BLUE
             );
             Notification n = makeOngoingNav("测试", "测试", null, Notification.CATEGORY_NAVIGATION);
-            HyperIslandPayload.ApplyResult res = HyperIslandPayload.apply(n, st, 3, sysCtx);
-            check(res.applied, "HyperIslandPayload applied for icon=" + key);
+            HyperIslandPayload.ApplyResult res = HyperIslandPayload.apply(
+                n, st, 3, sysCtx, false, null, false, LiveActivityConfig.STYLE_PROGRESS);
+            check(res.applied, "HyperIslandPayload STYLE_PROGRESS applied for icon=" + key);
             JSONObject pv2 = new JSONObject(res.paramJson).getJSONObject("param_v2");
-            check("测试子内容".equals(pv2.getJSONObject("highlightInfo").getString("subContent")),
-                "highlightInfo.subContent preserved for " + key);
+            check(!pv2.has("highlightInfo") && pv2.has("baseInfo") &&
+                !pv2.getJSONObject("baseInfo").getString("title").isEmpty(),
+                "discrete spec-valid baseInfo populated for " + key);
             Bundle pics = n.extras.getBundle(HyperIslandPayload.EXTRA_FOCUS_PICS);
             Icon icon = pics != null ? (Icon) pics.getParcelable(HyperIslandPayload.PIC_KEY_NAV) : null;
             check(icon != null && icon.getType() == Icon.TYPE_BITMAP,
                 "vector badge Bitmap Icon generated for " + key);
             Bitmap bmp = extractIconBitmap(icon, sysCtx);
             if (bmp != null) renderedBitmaps.add(bmp);
+
+            // Also verify default STYLE_RELAY payload & icon for each key
+            Notification nRelay = makeOngoingNav("测试", "测试", null, Notification.CATEGORY_NAVIGATION);
+            HyperIslandPayload.ApplyResult resRelay = HyperIslandPayload.apply(nRelay, st, 3, sysCtx);
+            check(resRelay.applied, "HyperIslandPayload default STYLE_RELAY applied for icon=" + key);
+            JSONObject pv2Relay = new JSONObject(resRelay.paramJson).getJSONObject("param_v2");
+            Bundle picsRelay = nRelay.extras.getBundle(HyperIslandPayload.EXTRA_FOCUS_PICS);
+            if (tl != TrafficLightState.NONE) {
+                check(pv2Relay.has("baseInfo") && pv2Relay.getJSONObject("picInfo").getInt("type") == 5,
+                    "traffic light keeps Template 14-2 countdown in STYLE_RELAY for " + key);
+            } else {
+                check(pv2Relay.has("iconTextInfo") && !pv2Relay.has("baseInfo") &&
+                    picsRelay != null && picsRelay.getParcelable(HyperIslandPayload.PIC_KEY_RELAY_MARK) instanceof Icon,
+                    "default STYLE_RELAY emits iconTextInfo + PIC_KEY_RELAY_MARK for " + key);
+            }
         }
         if (renderedBitmaps.size() >= 2) {
             // Confirm left != right and bus != metro visually in rendered bitmaps
@@ -1074,8 +1279,18 @@ public final class LiveActivityTest {
                 check(st.subContent.equals(out.extras.getString(Notification.EXTRA_SUB_TEXT)),
                     "EXTRA_SUB_TEXT propagated for " + st.stage);
             }
-            if (Build.VERSION.SDK_INT >= 36 && sysCtx != null) {
-                check(res.progressStyleAttached, "ProgressStyle attached on API 36+ for " + st.stage);
+            check(!res.progressStyleAttached, "default STYLE_RELAY does not attach ProgressStyle for " + st.stage);
+            if (sysCtx != null) {
+                check(out.color == NavigationArtwork.COLOR_RELAY_ACCENT,
+                    "default STYLE_RELAY sets lavender accent for " + st.stage);
+                Notification nProg = makeOngoingNav(st.title, st.detail, null, Notification.CATEGORY_TRANSPORT);
+                LiveUpdateCompat.CompatResult resProg = LiveUpdateCompat.enhance(
+                    nProg, st, sysCtx, false, null, LiveActivityConfig.STYLE_PROGRESS);
+                check(resProg.applied && resProg.notification != null,
+                    "STYLE_PROGRESS LiveUpdateCompat applied for stage " + st.stage);
+                if (Build.VERSION.SDK_INT >= 36) {
+                    check(resProg.progressStyleAttached, "STYLE_PROGRESS attaches ProgressStyle on API 36+ for " + st.stage);
+                }
             }
         }
     }
@@ -1265,8 +1480,8 @@ public final class LiveActivityTest {
         HyperIslandPayload.ApplyResult upgraded = HyperIslandPayload.apply(bareNotif, richState, 3, null, true);
         check(upgraded.applied && "upgraded_bare_focus".equals(upgraded.reason),
             "overwriteBareFocus=true upgrades bare focus");
-        check(upgraded.paramJson != null && upgraded.paramJson.contains("250米右转"),
-            "upgraded focus param contains rich chip");
+        check(upgraded.paramJson != null && (upgraded.paramJson.contains("250m右转") || upgraded.paramJson.contains("250米后右转")),
+            "upgraded focus param contains rich chip: " + upgraded.paramJson);
 
         Notification richNotif = makeOngoingNav("前方 200 米左转", "剩余 1.8 公里", null, Notification.CATEGORY_NAVIGATION);
         richNotif.extras.putString(HyperIslandPayload.EXTRA_FOCUS_PARAM, richHostIsland);
@@ -1283,8 +1498,9 @@ public final class LiveActivityTest {
         hostBare.extras.putString(HyperIslandPayload.EXTRA_FOCUS_PARAM, bareBoilerplateIsland);
         LiveActivityHook.enhanceNotification(null, "com.baidu.BaiduMap", "nm::777", hostBare);
         String upgradedParam = hostBare.extras.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM);
-        check(upgradedParam != null && upgradedParam.contains("学院路") && upgradedParam.contains("180米左转"),
-            "LiveActivityHook upgraded bare host focus with fresh telemetry");
+        check(upgradedParam != null && upgradedParam.contains("学院路") &&
+            (upgradedParam.contains("180m左转") || upgradedParam.contains("180米后左转")),
+            "LiveActivityHook upgraded bare host focus with fresh telemetry: " + upgradedParam);
 
         // 4. Bare host focus posted BEFORE telemetry arrives must NOT lock hostNativeFocusKey
         //    and MUST auto-upgrade via refresh loop as soon as telemetry lands.
@@ -1302,7 +1518,8 @@ public final class LiveActivityTest {
         check(lateRefreshed.size() == 1,
             "incoming telemetry immediately upgrades earlier bare focus notification");
         String lateParam = lateRefreshed.get(0).extras.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM);
-        check(lateParam != null && lateParam.contains("观景路二段") && lateParam.contains("150米右转"),
+        check(lateParam != null && lateParam.contains("观景路二段") &&
+            (lateParam.contains("150m右转") || lateParam.contains("150米后右转")),
             "upgraded late bare focus carries rich driving telemetry: " + lateParam);
 
         // 5. Baidu legacy protocol=1 focus notification (flags=0, category=null, missing param_island)
@@ -1363,12 +1580,34 @@ public final class LiveActivityTest {
         Notification tmapNative = makeOngoingNav("腾讯地图导航", "导航中", null, Notification.CATEGORY_NAVIGATION);
         tmapNative.extras.putString(HyperIslandPayload.EXTRA_FOCUS_PARAM, tmapFkmJson);
         LiveActivityHook.enhanceNotification(null, "com.tencent.map", "nm::499714", tmapNative, false);
-        check(tmapFkmJson.equals(tmapNative.extras.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM)),
-            "Tencent native fkm island preserved untouched");
+        JSONObject fkm = new JSONObject(tmapNative.extras.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM))
+            .getJSONObject("param_v2");
+        JSONObject fkmIsland = fkm.getJSONObject("param_island");
+        JSONObject fkmBig = fkmIsland.getJSONObject("bigIslandArea");
+        check(fkm.getInt("protocol") == 1 && fkm.getJSONObject("baseInfo").getInt("type") == 2 &&
+                "世纪大道".equals(fkm.getJSONObject("baseInfo").getString("title")) &&
+                "150米".equals(fkm.getJSONObject("iconTextInfo").getString("title")) &&
+                "150".equals(fkmBig.getJSONObject("textInfo").getString("title")) &&
+                "米".equals(fkmBig.getJSONObject("textInfo").getString("content")) &&
+                "miui.focus.pic_nav_icon".equals(fkmBig.getJSONObject("imageTextInfoLeft")
+                    .getJSONObject("picInfo").getString("pic")), "keep Tencent's native split units, route and image");
+        check(!fkmBig.has("imageTextInfoRight") && !fkmIsland.has("smallIslandArea") &&
+                fkmBig.getJSONObject("textInfo").getString("frontTitle").startsWith("腾讯") &&
+                fkm.getJSONObject("baseInfo").getString("subContent").startsWith("腾讯地图 · ") &&
+                LiveActivityHook.hasHostNativeLivePayload(tmapNative, LiveActivityPlatform.Strategy.HYPEROS),
+            "Tencent native card identifies the source without inventing undocumented slots: " + fkm);
         check(strippedIds.size() == 1 && strippedIds.get(0) == 99910001,
             "secondary KeepLiveService id=99910001 retroactively stripped when native id=499714 arrives");
         check(strippedNotifs.get(0).extras.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM) == null,
             "stripped secondary notification no longer carries miui.focus.param (zero double-island)");
+        NavigationTelemetryHub.updateWalkBike("com.tencent.map", NavMode.WALKING, "右转", "right", "150米", "世纪大道");
+        check(strippedIds.size() == 2 && strippedIds.get(1) == 499714, "a late mode refreshes the primary native card in place");
+        JSONObject refreshedFkm = new JSONObject(strippedNotifs.get(1).extras.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM))
+                .getJSONObject("param_v2");
+        check(refreshedFkm.getJSONObject("baseInfo").getString("subContent").startsWith("腾讯地图 · 步行") &&
+                "腾讯步行".equals(refreshedFkm.getJSONObject("param_island").getJSONObject("bigIslandArea")
+                    .getJSONObject("textInfo").getString("frontTitle")),
+            "Tencent's native island reflects late walking telemetry without creating a second card: " + refreshedFkm);
 
         // 8. Tencent mode-neutral channel="navi" + flags=24 (no FLAG_ONGOING_EVENT) fuses cleanly
         //    with both WALKING and MIXED bus/metro telemetry!
@@ -1430,10 +1669,228 @@ public final class LiveActivityTest {
         check(reusedRefreshes.size() == 1,
             "telemetry refresh still fires cleanly after notify()+startForeground() reuse: " + reusedRefreshes.size());
         String reusedParam = reusedRefreshes.get(0).extras.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM);
-        check(reusedParam != null && reusedParam.contains("45米右转") && reusedParam.contains("陆家嘴环路"),
+        check(reusedParam != null && reusedParam.contains("陆家嘴环路") &&
+            (reusedParam.contains("45m右转") || reusedParam.contains("45米后右转")),
             "reused notification refreshed with live driving telemetry: " + reusedParam);
 
+        testGeneratedIslandLayout();
+        testNativeFocusDecoration();
         LiveActivityHook.resetForTest();
+    }
+
+    private static void testGeneratedIslandLayout() throws Exception {
+        NavigationNotificationParser.NavigationState raw = new NavigationNotificationParser.NavigationState(
+            "64米右转进入无名道路", "剩余814.0公里 · 10小时16分钟 · 预计18:22到达", "64米右转",
+            0, false, "right", "右转车道", NavMode.DRIVING);
+        NavigationNotificationParser.NavigationState card = NavigationPresentation.forMap(EmbeddedSettingsPolicy.AMAP, raw, 1f);
+        // 1. Default STYLE_RELAY layout
+        JSONObject relayGen = HyperIslandPayload.buildParamJson(card, 3).getJSONObject("param_v2");
+        JSONObject relayIti = relayGen.getJSONObject("iconTextInfo");
+        JSONObject relayIsland = relayGen.getJSONObject("param_island");
+        check(relayGen.has("iconTextInfo") && !relayGen.has("baseInfo") && !relayGen.has("progressInfo") &&
+                !relayGen.has("picInfo") && !relayIti.getJSONObject("animIconInfo").has("type") &&
+                HyperIslandPayload.PIC_KEY_RELAY_MARK.equals(relayIti.getJSONObject("animIconInfo").getString("src")) &&
+                "64 米后右转".equals(relayIti.getString("title")) &&
+                HyperIslandPayload.COLOR_RELAY_HIGHLIGHT.equals(relayIsland.getString("highlightColor")) &&
+                "64m右转".equals(relayIsland.getJSONObject("bigIslandArea").getJSONObject("textInfo").getString("title")) &&
+                !relayIsland.getJSONObject("smallIslandArea").has("textInfo"),
+            "default STYLE_RELAY emits Template 14-1 without picInfo when no followingTurn: " + relayGen);
+
+        // 2. Explicit STYLE_PROGRESS discrete templates (Template 4 / Template 1 / Template 19)
+        JSONObject generated = HyperIslandPayload.buildParamJson(
+            card, 3, null, false, LiveActivityConfig.STYLE_PROGRESS).getJSONObject("param_v2");
+        JSONObject expanded = generated.getJSONObject("baseInfo");
+        check(!generated.has("highlightInfo") && generated.has("progressInfo") &&
+                !generated.getJSONObject("progressInfo").has("isAutoProgress") &&
+                generated.getJSONObject("picInfo").getInt("type") == 1 && !expanded.has("picFunction"),
+            "driving with progress emits discrete Template 4 without highlightInfo soup: " + generated);
+        check("64米后右转".equals(expanded.getString("title")) &&
+                "无名道路".equals(expanded.getString("content")) &&
+                "高德地图 · 驾车".equals(expanded.getString("subTitle")),
+            "expanded Amap Template 4 card identifies source, maneuver, and road: " + expanded);
+        JSONObject island = generated.getJSONObject("param_island");
+        JSONObject big = island.getJSONObject("bigIslandArea");
+        JSONObject left = big.getJSONObject("imageTextInfoLeft").getJSONObject("textInfo");
+        check("高德驾车".equals(left.getString("title")) && !left.has("content") &&
+                !big.has("imageTextInfoRight") &&
+                "64m右转".equals(big.getJSONObject("textInfo").getString("title")),
+            "the wide pill uses spec-valid Template 2 (source on left, concise turn on right): " + big);
+        check(!island.getJSONObject("smallIslandArea").has("textInfo") &&
+                island.getJSONObject("smallIslandArea").has("combinePicInfo") &&
+                "高德·64m右转".equals(generated.getString("ticker")),
+            "smallIslandArea omits invalid textInfo and ticker carries source");
+
+        NavigationNotificationParser.NavigationState walking = NavigationPresentation.forMap(EmbeddedSettingsPolicy.BAIDU,
+            new NavigationNotificationParser.NavigationState("前方 125 米后左转进入公园路", "剩余1.2公里 · 18分钟",
+                "125米左转", -1, false, "left", "", NavMode.WALKING), 1.3f);
+        JSONObject foot = HyperIslandPayload.buildParamJson(
+            walking, 3, null, false, LiveActivityConfig.STYLE_PROGRESS).getJSONObject("param_v2");
+        JSONObject footBig = foot.getJSONObject("param_island").getJSONObject("bigIslandArea");
+        check(!foot.has("highlightInfo") && !foot.has("progressInfo") &&
+                foot.getJSONObject("picInfo").getInt("type") == 3 &&
+                "125米后左转".equals(foot.getJSONObject("baseInfo").getString("title")) &&
+                "公园路".equals(foot.getJSONObject("baseInfo").getString("content")) &&
+                "百度步行".equals(footBig.getJSONObject("imageTextInfoLeft").getJSONObject("textInfo").getString("title")) &&
+                "125m左转".equals(footBig.getJSONObject("textInfo").getString("title")),
+            "walking without progress emits discrete Template 1 with hero artwork: " + foot);
+
+        NavigationNotificationParser.NavigationState transfer = NavigationPresentation.forMap(EmbeddedSettingsPolicy.TENCENT,
+            new NavigationNotificationParser.NavigationState("换乘地铁2号线", "【步行】→地铁2号线", "换乘2号线",
+                -1, false, "transfer", "站内换乘", NavMode.MIXED, TransitStage.TRANSFER), 1f);
+        JSONObject mixed = HyperIslandPayload.buildParamJson(
+            transfer, 3, null, false, LiveActivityConfig.STYLE_PROGRESS).getJSONObject("param_v2");
+        check(!mixed.has("highlightInfo") && !mixed.has("progressInfo") &&
+                mixed.has("multiProgressInfo") &&
+                mixed.getJSONObject("baseInfo").getInt("type") == 2 &&
+                mixed.getJSONObject("picInfo").getInt("type") == 3 &&
+                mixed.getJSONObject("multiProgressInfo").getInt("points") >= 2,
+            "transfer emits discrete Template 19 with multiProgressInfo and hero artwork: " + mixed);
+    }
+
+    private static void testNativeFocusDecoration() throws Exception {
+        LiveActivityHook.resetForTest();
+        final String tencent = EmbeddedSettingsPolicy.TENCENT;
+        attachPlatformPrefs(tencent, LiveActivityConfig.PLATFORM_HYPEROS);
+        final String captured = "{\"param_v2\":{\"protocol\":1,\"business\":\"navigation\"," +
+            "\"iconTextInfo\":{\"title\":\"26米 进入\",\"content\":\"内部道路\",\"animIconInfo\":{\"type\":3,\"src\":\"miui.focus.pic_nav_icon\"}}," +
+            "\"picInfo\":{\"type\":5,\"pic\":\"\",\"picDark\":\"\",\"title\":\"\"},\"bgInfo\":{\"type\":1,\"colorBg\":\"#212832\"}," +
+            "\"baseInfo\":{\"type\":2,\"title\":\"内部道路\",\"content\":\"26\",\"showDivider\":false}," +
+            "\"param_island\":{\"bigIslandArea\":{\"imageTextInfoLeft\":{\"type\":5," +
+            "\"picInfo\":{\"type\":4,\"pic\":\"miui.focus.pic_nav_icon\"},\"textInfo\":{\"title\":\"\",\"content\":\"\",\"showHighlightColor\":false}}," +
+            "\"textInfo\":{\"title\":\"26\",\"content\":\"米\"}}}}}";
+        Notification car = makeOngoingNav("腾讯地图导航", "导航中", null, Notification.CATEGORY_NAVIGATION);
+        car.extras.putString(HyperIslandPayload.EXTRA_FOCUS_PARAM, captured);
+        LiveActivityHook.enhanceNotification(null, tencent, "nm::499714", car);
+        JSONObject carCard = new JSONObject(car.extras.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM)).getJSONObject("param_v2");
+        check("腾讯地图 · 驾车 · 内部道路".equals(carCard.getJSONObject("iconTextInfo").getString("content")) &&
+                "26米 进入".equals(carCard.getJSONObject("iconTextInfo").getString("title")) &&
+                "miui.focus.pic_nav_icon".equals(carCard.getJSONObject("iconTextInfo").getJSONObject("animIconInfo").getString("src")) &&
+                "#212832".equals(carCard.getJSONObject("bgInfo").getString("colorBg")) &&
+                "26".equals(carCard.getJSONObject("baseInfo").getString("content")),
+            "captured fkm entry identifies driving without inventing a turn direction: " + carCard);
+        car.extras.putString(HyperIslandPayload.EXTRA_FOCUS_PARAM, captured.replace("26米 进入", "26米 左转"));
+        LiveActivityHook.enhanceNotification(null, tencent, "nm::499714", car);
+        JSONObject left = new JSONObject(car.extras.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM)).getJSONObject("param_v2");
+        check(HyperIslandPayload.PIC_KEY_TURN.equals(left.getJSONObject("iconTextInfo").getJSONObject("animIconInfo").getString("src")) &&
+                left.getJSONObject("picInfo").getInt("type") == 5 && left.getJSONObject("picInfo").getString("pic").isEmpty(),
+            "Tencent animIconInfo uses turn artwork independently from the special type 5 component: " + left);
+        NavigationNotificationParser.NavigationState generatedState = NavigationNotificationParser.parse(
+            makeOngoingNav("驾车导航 120米左转", "前往东长安街", null, Notification.CATEGORY_NAVIGATION));
+        JSONObject generatedRelay = HyperIslandPayload.buildParamJson(generatedState, 3).getJSONObject("param_v2");
+        check(HyperIslandPayload.PIC_KEY_RELAY_MARK.equals(
+                generatedRelay.getJSONObject("iconTextInfo").getJSONObject("animIconInfo").getString("src")) &&
+                HyperIslandPayload.PIC_KEY_RELAY_MARK.equals(
+                    generatedRelay.getJSONObject("param_island").getJSONObject("smallIslandArea")
+                        .getJSONObject("picInfo").getString("pic")),
+            "default STYLE_RELAY places PIC_KEY_RELAY_MARK in iconTextInfo and smallIslandArea");
+        JSONObject generated = HyperIslandPayload.buildParamJson(
+            generatedState, 3, null, false, LiveActivityConfig.STYLE_PROGRESS).getJSONObject("param_v2");
+        check(generated.getJSONObject("picInfo").getInt("type") == 3 &&
+                HyperIslandPayload.PIC_KEY_HERO.equals(generated.getJSONObject("picInfo").getString("picDark")) &&
+                generated.getJSONObject("param_island").getJSONObject("smallIslandArea").getJSONObject("picInfo").getInt("type") == 1,
+            "generated turn artwork gets a large standalone card image and a separate small island icon");
+        final String[] apps = { EmbeddedSettingsPolicy.AMAP, EmbeddedSettingsPolicy.BAIDU };
+        final String[] sources = { "高德", "百度" };
+        final String[] modes = { "步行", "骑行" };
+        final String[] turns = { "miui.focus.pic_nav_icon", "miui.focus.pic_walkguid" };
+        Context context = obtainSystemContext();
+        for (int i = 0; i < apps.length; i++) {
+            LiveActivityHook.resetForTest();
+            attachPlatformPrefs(apps[i], LiveActivityConfig.PLATFORM_HYPEROS);
+            String title = modes[i] + "导航 120米左转";
+            String original = "{\"param_v2\":{\"business\":\"navigation\",\"protocol\":3,\"vendor\":{\"code\":51}," +
+                "\"highlightInfo\":{\"title\":\"" + title + "\",\"content\":\"东长安街\",\"subContent\":\"预计 19:25 到达\"}," +
+                "\"aodPic\":\"miui.focus.pic_traffic_light\",\"tickerPic\":\"miui.focus.pic_sp_enhance_icon\"," +
+                "\"actions\":[{\"title\":\"结束导航\",\"pic\":\"" + turns[i] + "\",\"action\":\"host.exit\"}]," +
+                "\"param_island\":{\"islandPriority\":7,\"bigIslandArea\":{" +
+                "\"fixedWidthDigitInfo\":{\"title\":\"09\",\"content\":\"秒\"}," +
+                "\"imageTextInfoLeft\":{\"type\":5,\"picInfo\":{\"type\":4,\"pic\":\"" + turns[i] + "\"}}," +
+                "\"imageTextInfoRight\":{\"type\":2,\"textInfo\":{\"title\":\"左转\",\"content\":\"东长安街\"}}}," +
+                "\"smallIslandArea\":{\"textInfo\":{\"title\":\"120米\"},\"picInfo\":{\"type\":1,\"pic\":\"" + turns[i] + "\"}}}}}";
+            Notification n = makeOngoingNav(null, null, null, Notification.CATEGORY_NAVIGATION);
+            Bundle pictures = new Bundle();
+            Icon originalTurn = Icon.createWithBitmap(Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888));
+            pictures.putParcelable(turns[i], originalTurn);
+            pictures.putParcelable("miui.focus.pic_traffic_light", originalTurn);
+            pictures.putParcelable("miui.focus.pic_sp_enhance_icon", originalTurn);
+            Bundle actions = new Bundle();
+            actions.putString("exit", "host.exit");
+            n.extras.putBundle(HyperIslandPayload.EXTRA_FOCUS_PICS, pictures);
+            n.extras.putBundle(HyperIslandPayload.EXTRA_FOCUS_ACTIONS, actions);
+            n.extras.putString(HyperIslandPayload.EXTRA_FOCUS_PARAM, original);
+            RemoteViews hostView = createRemoteViews(apps[i], android.R.layout.simple_list_item_1, context);
+            n.contentView = hostView;
+            PendingIntent open = null;
+            try {
+                open = PendingIntent.getActivity(context.createPackageContext("com.android.shell", 0), 790 + i,
+                    new Intent(Intent.ACTION_MAIN), PendingIntent.FLAG_IMMUTABLE);
+            } catch (Throwable ignored) {}
+            n.contentIntent = open;
+            LiveActivityHook.enhanceNotification(null, apps[i], "nm::771", n);
+            String annotated = n.extras.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM);
+            JSONObject card = new JSONObject(annotated).getJSONObject("param_v2");
+            JSONObject island = card.getJSONObject("param_island");
+            JSONObject big = island.getJSONObject("bigIslandArea");
+            JSONObject small = island.getJSONObject("smallIslandArea");
+            JSONObject headline = card.getJSONObject("highlightInfo");
+            check((sources[i] + "地图 · " + modes[i] + " · 预计 19:25 到达").equals(headline.getString("subContent")) &&
+                    title.equals(headline.getString("title")) && "东长安街".equals(headline.getString("content")) &&
+                    (sources[i] + modes[i] + " · 左转").equals(big.getJSONObject("imageTextInfoRight")
+                        .getJSONObject("textInfo").getString("title")) &&
+                    small.getJSONObject("textInfo").getString("title").startsWith(sources[i]),
+                    "read mode from native JSON alone and annotate the host's visible text: " + annotated);
+            check(card.getInt("protocol") == 3 && card.getJSONObject("vendor").getInt("code") == 51 &&
+                    island.getInt("islandPriority") == 7 && big.getJSONObject("imageTextInfoLeft").getInt("type") == 5 &&
+                    "09".equals(big.getJSONObject("fixedWidthDigitInfo").getString("title")) &&
+                    "秒".equals(big.getJSONObject("fixedWidthDigitInfo").getString("content")) &&
+                    card.getJSONArray("actions").toString().equals(new JSONObject(original).getJSONObject("param_v2")
+                        .getJSONArray("actions").toString()) &&
+                    n.extras.getBundle(HyperIslandPayload.EXTRA_FOCUS_ACTIONS) == actions &&
+                    n.contentIntent == open && n.contentView == hostView, "preserve host buttons, click, countdown and views");
+            Bundle pics = n.extras.getBundle(HyperIslandPayload.EXTRA_FOCUS_PICS);
+            check(HyperIslandPayload.PIC_KEY_TURN.equals(big.getJSONObject("imageTextInfoLeft").getJSONObject("picInfo")
+                        .getString("pic")) && HyperIslandPayload.PIC_KEY_TURN.equals(small.getJSONObject("picInfo").getString("pic")) &&
+                    pics.getParcelable(HyperIslandPayload.PIC_KEY_TURN) instanceof Icon && pics.getParcelable(turns[i]) == originalTurn &&
+                    "miui.focus.pic_traffic_light".equals(card.getString("aodPic")) &&
+                    "miui.focus.pic_sp_enhance_icon".equals(card.getString("tickerPic")) &&
+                    pics.getParcelable("miui.focus.pic_traffic_light") == originalTurn &&
+                    pics.getParcelable("miui.focus.pic_sp_enhance_icon") == originalTurn,
+                    "redirect only known turn pictures while retaining the host originals");
+            LiveActivityHook.enhanceNotification(null, apps[i], "nm::771", n);
+            check(annotated.equals(n.extras.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM)), "native labeling is idempotent");
+            n.extras.putString(HyperIslandPayload.EXTRA_FOCUS_PARAM, original.replace("120米", "45米"));
+            LiveActivityHook.enhanceNotification(null, apps[i], "nm::771", n);
+            String updated = n.extras.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM);
+            check(updated.contains("45米左转") && !updated.contains("120米"), "fresh host instruction supersedes the snapshot");
+            JSONObject plain = new JSONObject(original);
+            plain.getJSONObject("param_v2").remove("actions");
+            Notification barePicture = makeOngoingNav(title, "东长安街", null, Notification.CATEGORY_NAVIGATION);
+            barePicture.extras.putString(HyperIslandPayload.EXTRA_FOCUS_PARAM, plain.toString());
+            LiveActivityHook.enhanceNotification(null, apps[i], "nm::773", barePicture);
+            JSONObject large = new JSONObject(barePicture.extras.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM))
+                .getJSONObject("param_v2").getJSONObject("picInfo");
+            check(large.getInt("type") == 3 && HyperIslandPayload.PIC_KEY_TURN.equals(large.getString("pic")) &&
+                    HyperIslandPayload.PIC_KEY_TURN.equals(large.getString("picDark")),
+                "expand a known turn into an available large daytime/nighttime illustration slot");
+            JSONObject withJunction = plain.getJSONObject("param_v2");
+            withJunction.put("picInfo", new JSONObject().put("type", 3).put("pic", "miui.focus.pic_real_junction"));
+            withJunction.put("actionInfo", new JSONObject().put("action", "host.navigate"));
+            barePicture.extras.putString(HyperIslandPayload.EXTRA_FOCUS_PARAM, plain.toString());
+            LiveActivityHook.enhanceNotification(null, apps[i], "nm::773", barePicture);
+            JSONObject preserved = new JSONObject(barePicture.extras.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM))
+                .getJSONObject("param_v2");
+            check("miui.focus.pic_real_junction".equals(preserved.getJSONObject("picInfo").getString("pic")) &&
+                    "host.navigate".equals(preserved.getJSONObject("actionInfo").getString("action")),
+                "preserve junction imagery and the host's action component");
+        }
+        for (String invalid : new String[] { "{broken", "{\"param_v2\":{\"business\":\"delivery\"," +
+                "\"highlightInfo\":{\"title\":\"骑手还有120米到达\"},\"param_island\":{\"islandProperty\":1}}}" }) {
+            Notification other = makeOngoingNav("配送中", "骑手还有120米到达", null, Notification.CATEGORY_STATUS);
+            other.extras.putString(HyperIslandPayload.EXTRA_FOCUS_PARAM, invalid);
+            LiveActivityHook.enhanceNotification(null, apps[1], "nm::772", other);
+            check(invalid.equals(other.extras.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM)) &&
+                    !other.extras.containsKey(Notification.EXTRA_SUB_TEXT), "malformed or unrelated focus is untouched");
+        }
     }
 
     private static void testLiveHookRefreshLoopAndCancel() throws Throwable {
@@ -1488,7 +1945,7 @@ public final class LiveActivityTest {
         check((refreshed1.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0,
             "refreshed notification preserves FLAG_ONLY_ALERT_ONCE");
         String p1 = refreshed1.extras.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM);
-        check(p1 != null && p1.contains("深南大道") && p1.contains("420米右转"),
+        check(p1 != null && p1.contains("深南大道") && (p1.contains("420m右转") || p1.contains("420米后右转")),
             "refreshed notification contains rich HyperOS payload: " + p1);
 
         // 3. Intra-stage update immediately (< 1000ms) is throttled; material stage change dispatches immediately
@@ -1497,13 +1954,32 @@ public final class LiveActivityTest {
         // Note: onTelemetryUpdated checks uptimeMillis() against target.lastRefreshAtMs, so <1000ms real time is throttled
         check(dispatched.size() == 1, "rapid intra-stage telemetry within 1000ms is throttled");
 
-        NavigationTelemetryHub.updateTransit(
+        NavigationTelemetry alighting = NavigationTelemetryHub.updateTransit(
             pkg, NavMode.BUS, TransitStage.RIDING_TRANSIT,
             "M191路", "科技园", "深大北门", "世界之窗", 1, "", true, "", "", "2.0公里", "6分钟", "", 80, false);
         check(dispatched.size() == 2, "material mode/stage change bypasses 1000ms throttle immediately");
+        NavigationNotificationParser.NavigationState originalReminder = NavigationNotificationParser.parse(
+            makeOngoingNav("腾讯地图", "持续为您导航", null, Notification.CATEGORY_NAVIGATION), true, alighting);
+        check(originalReminder != null && originalReminder.mode == NavMode.BUS &&
+                originalReminder.remainingStops == 1 && originalReminder.alightingReminder &&
+                "剩1站下车".equals(originalReminder.chipText), "retain the original one-stop warning before layout");
         String p2 = dispatched.get(1).extras.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM);
-        check(p2 != null && p2.contains("世界之窗") && p2.contains("剩1站下车"),
-            "material stage transition refreshed island to alighting reminder: " + p2);
+        check(p2 != null, "transit refresh includes a HyperOS payload");
+        JSONObject bus = new JSONObject(p2).getJSONObject("param_v2");
+        JSONObject expanded = bus.getJSONObject("iconTextInfo");
+        JSONObject busIsland = bus.getJSONObject("param_island");
+        String pillText = busIsland.getJSONObject("bigIslandArea")
+                .getJSONObject("textInfo").getString("title");
+        check(!bus.has("highlightInfo") && !bus.has("baseInfo") && !bus.has("multiProgressInfo") &&
+                !bus.has("picInfo") &&
+                HyperIslandPayload.COLOR_RELAY_HIGHLIGHT.equals(busIsland.getString("highlightColor")) &&
+                !busIsland.getJSONObject("smallIslandArea").has("textInfo"),
+            "transit refresh emits Relay Template 14-1 without smallIslandArea.textInfo: " + p2);
+        check("准备下车".equals(pillText) && "准备下车".equals(bus.getString("ticker")),
+            "Relay pill and ticker show urgent alighting chip: " + p2);
+        check("下一站下车".equals(expanded.getString("title")) &&
+                "世界之窗".equals(expanded.getString("content")),
+            "material stage transition refreshed Relay island to alighting reminder: " + p2);
 
         // 4. Cancel hooker clears active notification and NavigationTelemetryHub state
         XposedInterface.Hooker cancel1 = capturedHookers.get("nk_live_nm_cancel_1");
@@ -1597,11 +2073,206 @@ public final class LiveActivityTest {
             "promoted rebuilt notification shortCriticalText=步行338米: " + promotedChip);
     }
 
+    private static void testNavigationSourcesAndModes() throws Exception {
+        LiveActivityHook.resetForTest();
+        final String[] maps = { EmbeddedSettingsPolicy.AMAP, EmbeddedSettingsPolicy.BAIDU, EmbeddedSettingsPolicy.TENCENT };
+        final String[] names = { "高德", "百度", "腾讯" };
+        final NavMode[] modes = { NavMode.DRIVING, NavMode.WALKING, NavMode.CYCLING, NavMode.EBIKE,
+            NavMode.BUS, NavMode.METRO, NavMode.MIXED, NavMode.CRUISE };
+        final String[] steps = { "驾车导航 300米右转", "步行导航 80米左转", "骑行导航 140米直行", "电动车导航 60米右转",
+            "公交 300路 下一站 西单", "地铁1号线 下一站 西单", "换乘地铁2号线", "路况巡航 绿灯16秒" };
+        check(NavigationSource.fromPackage("unknown.map") == null, "no inferred source from an unknown app");
+        check(NavigationPresentation.acceptsReturn(maps[0], 123, maps[0], 123, true), "same-map direct activity accepted");
+        check(!NavigationPresentation.acceptsReturn(maps[0], 123, maps[1], 123, true) &&
+                !NavigationPresentation.acceptsReturn(maps[1], 123, maps[1], 234, true) &&
+                !NavigationPresentation.acceptsReturn(maps[2], 123, maps[2], 123, false),
+                "reject foreign app, different UID and non-activity return handles");
+        for (int i = 0; i < maps.length; i++) {
+            // (a) Default STYLE_RELAY across all 3 maps x 8 modes
+            attachPlatformPrefs(maps[i], LiveActivityConfig.PLATFORM_HYPEROS);
+            for (int k = 0; k < modes.length; k++) {
+                Notification n = makeOngoingNav(steps[k], "剩余 6 分钟", null, Notification.CATEGORY_NAVIGATION);
+                NavigationNotificationParser.NavigationState raw = NavigationNotificationParser.parse(n);
+                check(raw != null && raw.mode == modes[k], "explicit mode " + steps[k]);
+                NavigationNotificationParser.NavigationState card = NavigationPresentation.forMap(maps[i], raw, 1f);
+                check(card.sourceName.equals(names[i] + "地图") &&
+                        card.subContent.startsWith(names[i] + "地图 · " + modes[k].label), "map and mode on card " + card);
+                check(card.chipText.startsWith(names[i]) && card.chipText.length() <= 10, "source on chip " + card.chipText);
+                check(card == NavigationPresentation.forMap(maps[i], card, 1f), "source added once");
+                LiveUpdateCompat.applyExtrasInPlace(n, card);
+                check(n.extras.getString(Notification.EXTRA_SUB_TEXT).contains(card.sourceName) &&
+                        n.extras.getString(LiveUpdateCompat.EXTRA_SHORT_CRITICAL_TEXT).equals(card.chipText),
+                        "native source for " + names[i] + " " + modes[k]);
+                Notification original = makeOngoingNav(steps[k], "剩余 6 分钟", null, Notification.CATEGORY_NAVIGATION);
+                Notification out = LiveActivityHook.enhanceNotification(null, maps[i], "nm::" + (400 + 10*i + k), original);
+                JSONObject params = new JSONObject(out.extras.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM))
+                        .getJSONObject("param_v2");
+                check(!params.has("highlightInfo") &&
+                        !params.getJSONObject("param_island").getJSONObject("smallIslandArea").has("textInfo") &&
+                        !params.getString("ticker").isEmpty(),
+                        "HyperOS Relay invariants for " + names[i] + " " + modes[k] + ": " + params);
+                if (modes[k] == NavMode.CRUISE) {
+                    check(params.has("baseInfo") && params.getJSONObject("picInfo").getInt("type") == 5,
+                        "traffic-light cruise keeps Template 14-2 in STYLE_RELAY: " + params);
+                } else {
+                    check(params.has("iconTextInfo") &&
+                            HyperIslandPayload.PIC_KEY_RELAY_MARK.equals(
+                                params.getJSONObject("iconTextInfo").getJSONObject("animIconInfo").getString("src")) &&
+                            HyperIslandPayload.COLOR_RELAY_HIGHLIGHT.equals(
+                                params.getJSONObject("param_island").getString("highlightColor")),
+                        "HyperOS default STYLE_RELAY for " + names[i] + " " + modes[k] + ": " + params);
+                }
+            }
+            LiveActivityHook.resetForTest();
+
+            // (b) Explicit STYLE_PROGRESS across all 3 maps x 8 modes preserves source labels
+            attachPlatformPrefs(maps[i], LiveActivityConfig.PLATFORM_HYPEROS, LiveActivityConfig.STYLE_PROGRESS);
+            for (int k = 0; k < modes.length; k++) {
+                Notification original = makeOngoingNav(steps[k], "剩余 6 分钟", null, Notification.CATEGORY_NAVIGATION);
+                Notification out = LiveActivityHook.enhanceNotification(null, maps[i], "nm::" + (500 + 10*i + k), original);
+                JSONObject params = new JSONObject(out.extras.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM))
+                        .getJSONObject("param_v2");
+                JSONObject baseInfo = params.getJSONObject("baseInfo");
+                String baseMeta = baseInfo.optString("subContent", "") + " " + baseInfo.optString("subTitle", "");
+                String aZone = params.getJSONObject("param_island").getJSONObject("bigIslandArea")
+                        .getJSONObject("imageTextInfoLeft").getJSONObject("textInfo").getString("title");
+                check(!params.has("highlightInfo") && baseMeta.contains(names[i] + "地图") &&
+                        aZone.startsWith(names[i]) && params.getString("ticker").startsWith(names[i]) &&
+                        !params.getJSONObject("param_island").getJSONObject("smallIslandArea").has("textInfo"),
+                        "HyperOS STYLE_PROGRESS source for " + names[i] + " " + modes[k] + ": " + params);
+            }
+            LiveActivityHook.resetForTest();
+        }
+        attachPlatformPrefs(maps[0], LiveActivityConfig.PLATFORM_COLOROS);
+        Notification vendor = makeOngoingNav("步行导航", "120米后左转", null, Notification.CATEGORY_NAVIGATION);
+        vendor.extras.putString(LiveUpdateCompat.EXTRA_SHORT_CRITICAL_TEXT, "120米左转");
+        LiveActivityHook.enhanceNotification(null, maps[0], "nm::640", vendor);
+        check(vendor.extras.getString(LiveUpdateCompat.EXTRA_SHORT_CRITICAL_TEXT).startsWith("高德") &&
+                vendor.extras.getString(Notification.EXTRA_SUB_TEXT).startsWith("高德地图") &&
+                LiveActivityHook.hasHostNativeLivePayload(vendor, LiveActivityPlatform.Strategy.COLOROS),
+                "source label preserves rich native ownership");
+        LiveActivityHook.resetForTest();
+        NavigationTelemetry bike = NavigationTelemetryHub.updateWalkBike(maps[0], NavMode.EBIKE, "左转", "left", "130米");
+        NavigationNotificationParser.NavigationState fused = NavigationNotificationParser.parse(
+            makeOngoingNav("前方130米左转", "剩余5分钟", null, Notification.CATEGORY_NAVIGATION), true, bike);
+        check(fused.mode == NavMode.EBIKE && "bike".equals(ModuleLiveUpdate.INSTANCE.trackerKey(fused.mode, "left")),
+            "a bare turn does not turn an electric bike into a car");
+        check("百度·120米左转".equals(NavigationPresentation.shortText(NavigationSource.BAIDU, "120米左转", 1f)),
+            "the source, distance and turn survive the compact display");
+        check("百度120m←".equals(NavigationPresentation.shortText(NavigationSource.BAIDU, "百度·120米左转", 1.4f)) &&
+                "百度120m←".equals(NavigationPresentation.shortText(NavigationSource.BAIDU, "百度120m←", 1.4f)),
+            "narrow display keeps both distance and direction without repeating the source");
+        check("腾讯1站下车".equals(NavigationPresentation.shortText(NavigationSource.TENCENT, "腾讯1站下车", 1.4f)),
+            "narrow display preserves the one-stop warning after reprocessing");
+        check(NavigationPresentation.shortText(NavigationSource.AMAP, "🔴25秒↑", 1f).equals("高德红25s"),
+            "countdown remains complete");
+        LiveActivityHook.resetForTest();
+    }
+
+    private static void testJourneyLegs() {
+        final String pkg = EmbeddedSettingsPolicy.TENCENT;
+        final List<NavigationLeg> legs = Arrays.asList(new NavigationLeg(NavMode.CYCLING),
+            new NavigationLeg(NavMode.BUS, "300路"), new NavigationLeg(NavMode.WALKING),
+            new NavigationLeg(NavMode.METRO, "地铁2号线"), new NavigationLeg(NavMode.TAXI));
+        NavigationTelemetryHub.resetForTest();
+        NavigationTelemetry ride = NavigationTelemetryHub.updateTransit(pkg, NavMode.MIXED, TransitStage.WALK_TO_STATION,
+            "300路", "", "", "西站", -1, "", false, "", "260米", "", "", "", -1, false, 100L, legs, 0);
+        NavigationNotificationParser.NavigationState first = ModuleLiveUpdate.INSTANCE.guidance(ride);
+        check(first.mode == NavMode.MIXED && "bike".equals(first.modeIconKey) && first.title.startsWith("骑行260米"),
+            "bike connector retains whole-trip mode");
+        check("【骑行】→300路→步行→地铁2号线→打车".equals(first.route), "expanded route " + first.route);
+        check("【骑行】→300路".equals(first.compactRoute), "compact route keeps current and next legs");
+        check(!NavigationPresentation.routeText(legs, -1, 26).contains("【"), "unknown index has no fabricated marker");
+        check(!NavigationPresentation.routeText(legs, 42, 26).contains("【"), "invalid index has no marker");
+        NavigationTelemetryHub.updateTransit(pkg, NavMode.BUS, TransitStage.RIDING_TRANSIT, "300路", "西站",
+            "东站", "东站", 1, "", true, "", "", "", "", "", 33, false, 101L, legs, 1);
+        NavigationTelemetry walk = NavigationTelemetryHub.updateTransit(pkg, NavMode.MIXED, TransitStage.WALK_TO_STATION,
+            "", "", "", "", -1, "", false, "", "110米", "", "", "", -1, false, 102L, legs, 2);
+        check(walk.stage == TransitStage.WALK_TO_STATION && walk.remainingStops == -1 && !walk.alightingReminder &&
+                walk.nextStop.isEmpty() && walk.targetStop.isEmpty() && walk.lineName.isEmpty(), "new leg clears old stop data");
+        NavigationTelemetryHub.updateTransit(pkg, NavMode.MIXED, TransitStage.TRANSFER, "地铁2号线", "", "", "", -1,
+            "", false, "换乘地铁2号线", "", "", "", "", -1, false, 103L, legs, 3);
+        NavigationTelemetry wait = NavigationTelemetryHub.updateTransit(pkg, NavMode.METRO, TransitStage.WAITING_ARRIVAL,
+            "地铁2号线", "", "", "", -1, "2分钟到站", false, "", "", "", "", "", -1, false, 104L);
+        check(wait.stage == TransitStage.WAITING_ARRIVAL && wait.legs.equals(legs),
+            "a transfer accepts a waiting event without a repeated route");
+        NavigationTelemetry train = NavigationTelemetryHub.updateTransit(pkg, NavMode.METRO, TransitStage.RIDING_TRANSIT,
+            "地铁2号线", "", "建国门", "", 3, "", false, "", "", "", "", "", -1, false, 105L, legs, 3);
+        check("metro".equals(ModuleLiveUpdate.INSTANCE.guidance(train).modeIconKey), "metro leg of mixed route");
+        NavigationTelemetry stale = NavigationTelemetryHub.updateTransit(pkg, NavMode.BUS, TransitStage.RIDING_TRANSIT,
+            "300路", "", "", "", 1, "", true, "", "", "", "", "", -1, false, 106L, legs, 1);
+        check(stale.currentLeg == 3 && stale.remainingStops == 3, "late callback from the previous leg ignored");
+        NavigationTelemetry last = NavigationTelemetryHub.updateTransit(pkg, NavMode.MIXED, TransitStage.WALK_TO_DESTINATION,
+            "", "", "", "", -1, "", false, "", "", "", "", "", -1, false, 107L, legs, 4);
+        NavigationNotificationParser.NavigationState lastState = ModuleLiveUpdate.INSTANCE.guidance(last);
+        check(lastState.title.contains("打车") && lastState.modeIconKey.equals("taxi") && !lastState.compactRoute.contains("→"),
+            "last connector never invents a following leg");
+        NavigationTelemetryHub.resetForTest();
+    }
+
+    private static void testNavigationArbitration() {
+        final String a = EmbeddedSettingsPolicy.AMAP, b = EmbeddedSettingsPolicy.BAIDU, t = EmbeddedSettingsPolicy.TENCENT;
+        NavigationArbiter<String> slots = new NavigationArbiter<>();
+        check(!slots.offer(new NavigationArbiter.Entry<>(a, 0, 0, 1, 1000, false, "无会话")),
+            "module rejects an unbound frame");
+        check(slots.offer(new NavigationArbiter.Entry<>(a, 10, 10, 1, 1000, false, "高德步行")), "first walk");
+        check(slots.offer(new NavigationArbiter.Entry<>(b, 20, 20, 1, 1000, false, "百度骑行")), "start bike");
+        slots.offer(new NavigationArbiter.Entry<>(a, 10, 10, 2, 1100, false, "高德后台刷新"));
+        check("百度骑行".equals(slots.winner(30).getValue()), "a background fix cannot take priority");
+        check(slots.resume(a, 10, 40, 3, 40) && a.equals(slots.winner(40).getPkg()) &&
+                slots.winner(40).getExpiresAt() == 1100, "deliberate resume changes priority without extending expiry");
+        check(!slots.offer(new NavigationArbiter.Entry<>(a, 10, 10, 2, 1200, false, "旧帧")) &&
+                !slots.end(a, 10, 2), "dropped out-of-order fix and end");
+        check(slots.end(a, 10, 4) && b.equals(slots.winner(50).getPkg()), "end restores live background guidance");
+        check(!slots.offer(new NavigationArbiter.Entry<>(a, 10, 40, 5, 1400, false, "迟到帧")), "closed route stays closed");
+        slots.offer(new NavigationArbiter.Entry<>(a, 60, 60, 1, 90, false, "高德新路线"));
+        check(!slots.end(a, 10, 6) && "高德新路线".equals(slots.winner(61).getValue()), "old end cannot cancel new route");
+        slots.offer(new NavigationArbiter.Entry<>(t, 70, 70, 1, 120, true, "腾讯暂停"));
+        check(a.equals(slots.winner(70).getPkg()), "paused simulation yields to active guidance");
+        check(b.equals(slots.winner(90).getPkg()), "expiry restores the previous unpaused source");
+        check(slots.winner(1000) == null && slots.nextExpiry() == null, "all candidates expire");
+        check(!slots.resume(b, 20, 1010, 5, 1010), "resume does not revive expired directions");
+        check(!slots.offer(new NavigationArbiter.Entry<>(b, 20, 20, 1, 2000, false, "过期重放")),
+            "expiry does not erase the last accepted sequence");
+        slots.offer(new NavigationArbiter.Entry<>(b, 20, 20, 2, 2000, false, "百度"));
+        slots.discard(b);
+        check(slots.winner(1100) == null &&
+            !slots.offer(new NavigationArbiter.Entry<>(b, 20, 20, 2, 2000, false, "旧刷新")) &&
+            slots.offer(new NavigationArbiter.Entry<>(b, 20, 20, 3, 2000, false, "恢复授权")),
+            "temporary permission loss hides the card and accepts only newer updates");
+        ModuleLiveUpdate sender = ModuleLiveUpdate.INSTANCE;
+        check(sender.mayRenew(25000, true, false, false, false), "unchanged new SDK sample keeps guidance alive");
+        check(sender.mayRenew(75000, false, true, false, false), "verified navigation service bridges poor GPS");
+        check(!sender.mayRenew(120000, false, true, false, false) &&
+            !sender.mayRenew(25000, false, false, false, false), "unverified frames do not live indefinitely");
+        check(!sender.mayRenew(25000, true, true, true, false) &&
+            !sender.mayRenew(25000, true, true, false, true), "never renew a traffic countdown or paused session");
+        NavigationTelemetryHub.resetForTest();
+        NavigationTelemetry cold = NavigationTelemetryHub.updateWalkBike(a, NavMode.WALKING, "右转");
+        check(cold.sessionId > 0L && cold.sessionId == NavigationTelemetryHub.updateWalkBike(a, NavMode.WALKING,
+                "向右前方").sessionId, "cold-start first frame establishes one session that subsequent fixes retain");
+        long old = NavigationTelemetryHub.markStarted(a);
+        NavigationTelemetry previous = NavigationTelemetryHub.updateWalkBike(a, NavMode.WALKING, "左转");
+        check(old == NavigationTelemetryHub.markResumed(a), "resume keeps session identifier");
+        long current = NavigationTelemetryHub.markStarted(a);
+        check(old != current && NavigationTelemetryHub.latestFresh(a) == null, "new session starts clean");
+        NavigationTelemetry fresh = NavigationTelemetryHub.updateWalkBike(a, NavMode.CYCLING, "右转");
+        NavigationTelemetryHub.publish(a, previous);
+        NavigationTelemetryHub.clear(a, old);
+        NavigationTelemetryHub.clear(a, 0L);
+        check(NavigationTelemetryHub.latestFresh(a) == fresh && fresh.sessionId == current,
+                "late host publish and close cannot clear the new ride");
+        NavigationTelemetryHub.clear(a, current);
+        check(NavigationTelemetryHub.latestFresh(a) == null, "matching host end clears the ride");
+        NavigationTelemetryHub.resetForTest();
+    }
+
     public static void main(String[] args) throws Throwable {
         if (Looper.getMainLooper() == null) Looper.prepareMainLooper();
         obtainSystemContext();
         testConfig();
         testPlatform();
+        testEmbeddedPlatformFeedback();
         testParser();
         testHyperIslandPayload();
         testLiveUpdateCompat();
@@ -1613,6 +2284,9 @@ public final class LiveActivityTest {
         testTelemetryHubAndFusion();
         testPlatformScopedAndBareFocusUpgrade();
         testLiveHookRefreshLoopAndCancel();
+        testNavigationSourcesAndModes();
+        testJourneyLegs();
+        testNavigationArbitration();
         System.out.println("PASS LiveActivityTest checks=" + checks);
     }
 }

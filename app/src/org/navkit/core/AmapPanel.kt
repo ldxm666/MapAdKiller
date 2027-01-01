@@ -79,6 +79,8 @@ class AmapPanel private constructor() {
                         arrayOf<Any?>(
                             "首页卡片", arrayOf(
                                 PanelTypes.Item(Config.K_FEED_WEATHER, "天气卡片"),
+                                PanelTypes.Item(Config.K_FEED_DEALS, "超划算商品卡", "只控制首页低价商品卡，保留搜索工具。"),
+                                PanelTypes.Item(Config.K_FEED_PLACE_TASK, "帮忙确认地点任务卡", "只控制首页带有「去看看」的地点确认任务。"),
                                 PanelTypes.Item(Config.K_TAXI_CARD, "去哪里打车卡片"),
                                 PanelTypes.Item(Config.K_TAXI_HOME_PROMOTION, "首页打车惊喜优惠券"),
                             )
@@ -249,65 +251,18 @@ class AmapPanel private constructor() {
             for (sec in base) out.add(sec)
             out.add(
                 arrayOf<Any?>(
-                    "账号", arrayOf(
+                    "应用瘦身与调试", arrayOf(
                         PanelTypes.Item(
-                            Config.K_AMAP_FAKE_LOGIN,
-                            "高德伪登录态（免登录）",
-                            "默认关闭：开启后未登录时向高德注入稳定的本地伪账号身份（isLogin/uid/会话/「游客」资料），" +
-                                    "解除「我的页 → 登录引导页」与依赖登录状态的入口限制，并屏蔽登录页/预登录页拦截。" +
-                                    "已登录真实账号时原样透传，不影响真实登录；关闭时不安装任何账号钩子（零开销）。" +
-                                    "⚠ 改动后需重启高德后生效。服务端校验真实账号凭证的功能（订单、云同步等）不在此开关范围内。"
+                            AppSlimmer.K_SLIM_AUTO,
+                            "启动时自动瘦身清理",
+                            "每 24 小时清理开屏缓存、崩溃日志与临时安装包，保留账号与离线地图。",
+                            true
                         ),
-                    )
-                )
-            )
-            out.add(
-                arrayOf<Any?>(
-                    "应用瘦身与入口", concat(
-                        arrayOf(
-                            PanelTypes.Item(
-                                AppSlimmer.K_SLIM_AUTO,
-                                "启动时自动瘦身清理",
-                                "默认关闭：打开后每 24 小时启动后自动清理开屏缓存、崩溃日志与临时安装包（不碰账号与离线地图）。",
-                                true
-                            )
-                        ),
-                        othersItems()
+                        PanelTypes.Item(Config.K_DEBUG_LOG, "调试日志", "记录协议适配错误，供排障使用。")
                     )
                 )
             )
             return out.toTypedArray()
-        }
-
-        /**
-         * 「其他」页的条目。
-         *
-         * <p>「悬浮窗入口（悬浮球）」**只在免 root 内置版出现**：模块模式（root/LSPosed）根本
-         * 没有悬浮窗（`FloatingHooks.install` 一条 hook 都不装），留着这一行只会让人困惑
-         * —— 用户明确要求"应用内悬浮窗整条移除，只给免 root 用"。内置版保持原样。
-         */
-        /** 把两段 Item 拼成一个数组 —— 其他页要同时挂动态项（悬浮球）和固定项（实验）。 */
-        private fun concat(a: Array<PanelTypes.Item>, b: Array<PanelTypes.Item>): Array<PanelTypes.Item> {
-            return a + b
-        }
-
-        private fun othersItems(): Array<PanelTypes.Item> {
-            val out = java.util.ArrayList<PanelTypes.Item>()
-            if (FloatingConfig.isEmbedded()) {
-                out.add(
-                    PanelTypes.Item(
-                        FloatingConfig.K_FLOAT_ENABLED, "悬浮窗入口（悬浮球）",
-                        "打开显示可拖动悬浮球；关闭后彻底移除悬浮层，可随时点击地图右上角「+」菜单中的「净化设置」重新打开本面板。"
-                    )
-                )
-            }
-            out.add(
-                PanelTypes.Item(
-                    Config.K_DEBUG_LOG, "调试日志",
-                    "把协议适配错误输出到 logcat，排障用。"
-                )
-            )
-            return out.toArray(arrayOf<PanelTypes.Item>())
         }
 
         /**

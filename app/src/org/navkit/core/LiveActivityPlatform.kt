@@ -35,20 +35,60 @@ class LiveActivityPlatform private constructor() {
         @JvmField val nativePromotedSupported: Boolean,
         @JvmField val promotedPermissionGranted: Boolean,
         @JvmField val resolvedStrategy: Strategy,
-        @JvmField val nativeSurface: String?
+        @JvmField val nativeSurface: String?,
+        @JvmField val islandRoute: IslandCapability.RenderRoute? = null,
+        @JvmField val systemUiHookActive: Boolean = false,
+        @JvmField val xiaomiAppIdDeclared: Boolean? = null
     ) {
+        fun routeLabel(): String = when (islandRoute) {
+            IslandCapability.RenderRoute.HYPEROS_TEMPLATE_V2 -> "小米原生模板"
+            IslandCapability.RenderRoute.HYPEROS_CUSTOM_RV -> "小米自定义卡片"
+            IslandCapability.RenderRoute.ANDROID_LIVE_UPDATE -> "Android 实况"
+            IslandCapability.RenderRoute.COLOROS_ROOT_FLUID_CLOUD -> "ColorOS 流体云"
+            IslandCapability.RenderRoute.NATIVE_CUSTOM_REMOTE_VIEWS,
+            IslandCapability.RenderRoute.STANDARD_RICH_NOTIFICATION -> "通知栏卡片"
+            null -> "已关闭"
+        }
+
+        /** A provider allowing focus is not an XMS signature check or a display receipt. */
+        fun routeHint(embedded: Boolean): String = when (islandRoute) {
+            IslandCapability.RenderRoute.HYPEROS_TEMPLATE_V2,
+            IslandCapability.RenderRoute.HYPEROS_CUSTOM_RV -> when {
+                !isHyperOs || focusProtocol < 1 -> "未检测到小米焦点通知协议，建议选择自动适配。"
+                embedded -> xiaomiRequestHint(focusProtocol, focusWhitelist, xiaomiAppIdDeclared)
+                focusWhitelist == false -> "系统未允许焦点通知，请检查小米通知设置。"
+                else -> "小米原生模板 · 焦点协议 v$focusProtocol，显示由系统决定。"
+            }
+            IslandCapability.RenderRoute.ANDROID_LIVE_UPDATE -> when {
+                !nativePromotedSupported -> "请在系统设置中允许此地图发送实况通知。"
+                isHyperOs -> "通过 Android 实况请求上岛，卡片由小米系统渲染。"
+                else -> "使用 Android 原生实况，卡片由系统渲染。"
+            }
+            IslandCapability.RenderRoute.COLOROS_ROOT_FLUID_CLOUD -> "使用 ColorOS 流体云。"
+            IslandCapability.RenderRoute.NATIVE_CUSTOM_REMOTE_VIEWS,
+            IslandCapability.RenderRoute.STANDARD_RICH_NOTIFICATION -> "当前使用通知栏导航卡片。"
+            null -> "实况通知已关闭"
+        }
+
         fun summaryText(): String {
-            val parts = ArrayList<String>(6)
+            val parts = ArrayList<String>(8)
             parts.add("strategy=" + resolvedStrategy.name)
+            if (islandRoute != null) {
+                parts.add("route=" + islandRoute.name)
+            }
             parts.add("rom=" + manufacturer)
             parts.add("sdk=" + sdkInt)
             if (isHyperOs) {
                 parts.add("hyperos_protocol=" + focusProtocol)
                 parts.add("island_feature=" + islandFeature)
                 parts.add("focus_whitelist=" + (focusWhitelist?.toString() ?: "unknown"))
+                parts.add("app_id_declared=" + (xiaomiAppIdDeclared?.toString() ?: "unknown"))
             }
             if (isColorOs) {
                 parts.add("coloros=true")
+            }
+            if (systemUiHookActive) {
+                parts.add("sysui_hook=active")
             }
             parts.add("native_promoted=" + nativePromotedSupported)
             parts.add("perm_promoted=" + promotedPermissionGranted)
@@ -97,15 +137,49 @@ class LiveActivityPlatform private constructor() {
         }
 
         @JvmStatic
-        fun isXiaomiInternationalBuild(): Boolean {
-            try {
-                val cls = Class.forName("miui.os.Build")
-                val f = cls.getField("IS_INTERNATIONAL_BUILD")
-                if (f.getBoolean(null)) return true
-            } catch (_: Throwable) {
+        fun isXiaomiInternationalBuild(): Boolean = IslandCapability.isInternationalHyperOs()
+
+        /** XMS uses the sending APK's application metadata, not push SDK credentials or payload metadata. */
+        @JvmStatic
+        fun xiaomiAppIdDeclared(context: Context?): Boolean? {
+            if (context == null) return null
+            return runCatching {
+                val info = context.packageManager.getApplicationInfo(context.packageName, PackageManager.GET_META_DATA)
+                hasXiaomiAppId(info.metaData)
+            }.getOrNull()
+        }
+
+        @JvmStatic
+        fun hasXiaomiAppId(metadata: Bundle?): Boolean {
+            @Suppress("DEPRECATION")
+            val value = metadata?.get("com.xiaomi.xms.APP_ID")
+            return when (value) {
+                is String -> value.trim().removePrefix("appid=").trim().let { it.isNotEmpty() && it != "0" }
+                is Int -> value > 0
+                is Long -> value > 0L
+                else -> false
             }
-            val modDevice = sysProp("ro.product.mod_device").lowercase(Locale.ROOT)
-            return modDevice.endsWith("_global") || modDevice.contains("_eea_") || modDevice.contains("_in_")
+        }
+
+        @JvmStatic
+        fun xiaomiRequestHint(protocol: Int, focusAllowed: Boolean?, appIdDeclared: Boolean?): String {
+            val permission = when (focusAllowed) {
+                true -> "焦点通知已开启"
+                false -> "焦点通知未开启"
+                null -> "焦点权限未知"
+            }
+            val appId = when (appIdDeclared) {
+                true -> "已声明 App ID"
+                false -> "未检测到 App ID"
+                null -> "App ID 未知"
+            }
+            val next = when {
+                focusAllowed == false -> "请在系统通知设置中允许这款地图使用焦点通知。"
+                appIdDeclared == false -> "需由地图开发者配置小米服务并登记应用签名。"
+                appIdDeclared == null -> "无法读取地图的配置，小米仍需核验地图签名。"
+                else -> "小米还需核验地图签名和场景授权。"
+            }
+            return "协议 v$protocol · $permission · $appId\n$next"
         }
 
         @JvmStatic
@@ -257,12 +331,10 @@ class LiveActivityPlatform private constructor() {
                 LiveActivityConfig.PLATFORM_ANDROID_NATIVE -> Strategy.ANDROID_NATIVE
                 else -> {
                     if (isHyperOs && (focusProtocol >= 1 || islandFeature)) {
-                        // On China HyperOS 3+ (Android 16+), re-signed non-root embedded APKs fail
-                        // XMS signature auth for miui.focus.param, whereas Android 16 Promoted
-                        // Ongoing notifications are natively converted into Super Island pills by
-                        // MIUISystemUIPlugin without signature checks.
+                        // Turning off promotion must not silently switch a CN island to a
+                        // Xiaomi template. The panel explains which permission is missing.
                         if (isEmbedded && !isInternationalHyperOs && sdkInt >= 36 &&
-                            (nativePromoted || hyperOsLiveUpdateSupported)
+                            (islandFeature || nativePromoted || hyperOsLiveUpdateSupported)
                         ) {
                             Strategy.ANDROID_NATIVE
                         } else {
@@ -277,6 +349,66 @@ class LiveActivityPlatform private constructor() {
                     }
                 }
             }
+        }
+
+        /**
+         * Resolve the active [IslandCapability.RenderRoute] honoring user platform overrides
+         * in [LiveActivityConfig] while delegating [LiveActivityConfig.PLATFORM_AUTO] to
+         * [IslandCapability.resolveRoute]. Returns `null` when platform mode is `PLATFORM_OFF`.
+         */
+        @JvmStatic
+        @JvmOverloads
+        fun resolveRouteWithMode(
+            context: Context?,
+            targetPkg: String? = null,
+            overrideMode: Int = LiveActivityConfig.PLATFORM_AUTO,
+            isEmbedded: Boolean = HostPrefs.embedded() || EmbeddedSettingsPolicy.integrated(null, context),
+            hostAuthorizedHyperOs: Boolean = false
+        ): IslandCapability.RenderRoute? {
+            val norm = LiveActivityConfig.normalizePlatform(overrideMode)
+            if (norm == LiveActivityConfig.PLATFORM_OFF) return null
+            val snap = IslandCapability.probe(context, targetPkg, isEmbedded, hostAuthorizedHyperOs)
+            return resolveRouteFromSnapshot(snap, norm, hostAuthorizedHyperOs)
+        }
+
+        /** Pure route resolver for [IslandCapability.Snapshot] + user [overrideMode] (unit-testable). */
+        @JvmStatic
+        @JvmOverloads
+        fun resolveRouteFromSnapshot(
+            snap: IslandCapability.Snapshot,
+            overrideMode: Int = LiveActivityConfig.PLATFORM_AUTO,
+            hostAuthorizedHyperOs: Boolean = false
+        ): IslandCapability.RenderRoute? = when (LiveActivityConfig.normalizePlatform(overrideMode)) {
+            LiveActivityConfig.PLATFORM_OFF -> null
+            LiveActivityConfig.PLATFORM_HYPEROS -> {
+                if (!snap.isEmbedded &&
+                    (snap.hyperCustomFocusUnlocked || snap.isInternationalBuild) &&
+                    snap.hyperFocusProtocol >= 2
+                ) {
+                    IslandCapability.RenderRoute.HYPEROS_CUSTOM_RV
+                } else {
+                    IslandCapability.RenderRoute.HYPEROS_TEMPLATE_V2
+                }
+            }
+            LiveActivityConfig.PLATFORM_COLOROS -> when {
+                !snap.isEmbedded && snap.colorOsSystemUiHookActive ->
+                    IslandCapability.RenderRoute.COLOROS_ROOT_FLUID_CLOUD
+                snap.apiLevel >= 36 ->
+                    IslandCapability.RenderRoute.ANDROID_LIVE_UPDATE
+                !snap.isEmbedded ->
+                    IslandCapability.RenderRoute.NATIVE_CUSTOM_REMOTE_VIEWS
+                else ->
+                    IslandCapability.RenderRoute.STANDARD_RICH_NOTIFICATION
+            }
+            LiveActivityConfig.PLATFORM_ANDROID_NATIVE -> when {
+                snap.apiLevel >= 36 ->
+                    IslandCapability.RenderRoute.ANDROID_LIVE_UPDATE
+                !snap.isEmbedded ->
+                    IslandCapability.RenderRoute.NATIVE_CUSTOM_REMOTE_VIEWS
+                else ->
+                    IslandCapability.RenderRoute.STANDARD_RICH_NOTIFICATION
+            }
+            else -> IslandCapability.resolveRoute(snap, hostAuthorizedHyperOs)
         }
 
         @JvmStatic
@@ -312,6 +444,20 @@ class LiveActivityPlatform private constructor() {
                 isInternationalHyperOs = international,
                 hyperOsLiveUpdateSupported = hyperOsLiveUpdate
             )
+            // Embedded notifications are sent directly by the map. Test the same strategy
+            // used during navigation, including on pre-36 ROMs and when promotion is off.
+            val capSnap = if (embedded) null else IslandCapability.probe(
+                context = context,
+                targetPkg = targetPkg,
+                isEmbedded = false,
+                hostAuthorizedHyperOs = whitelist == true || targetPkg == null
+            )
+            val effectiveRoute = if (capSnap == null) {
+                embeddedRoute(strategy, sdk, overrideMode)
+            } else {
+                resolveRouteFromSnapshot(capSnap, overrideMode, whitelist == true || targetPkg == null)
+            }
+            val hookActive = capSnap != null && (capSnap.hyperSystemUiHookActive || capSnap.colorOsSystemUiHookActive)
             return Capabilities(
                 manufacturer = mfg,
                 sdkInt = sdk,
@@ -323,8 +469,20 @@ class LiveActivityPlatform private constructor() {
                 nativePromotedSupported = nativePromoted,
                 promotedPermissionGranted = permPromoted,
                 resolvedStrategy = strategy,
-                nativeSurface = if (strategy == Strategy.ANDROID_NATIVE) nativeSurface() else null
+                nativeSurface = if (strategy == Strategy.ANDROID_NATIVE) nativeSurface() else null,
+                islandRoute = effectiveRoute,
+                systemUiHookActive = hookActive,
+                xiaomiAppIdDeclared = if (hyperOs && embedded) xiaomiAppIdDeclared(context) else null
             )
+        }
+
+        @JvmStatic
+        fun embeddedRoute(strategy: Strategy, sdk: Int, mode: Int): IslandCapability.RenderRoute? = when {
+            mode == LiveActivityConfig.PLATFORM_OFF -> null
+            strategy == Strategy.HYPEROS -> IslandCapability.RenderRoute.HYPEROS_TEMPLATE_V2
+            sdk >= 36 && (strategy == Strategy.ANDROID_NATIVE || strategy == Strategy.COLOROS) ->
+                IslandCapability.RenderRoute.ANDROID_LIVE_UPDATE
+            else -> IslandCapability.RenderRoute.STANDARD_RICH_NOTIFICATION
         }
 
         private fun sysProp(key: String): String {

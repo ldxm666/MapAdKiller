@@ -364,10 +364,19 @@ class Cfg private constructor() {
             return ok
         }
 
-        private fun commitBool(p: SharedPreferences?, key: String, value: Boolean): Boolean {
+        /** A split category inherits the old switch until it is set explicitly.
+         * Before editing the old key (now the remaining facilities), freeze each
+         * unset child at its previous value in the same transaction. */
+        internal fun commitBool(p: SharedPreferences?, key: String, value: Boolean): Boolean {
             if (p == null) return false
             try {
-                return p.edit().putBoolean(key, value).commit()
+                val editor = p.edit()
+                val children = TmapPoiStyles.childrenOf(key)
+                if (children.isNotEmpty()) {
+                    val previous = p.getBoolean(key, true)
+                    for (child in children) if (!p.contains(child)) editor.putBoolean(child, previous)
+                }
+                return editor.putBoolean(key, value).commit()
             } catch (t: Throwable) {
                 return false
             }
@@ -396,7 +405,8 @@ class Cfg private constructor() {
             try {
                 val all = values()
                 if (all.isEmpty() && prefs() == null) return def
-                val value = all[key] as? Boolean ?: Spec.legacyToolKey(key)?.let { all[it] }
+                val value = all[key] as? Boolean ?: (Spec.legacyToolKey(key)
+                    ?: TmapPoiStyles.legacyKey(key))?.let { all[it] }
                 return if (value is Boolean) value else def
             } catch (t: Throwable) {
                 return def

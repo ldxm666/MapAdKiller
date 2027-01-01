@@ -5,6 +5,7 @@ import android.os.SystemClock
 import io.github.libxposed.api.XposedInterface
 import org.navkit.core.LiveActivityConfig
 import org.navkit.core.NavMode
+import org.navkit.core.NavigationLeg
 import org.navkit.core.NavigationTelemetry
 import org.navkit.core.NavigationTelemetryHub
 import org.navkit.core.TurnGlyph
@@ -18,7 +19,7 @@ import java.util.regex.Pattern
 import kotlin.math.roundToInt
 
 /**
- * Milestone M2b: Baidu Map (v22.3.0) Live Telemetry Capture.
+ * Baidu Map live telemetry capture.
  *
  * Observe-only hooks across driving, traffic lights, walking/cycling, and bus/metro/mixed transit.
  * Publishes normalized [NavigationTelemetry] into [NavigationTelemetryHub] for [MainHook.PKG_BMAP].
@@ -32,6 +33,7 @@ internal object BaiduLiveTelemetry {
 
     private const val TAG = "NKBGeoLive"
     private const val PKG = MainHook.PKG_BMAP
+    private const val WALK_INFO = "com.baidu.baidumaps.desktopwidget.walkinfo."
 
     private val loggedMisses = ConcurrentHashMap.newKeySet<String>()
     private val fieldCache = ConcurrentHashMap<String, Field?>()
@@ -43,6 +45,26 @@ internal object BaiduLiveTelemetry {
     @Volatile private var lastTransitLine = ""
     @Volatile private var lastTargetStop = ""
     @Volatile private var lastArrivalText = ""
+    @Volatile private var inTransfer: Method? = null
+
+    private fun NavMode.isWalkBike() = this == NavMode.WALKING || this == NavMode.CYCLING || this == NavMode.EBIKE
+    private fun NavMode.isTransit() = this == NavMode.BUS || this == NavMode.METRO || this == NavMode.MIXED
+
+    // Several widget senders can finish asynchronously after another mode has started.
+    private fun finishDriving() {
+        carPanel = null
+        finishIf { it == NavMode.DRIVING }
+    }
+
+    private fun finishWalkBike() {
+        finishIf { it.isWalkBike() }
+    }
+
+    private inline fun finishIf(matches: (NavMode) -> Boolean) {
+        // Explicit end may arrive after the telemetry has aged out for rendering.
+        val active = NavigationTelemetryHub.latestFresh(PKG, maxAgeMs = Long.MAX_VALUE) ?: return
+        if (matches(active.mode)) NavigationTelemetryHub.clear(PKG, active.sessionId)
+    }
 
     private val ETA_HHMM_PATTERN = Pattern.compile("(\\d{1,2}:\\d{2})")
     private val STOP_COUNT_PATTERN = Pattern.compile("(?:还剩|剩余|共)\\s*(\\d+)\\s*站")
@@ -134,10 +156,10 @@ internal object BaiduLiveTelemetry {
             }
         }
 
-        // (b) MiPushCarGuideManager (z4.a.h(ExtCarGuideInfo, ExtCarTrafficInfo, boolean))
-        val miCarCls = resolveClass(cl, "z4.a")
-        if (miCarCls != null) {
-            count += hookAllSafe(miCarCls, "h", "z4a_car") { chain ->
+        // 22.4.0 moved z4 to x4. Match the complete signature before observing an OEM sender.
+        val miCar = sender(cl, "a", "h", "ExtCarGuideInfo", "ExtCarTrafficInfo", "boolean")
+        if (miCar != null) {
+            if (H.hook(miCar, "baidu_oem_car") { chain ->
                 val result = chain.proceed()
                 if (LiveActivityConfig.isEnabled()) {
                     try {
@@ -150,27 +172,26 @@ internal object BaiduLiveTelemetry {
                             }
                         }
                     } catch (t: Throwable) {
-                        logMissOnce("z4.a.h", t)
+                        logMissOnce("oem_car", t)
                     }
                 }
                 result
-            }
+            }) count++
         }
 
-        // (c) MiPushTrafficLightManager (z4.e.j(ExtCruiseTrafficLightInfo))
-        val miTlCls = resolveClass(cl, "z4.e")
-        if (miTlCls != null) {
-            count += hookAllSafe(miTlCls, "j", "z4e_cruise_tl") { chain ->
+        val miLight = sender(cl, "e", "j", "ExtCruiseTrafficLightInfo")
+        if (miLight != null) {
+            if (H.hook(miLight, "baidu_oem_cruise") { chain ->
                 val result = chain.proceed()
                 if (LiveActivityConfig.isEnabled()) {
                     try {
                         handleCruiseTrafficLightInfo(chain.args.getOrNull(0))
                     } catch (t: Throwable) {
-                        logMissOnce("z4.e.j", t)
+                        logMissOnce("oem_cruise", t)
                     }
                 }
                 result
-            }
+            }) count++
         }
 
         // (d) ExtCarGuideInfoParser (f/g build ExtCarGuideInfo directly in driving guide)
@@ -179,7 +200,7 @@ internal object BaiduLiveTelemetry {
             // e still has the name of the manoeuvre drawable. The widget only gets a bitmap.
             count += hookAllSafe(parserCls, "e", "car_panel") { chain ->
                 val result = chain.proceed()
-                if (result != null && LiveActivityConfig.nativeSenderActive()) {
+                if (result != null && LiveActivityConfig.isEnabled()) {
                     val panel = chain.args.firstOrNull()
                     carPanel = runCatching { readPanel(cl, panel) }.getOrNull()
                     runCatching { handleCarGuideInfo(result, false) }
@@ -299,8 +320,7 @@ internal object BaiduLiveTelemetry {
 
     private fun handleCarGuideInfo(info: Any?, isEnd: Boolean) {
         if (isEnd) {
-            carPanel = null
-            NavigationTelemetryHub.clear(PKG)
+            finishDriving()
             return
         }
         if (info == null) return
@@ -313,13 +333,14 @@ internal object BaiduLiveTelemetry {
         val subNavInfo = strField(info, "subNavInfo")
 
         if (distance == "现在" && operation == "到达" && where == "目的地") {
-            NavigationTelemetryHub.clear(PKG)
+            finishDriving()
             return
         }
 
-        val nativeSender = LiveActivityConfig.nativeSenderActive()
+        val enrich = LiveActivityConfig.isEnabled() &&
+            LiveActivityConfig.platformMode() != LiveActivityConfig.PLATFORM_OFF
         val panel = carPanel?.takeIf {
-            nativeSender && (operation == "进入" || operation == "去往") && where == it.road &&
+            enrich && (operation == "进入" || operation == "去往") && where == it.road &&
                 SystemClock.uptimeMillis() - it.time in 0..2500 &&
                 panelDistance(distance, distanceUnit, it.meters)
         }
@@ -349,7 +370,7 @@ internal object BaiduLiveTelemetry {
             progressPercent = panel?.progress?.takeIf { it >= 0 }
                 ?: if (leg != null) (100L * done / leg.total).toInt() else -1,
             followingTurn = if (panel != null && panel.meters <= 500) leg?.following.orEmpty() else "",
-            retainProgress = !nativeSender
+            retainProgress = !LiveActivityConfig.nativeSenderActive()
         )
     }
 
@@ -450,7 +471,7 @@ internal object BaiduLiveTelemetry {
     private fun clearCruiseOrTrafficLight() {
         val prev = NavigationTelemetryHub.latestFresh(PKG) ?: return
         if (prev.mode == NavMode.CRUISE) {
-            NavigationTelemetryHub.clear(PKG)
+            NavigationTelemetryHub.clear(PKG, prev.sessionId)
         } else if (prev.trafficLightState != TrafficLightState.NONE) {
             NavigationTelemetryHub.updateTrafficLight(PKG, TrafficLightState.NONE, -1)
         }
@@ -458,19 +479,12 @@ internal object BaiduLiveTelemetry {
 
     private fun handleSubscribeEnd(subscribeType: Any?) {
         val typeName = (subscribeType as? Enum<*>)?.name ?: subscribeType?.toString().orEmpty()
-        val prev = NavigationTelemetryHub.latestFresh(PKG) ?: return
-        val shouldClear = when {
-            typeName.contains("CRUISE", ignoreCase = true) -> prev.mode == NavMode.CRUISE
-            typeName.contains("CAR", ignoreCase = true) -> prev.mode == NavMode.DRIVING
-            typeName.contains("WALK", ignoreCase = true) -> prev.mode == NavMode.WALKING || prev.mode == NavMode.CYCLING
-            typeName.contains("BIKE", ignoreCase = true) -> prev.mode == NavMode.CYCLING || prev.mode == NavMode.WALKING
-            typeName.contains("BUS", ignoreCase = true) -> prev.mode == NavMode.BUS || prev.mode == NavMode.METRO || prev.mode == NavMode.MIXED
-            typeName.isEmpty() -> true
-            else -> true
-        }
-        if (shouldClear) {
-            carPanel = null
-            NavigationTelemetryHub.clear(PKG)
+        val type = typeName.uppercase(Locale.ROOT)
+        when {
+            "CRUISE" in type -> finishIf { it == NavMode.CRUISE }
+            "CAR" in type && "RENT" !in type -> finishDriving()
+            "BUS" in type || "SUBWAY" in type || "METRO" in type -> clearTransitSession()
+            "WALK" in type || "BIKE" in type -> finishWalkBike()
         }
     }
 
@@ -480,6 +494,12 @@ internal object BaiduLiveTelemetry {
 
     private fun installWalkAndBike(cl: ClassLoader): Int {
         var count = 0
+        // v0.b0 routes active transfer guidance into the bus controller instead of a new trip.
+        inTransfer = runCatching {
+            H.cls(cl, WALK_INFO + "ExtBusGuideInfoManager")?.getDeclaredMethod("V")?.takeIf {
+                it.returnType == Boolean::class.javaPrimitiveType && java.lang.reflect.Modifier.isStatic(it.modifiers)
+            }?.apply { isAccessible = true }
+        }.getOrNull()
 
         val innerClientCls = resolveClass(cl, "com.baidu.baidumaps.desktopwidget.walkinfo.v0")
         if (innerClientCls != null) {
@@ -496,20 +516,20 @@ internal object BaiduLiveTelemetry {
             }
         }
 
-        val miWalkCls = resolveClass(cl, "z4.b")
-        if (miWalkCls != null) {
-            count += hookAllSafe(miWalkCls, "F", "z4b_walk_bike") { chain ->
+        val miWalk = sender(cl, "b", "F", "ExtGuideInfo", "boolean")
+        if (miWalk != null) {
+            if (H.hook(miWalk, "baidu_oem_walk_bike") { chain ->
                 val result = chain.proceed()
                 if (LiveActivityConfig.isEnabled()) {
                     try {
                         val isEnd = (chain.args.getOrNull(1) as? Boolean) == true
                         handleWalkBikeGuideInfo(chain.args.getOrNull(0), isEnd = isEnd)
                     } catch (t: Throwable) {
-                        logMissOnce("z4.b.F", t)
+                        logMissOnce("oem_walk_bike", t)
                     }
                 }
                 result
-            }
+            }) count++
         }
 
         // ExtGuideInfoController (s0): fallback in case OEM walkinfo toggle skips v0.b0
@@ -534,10 +554,7 @@ internal object BaiduLiveTelemetry {
                     val result = chain.proceed()
                     if (LiveActivityConfig.isEnabled()) {
                         try {
-                            val prev = NavigationTelemetryHub.latestFresh(PKG)
-                            if (prev != null && (prev.mode == NavMode.WALKING || prev.mode == NavMode.CYCLING)) {
-                                NavigationTelemetryHub.clear(PKG)
-                            }
+                            finishWalkBike()
                         } catch (t: Throwable) {
                             logMissOnce("s0.$endName", t)
                         }
@@ -550,14 +567,25 @@ internal object BaiduLiveTelemetry {
         return count
     }
 
+    // Do not infer a mode from a road name such as 步行街 or a bicycle-lane warning.
+    fun walkBikeMode(flag: Int, guide: String): NavMode = when {
+        "电动车导航" in guide || "电动自行车导航" in guide || "电单车导航" in guide -> NavMode.EBIKE
+        flag == 0 -> NavMode.WALKING
+        // ExtGuideInfo.setJumpLink uses 0 for walknavi and non-zero for bikenavi.
+        flag > 0 -> NavMode.CYCLING
+        "步行导航" in guide -> NavMode.WALKING
+        "骑行导航" in guide || "自行车导航" in guide -> NavMode.CYCLING
+        else -> NavMode.UNKNOWN
+    }
+
     private fun handleWalkBikeGuideInfo(info: Any?, isEnd: Boolean) {
         if (isEnd) {
-            NavigationTelemetryHub.clear(PKG)
+            finishWalkBike()
             return
         }
         if (info == null) return
 
-        val bwalkFlag = intField(info, "bwalkFlag", 0)
+        val bwalkFlag = (objField(info, "bwalkFlag") as? Number)?.toInt() ?: invokeInt(info, "getBwalkFlag", -1)
         val rawGuide = strField(info, "guideInfo")
         val timeInfo = strField(info, "timeInfo")
         val disInfo = strField(info, "disInfo")
@@ -565,11 +593,15 @@ internal object BaiduLiveTelemetry {
         val percentVal = doubleField(info, "percent", -1.0)
 
         if (rawGuide.contains("导航结束") || rawGuide.contains("已到达终点")) {
-            NavigationTelemetryHub.clear(PKG)
+            finishWalkBike()
             return
         }
 
-        val mode = if (bwalkFlag == 0) NavMode.WALKING else NavMode.CYCLING
+        if (NavigationTelemetryHub.latestFresh(PKG)?.mode?.isTransit() == true &&
+            runCatching { inTransfer?.invoke(null) == true }.getOrDefault(false)) return
+
+        val mode = walkBikeMode(bwalkFlag, rawGuide)
+        if (mode == NavMode.UNKNOWN) return
         val defaultIcon = if (mode == NavMode.WALKING) "walk" else "bike"
         val (maneuver, roadName) = splitWalkGuideText(rawGuide)
         val progress = when {
@@ -887,13 +919,13 @@ internal object BaiduLiveTelemetry {
         val remainDisInStep = invokeInt(bindData, "getRemainDisInStep", -1)
         val disToEnd = invokeInt(bindData, "getDisFromProject2End", -1)
 
-        if (isSubwayBind) routeHasSubway = true
-        else if (stepType == 3) routeHasBus = true
-
         // Extract route metadata from RouteCache if available
-        val routeInfo = extractRouteStepInfo(routeCache, stepIndex)
-        if (routeInfo.hasBus) routeHasBus = true
-        if (routeInfo.hasSubway) routeHasSubway = true
+        val routeInfo = extractRouteStepInfo(routeCache, stepIndex, stepType, isSubwayBind)
+        if (routeInfo.hasBus || routeInfo.hasSubway) {
+            routeHasBus = routeInfo.hasBus
+            routeHasSubway = routeInfo.hasSubway
+        } else if (isSubwayBind) routeHasSubway = true
+        else if (stepType == 3) routeHasBus = true
         if (routeInfo.lineName.isNotEmpty()) lastTransitLine = routeInfo.lineName
 
         val mode = resolveTransitMode(isSubwayBind)
@@ -903,8 +935,8 @@ internal object BaiduLiveTelemetry {
         val nextStepDistText = if (remainDisInStep > 0) formatMeters(remainDisInStep) else ""
         val remainDistText = if (disToEnd > 0) formatMeters(disToEnd) else ""
 
-        // Stage 1 / Stage 5: Walking or biking leg
-        if (stepType == 5 || stepType == 7) {
+        // Connector stages keep the actual mode in the current leg.
+        if (stepType == 5 || stepType == 7 || stepType == 8) {
             val stage = if (isFinalStep) TransitStage.WALK_TO_DESTINATION else TransitStage.WALK_TO_STATION
             val target = when {
                 isFinalStep -> "目的地"
@@ -919,6 +951,8 @@ internal object BaiduLiveTelemetry {
                 stage = stage,
                 lineName = if (!isFinalStep) routeInfo.nextVehicleLineName.ifEmpty { lastTransitLine } else "",
                 targetStop = target,
+                legs = routeInfo.legs,
+                currentLeg = routeInfo.currentLeg,
                 nextStepDistance = nextStepDistText,
                 remainingDistance = remainDistText
             )
@@ -936,6 +970,8 @@ internal object BaiduLiveTelemetry {
                 lineName = routeInfo.lineName.ifEmpty { lastTransitLine },
                 targetStop = waitStation,
                 arrivalCountdownText = lastArrivalText,
+                legs = routeInfo.legs,
+                currentLeg = routeInfo.currentLeg,
                 nextStepDistance = nextStepDistText,
                 remainingDistance = remainDistText
             )
@@ -962,7 +998,7 @@ internal object BaiduLiveTelemetry {
             val alighting: Boolean
             var transferHint = ""
 
-            if (arrivingNow && remainStops <= 0) {
+            if (arrivingNow && remainStops == 0) {
                 if (isFinalStep) {
                     stage = TransitStage.ARRIVED
                     alighting = true
@@ -972,7 +1008,7 @@ internal object BaiduLiveTelemetry {
                     alighting = true
                     transferHint = buildTransferHint(stationName, exitPort, routeInfo.nextVehicleLineName)
                 }
-            } else if (isTransferStation && (nearNow || remainStops <= 0)) {
+            } else if (isTransferStation && (nearNow || remainStops == 0)) {
                 stage = TransitStage.TRANSFER
                 alighting = true
                 transferHint = buildTransferHint(stationName, exitPort, routeInfo.nextVehicleLineName)
@@ -998,6 +1034,8 @@ internal object BaiduLiveTelemetry {
                 arrivalCountdownText = lastArrivalText,
                 alightingReminder = alighting,
                 transferGuidance = transferHint,
+                legs = routeInfo.legs,
+                currentLeg = routeInfo.currentLeg,
                 nextStepDistance = nextStepDistText,
                 remainingDistance = remainDistText
             )
@@ -1041,7 +1079,20 @@ internal object BaiduLiveTelemetry {
                 val nextDis = strField(walkGuide, "nextDisInfo")
                 val remDis = strField(walkGuide, "disInfo")
                 val remTime = strField(walkGuide, "timeInfo")
-                val prev = NavigationTelemetryHub.latestFresh(PKG)
+                val prev = NavigationTelemetryHub.latestFresh(PKG)?.takeIf { it.mode.isTransit() }
+                val transferMode = walkBikeMode(intField(walkGuide, "bwalkFlag", -1), guideStr)
+                val active = prev?.currentLeg ?: -1
+                val plan = prev?.legs.orEmpty()
+                val index = when {
+                    plan.getOrNull(active)?.mode?.isWalkBike() == true -> active
+                    active >= 0 && plan.getOrNull(active + 1)?.mode?.isWalkBike() == true -> active + 1
+                    plan.isEmpty() && transferMode.isWalkBike() -> 0
+                    else -> -1
+                }
+                val legs = if (index >= 0 && transferMode.isWalkBike()) {
+                    if (plan.isEmpty()) listOf(NavigationLeg(transferMode))
+                    else plan.toMutableList().also { it[index] = it[index].copy(mode = transferMode) }
+                } else plan
                 val stage = if (prev?.stage == TransitStage.WALK_TO_DESTINATION) {
                     TransitStage.WALK_TO_DESTINATION
                 } else {
@@ -1051,6 +1102,8 @@ internal object BaiduLiveTelemetry {
                     pkg = PKG,
                     mode = resolveTransitMode(forceMetro = false),
                     stage = stage,
+                    legs = legs,
+                    currentLeg = index,
                     lineName = lastTransitLine,
                     targetStop = lastTargetStop,
                     transferGuidance = guideStr.replace("#", " ").trim(),
@@ -1088,9 +1141,9 @@ internal object BaiduLiveTelemetry {
             if (endName.isNotEmpty()) lastTargetStop = endName
 
             val stage = when {
-                stepType == 5 || stepType == 7 ->
+                stepType == 5 || stepType == 7 || stepType == 8 ->
                     if (isFinal) TransitStage.WALK_TO_DESTINATION else TransitStage.WALK_TO_STATION
-                statusName.startsWith("ARRIVE_STATION") && remainStops <= 0 ->
+                statusName.startsWith("ARRIVE_STATION") && remainStops == 0 ->
                     if (isFinal) TransitStage.ARRIVED else TransitStage.TRANSFER
                 isTransfer && (statusName.startsWith("NEAR_STATION") || (remainStops == 0 && stationName.isNotEmpty())) ->
                     TransitStage.TRANSFER
@@ -1196,7 +1249,7 @@ internal object BaiduLiveTelemetry {
         transferGuidance: String = ""
     ) {
         val mode = modeOverride ?: resolveTransitMode(forceMetro = false)
-        val prev = NavigationTelemetryHub.latestFresh(PKG)
+        val prev = NavigationTelemetryHub.latestFresh(PKG)?.takeIf { it.mode.isTransit() }
         NavigationTelemetryHub.updateTransit(
             pkg = PKG,
             mode = mode,
@@ -1218,12 +1271,16 @@ internal object BaiduLiveTelemetry {
     }
 
     private fun clearTransitSession() {
+        resetTransitHints()
+        finishIf { it.isTransit() }
+    }
+
+    private fun resetTransitHints() {
         routeHasBus = false
         routeHasSubway = false
         lastTransitLine = ""
         lastTargetStop = ""
         lastArrivalText = ""
-        NavigationTelemetryHub.clear(PKG)
     }
 
     private fun resolveTransitMode(forceMetro: Boolean): NavMode {
@@ -1240,6 +1297,26 @@ internal object BaiduLiveTelemetry {
 
     private fun installLifecycleCleanup(cl: ClassLoader): Int {
         var count = 0
+        val manager = resolveClass(cl, "com.baidu.baidumaps.route.bus.reminder.BusRemindManager")
+        if (manager != null) {
+            // A foreground service can be prestarted before a trip is confirmed.
+            count += hookAllSafe(manager, "broadcastRemindStartEvent", "bus_start") { chain ->
+                if (LiveActivityConfig.isEnabled()) runCatching {
+                    resetTransitHints()
+                    NavigationTelemetryHub.markStarted(PKG)
+                }
+                chain.proceed()
+            }
+            count += hookAllSafe(manager, "resume", "bus_resume") { chain ->
+                val self = chain.thisObject
+                val paused = LiveActivityConfig.isEnabled() && invokeBool(self, "isPaused") == true
+                val result = chain.proceed()
+                if (paused && invokeBool(self, "isActive") == true && invokeBool(self, "isPaused") == false) {
+                    runCatching { NavigationTelemetryHub.markResumed(PKG) }
+                }
+                result
+            }
+        }
         val fgCls = resolveClass(cl, "com.baidu.baidumaps.route.bus.reminder.BusNaviForegroundService")
         if (fgCls != null) {
             count += hookAllSafe(fgCls, "onDestroy", "bus_fg_destroy") { chain ->
@@ -1260,69 +1337,63 @@ internal object BaiduLiveTelemetry {
     // RouteCache & Text Helpers
     // =========================================================================
 
-    private data class RouteStepInfo(
+    data class RouteStepInfo(
         val lineName: String = "",
         val stepEndName: String = "",
         val nextVehicleLineName: String = "",
         val nextVehicleStartStop: String = "",
         val hasBus: Boolean = false,
-        val hasSubway: Boolean = false
+        val hasSubway: Boolean = false,
+        val legs: List<NavigationLeg> = emptyList(),
+        val currentLeg: Int = -1
     )
 
-    private fun extractRouteStepInfo(routeCache: Any?, stepIndex: Int): RouteStepInfo {
-        if (routeCache == null || stepIndex < 0) return RouteStepInfo()
-        val route = invokeObj(routeCache, "getRoute") ?: return RouteStepInfo()
-        val legs = invokeObj(route, "getLegs") as? List<*> ?: return RouteStepInfo()
+    private fun connector(type: Int): NavMode? = when (type) {
+        5 -> NavMode.WALKING
+        7 -> NavMode.CYCLING
+        8 -> NavMode.TAXI
+        else -> null
+    }
 
-        val allSteps = ArrayList<Any>()
-        for (leg in legs) {
-            if (leg == null) continue
-            val steps = invokeObj(leg, "getSteps") as? List<*> ?: continue
-            for (s in steps) {
-                if (s != null) allSteps.add(s)
+    fun extractRouteStepInfo(routeCache: Any?, stepIndex: Int, stepType: Int, isSubway: Boolean): RouteStepInfo {
+        val route = invokeObj(routeCache, "getRoute")
+        // BusPositionComplexStrategy.getRouteStepType reads getLegs(0).getSteps(i).getStep(0).
+        // Other entries inside a Steps group are alternatives, not extra trip legs.
+        val first = (invokeObj(route, "getLegsList") as? List<*>)?.firstOrNull()
+        val steps = invokeObj(first, "getStepsList") as? List<*>
+        val legs = ArrayList<NavigationLeg>()
+        var current = -1
+        var line = ""
+        var end = ""
+        var nextLine = ""
+        var nextStart = ""
+        for ((nativeIndex, group) in steps.orEmpty().withIndex()) {
+            val step = (invokeObj(group, "getStepList") as? List<*>)?.firstOrNull()
+            val active = nativeIndex == stepIndex
+            val kind = if (active && stepType >= 0) stepType else invokeInt(step, "getType", -1)
+            val vehicle = invokeObj(step, "getVehicle")
+            val name = invokeStr(vehicle, "getName")
+            val mode = connector(kind) ?: when {
+                kind != 3 && vehicle == null -> continue
+                (active && isSubway) || invokeInt(vehicle, "getType", -1) == 1 || "地铁" in name -> NavMode.METRO
+                else -> NavMode.BUS
             }
-        }
-        if (allSteps.isEmpty()) return RouteStepInfo()
-
-        var hasBus = false
-        var hasSubway = false
-        for (s in allSteps) {
-            val vehicle = invokeObj(s, "getVehicle")
-            if (vehicle != null) {
-                val type = invokeInt(vehicle, "getType", -1)
-                val vName = invokeStr(vehicle, "getName")
-                if (type == 1 || vName.contains("地铁")) {
-                    hasSubway = true
-                } else {
-                    hasBus = true
-                }
+            if (active) {
+                current = legs.size
+                line = name
+                end = invokeStr(vehicle, "getEndName")
+            } else if (stepIndex >= 0 && nativeIndex > stepIndex && mode.isTransit() && nextLine.isEmpty()) {
+                nextLine = name
+                nextStart = invokeStr(vehicle, "getStartName")
             }
+            legs.add(NavigationLeg(mode, if (mode.isTransit()) name else ""))
         }
-
-        val curStep = allSteps.getOrNull(stepIndex)
-        val curVehicle = if (curStep != null) invokeObj(curStep, "getVehicle") else null
-        val curLineName = if (curVehicle != null) invokeStr(curVehicle, "getName") else ""
-        val curEndStop = if (curVehicle != null) invokeStr(curVehicle, "getEndName") else ""
-
-        var nextVehicleLine = ""
-        var nextVehicleStart = ""
-        for (i in (stepIndex + 1) until allSteps.size) {
-            val v = invokeObj(allSteps[i], "getVehicle")
-            if (v != null) {
-                nextVehicleLine = invokeStr(v, "getName")
-                nextVehicleStart = invokeStr(v, "getStartName")
-                break
-            }
+        if (legs.isEmpty()) {
+            val mode = connector(stepType) ?: return RouteStepInfo()
+            return RouteStepInfo(legs = listOf(NavigationLeg(mode)), currentLeg = 0)
         }
-
-        return RouteStepInfo(
-            lineName = curLineName,
-            stepEndName = curEndStop,
-            nextVehicleLineName = nextVehicleLine,
-            nextVehicleStartStop = nextVehicleStart,
-            hasBus = hasBus,
-            hasSubway = hasSubway
-        )
+        return RouteStepInfo(line, end, nextLine, nextStart,
+            legs.any { it.mode == NavMode.BUS }, legs.any { it.mode == NavMode.METRO }, legs, current)
     }
 
     private fun mapTrafficColor(color: Int): TrafficLightState {
@@ -1433,6 +1504,21 @@ internal object BaiduLiveTelemetry {
     // =========================================================================
     // Reflection & Safe Hook Helpers
     // =========================================================================
+
+    private fun sender(cl: ClassLoader, owner: String, name: String, vararg types: String): Method? {
+        val expected = types.map { if (it == "boolean") it else WALK_INFO + it }
+        for (prefix in arrayOf("x4", "z4")) {
+            val cls = H.cls(cl, "$prefix.$owner") ?: continue
+            val method = runCatching {
+                cls.declaredMethods.firstOrNull { candidate ->
+                    candidate.name == name && candidate.returnType == Void.TYPE &&
+                        candidate.parameterTypes.map { it.name } == expected
+                }
+            }.getOrNull()
+            if (method != null) return method
+        }
+        return null
+    }
 
     private fun resolveClass(cl: ClassLoader, name: String): Class<*>? {
         return try {

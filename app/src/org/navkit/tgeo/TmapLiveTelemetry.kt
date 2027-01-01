@@ -1,15 +1,18 @@
 package org.navkit.tgeo
 
+import android.os.SystemClock
 import android.util.Log
 import io.github.libxposed.api.XposedInterface
 import org.navkit.core.LiveActivityConfig
 import org.navkit.core.ModuleLiveUpdate
 import org.navkit.core.NavMode
+import org.navkit.core.NavigationLeg
 import org.navkit.core.NavigationTelemetry
 import org.navkit.core.NavigationTelemetryHub
 import org.navkit.core.TurnGlyph
 import org.navkit.core.TrafficLightState
 import org.navkit.core.TransitStage
+import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 import java.text.SimpleDateFormat
 import java.util.Collections
@@ -42,6 +45,10 @@ object TmapLiveTelemetry {
 
     // ── 会话状态追踪（避免巡航/视图/推送之间相互踩踏） ─────────────────────────
     private val activeMode = AtomicReference(NavMode.UNKNOWN)
+    @Volatile private var engine = WeakReference<Any>(null)
+    @Volatile private var engineSession = 0L
+    @Volatile private var activeRoute = WeakReference<Any>(null)
+    private val simulationPaused = AtomicBoolean()
     private val totalTripDistanceM = AtomicInteger(-1)
     private val walkBikeTotalDistM = AtomicInteger(-1)
 
@@ -73,6 +80,7 @@ object TmapLiveTelemetry {
     fun install(cl: ClassLoader) {
         if (!installed.compareAndSet(false, true)) return
         try {
+            installEngineLifecycle(cl)
             installDynamicIslandHooks(cl)
             installNavViewDataHooks(cl)
             installTrafficLightHooks(cl)
@@ -82,6 +90,158 @@ object TmapLiveTelemetry {
         } catch (t: Throwable) {
             logMissOnce("tmap.install", "install failed: ${t.javaClass.simpleName}: ${t.message}")
         }
+    }
+
+    private fun NavMode.isWalkBike() = this == NavMode.WALKING || this == NavMode.CYCLING || this == NavMode.EBIKE
+    private fun NavMode.isTransit() = this == NavMode.BUS || this == NavMode.METRO || this == NavMode.MIXED
+
+    /** 11.9.0: only SDK start/stop are trip boundaries. View recreation, GPS
+     * updates and notification refreshes do not reactivate an older map. */
+    private fun installEngineLifecycle(cl: ClassLoader) {
+        for ((name, mode) in listOf("TNaviCar" to NavMode.DRIVING, "TNaviWalk" to NavMode.WALKING,
+            "TNaviBike" to NavMode.CYCLING, "TNaviCarbitBike" to NavMode.CYCLING, "TNaviBus" to NavMode.MIXED)) {
+            val cls = safeCls(cl, "com.tencent.map.navisdk.api.$name", null) ?: continue
+            hookMatching(cls, "tmap.$name.start", { m ->
+                val p = m.parameterTypes
+                m.name == "startNavi" && m.returnType == Void.TYPE && when (mode) {
+                    NavMode.DRIVING -> p.size == 4 && p[1] == java.util.ArrayList::class.java &&
+                        p[2] == Int::class.javaPrimitiveType && p[3] == String::class.java
+                    else -> p.firstOrNull()?.name == "com.tencent.map.ama.route.data.Route" &&
+                        (if (mode == NavMode.MIXED) p.size == 1 else p.size == 2 && p[1] == String::class.java)
+                }
+            }, observeAfter { owner, args ->
+                if (owner != null) startEngine(owner, mode, if (mode == NavMode.DRIVING) null else args.firstOrNull())
+            })
+            // TNaviCarbitBike inherits TNaviBike.stopNavi.
+            if (name != "TNaviCarbitBike") hookMatching(cls, "tmap.$name.stop", { m ->
+                m.name == "stopNavi" && m.parameterTypes.isEmpty() && m.returnType == Void.TYPE
+            }, observeAfter { owner, _ -> if (owner != null) stopEngine(owner) })
+        }
+    }
+
+    private fun walkBikeType(mode: NavMode, route: Any?): NavMode {
+        val electric = (safeField(route, "ROUTE_TYPE_ELEC_BIKE") as? Number)?.toInt()
+        return if (mode == NavMode.CYCLING && electric != null && safeInt(route, "type", -1) == electric)
+            NavMode.EBIKE else mode
+    }
+
+    private fun seedRouteEta(route: Any?, carObj: Any? = null) {
+        if (route != null) {
+            val total = safeInt(route, "distance", -1)
+            if (total > 0) updateMaxTripDist(totalTripDistanceM, total)
+            val leftM = safeInt(route, "leftNavDistanceMeter", -1)
+            val effLeft = if (leftM > 0) leftM else total
+            if (effLeft > 0) {
+                lastRemDist = formatDistance(effLeft)
+                val maxD = updateMaxTripDist(totalTripDistanceM, effLeft)
+                if (maxD > 0) {
+                    lastProgressPct = (((maxD - effLeft).coerceAtLeast(0) * 100L) / maxD)
+                        .toInt().coerceIn(0, 100)
+                }
+            }
+            val leftSec = safeInt(route, "leftNavTimeSecond", -1)
+            val totalTime = safeInt(route, "time", -1)
+            val sec = when {
+                leftSec > 0 -> leftSec
+                totalTime > 0 -> totalTime
+                else -> -1
+            }
+            if (sec > 0) {
+                val mins = if (sec > 180) ((sec + 30) / 60).coerceAtLeast(1) else sec
+                lastRemTime = formatDurationMinutes(mins)
+                lastEtaText = formatEtaFromMinutes(mins)
+            }
+        }
+        if (carObj != null) {
+            val leftDis = (safeCall(carObj, "getLeftDis") as? Number)?.toInt() ?: -1
+            if (leftDis > 0) {
+                lastRemDist = formatDistance(leftDis)
+                val maxD = updateMaxTripDist(totalTripDistanceM, leftDis)
+                if (maxD > 0) {
+                    lastProgressPct = (((maxD - leftDis).coerceAtLeast(0) * 100L) / maxD)
+                        .toInt().coerceIn(0, 100)
+                }
+            }
+            val leftTime = (safeCall(carObj, "getLeftTime") as? Number)?.toInt() ?: -1
+            if (leftTime > 0) {
+                val mins = ((leftTime + 30) / 60).coerceAtLeast(1)
+                lastRemTime = formatDurationMinutes(mins)
+                lastEtaText = formatEtaFromMinutes(mins)
+            }
+        }
+    }
+
+    private fun refreshEtaFromCarOrManager(carObj: Any?, cl: ClassLoader?) {
+        if (carObj != null) {
+            val route = safeCall(carObj, "getNavRoute")
+            seedRouteEta(route, carObj)
+        }
+        if (lastRemDist.isNotEmpty() && lastRemTime.isNotEmpty()) return
+        if (cl == null) return
+        try {
+            val mgrCls = safeCls(cl, "com.tencent.map.ama.navigation.ui.views.data.NavViewDataManager", null) ?: return
+            val innerData = safeField(mgrCls, "innerData") ?: return
+            val guidance = safeField(innerData, "guidance") ?: return
+            val etaData = safeField(guidance, "etaData") ?: return
+            val distM = safeInt(etaData, "leftDistance", safeInt(etaData, "distance", -1))
+            if (distM > 0 && lastRemDist.isEmpty()) {
+                lastRemDist = formatDistance(distM)
+                val maxD = updateMaxTripDist(totalTripDistanceM, distM)
+                if (maxD > 0) {
+                    lastProgressPct = (((maxD - distM).coerceAtLeast(0) * 100L) / maxD)
+                        .toInt().coerceIn(0, 100)
+                }
+            }
+            val mins = safeInt(etaData, "leftTime", safeInt(etaData, "time", -1))
+            if (mins > 0 && lastRemTime.isEmpty()) {
+                val estMins = if (mins > 180) ((mins + 30) / 60).coerceAtLeast(1) else mins
+                lastRemTime = formatDurationMinutes(estMins)
+                lastEtaText = formatEtaFromMinutes(estMins)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    @Synchronized private fun startEngine(owner: Any, mode: NavMode, route: Any?) {
+        // Carbit delegates to the bike implementation using the same route.
+        if (route != null && engine.get() === owner && activeRoute.get() === route &&
+            engineSession == NavigationTelemetryHub.currentSessionId(PKG_TMAP)) return
+        if (mode.isTransit() && transitPlan(route, null) == null) return
+        val actual = walkBikeType(mode, route)
+        engineSession = NavigationTelemetryHub.markStarted(PKG_TMAP)
+        engine = WeakReference(owner)
+        simulationPaused.set(false)
+        lastTransitUpdateMs = 0L
+        activeRoute = WeakReference(null)
+        activeMode.set(actual)
+        resetDrivingWalkCache()
+        when {
+            actual.isWalkBike() -> onWalkBikeSessionStart(actual, route)
+            actual.isTransit() && route != null -> onTransitRouteInit(route)
+            else -> {
+                refreshEtaFromCarOrManager(owner, owner.javaClass.classLoader)
+                NavigationTelemetryHub.updateDriving(
+                    PKG_TMAP,
+                    maneuver = "驾车导航中",
+                    remainingDistance = lastRemDist,
+                    remainingTime = lastRemTime,
+                    etaText = lastEtaText,
+                    progressPercent = lastProgressPct
+                )
+            }
+        }
+    }
+
+    @Synchronized private fun stopEngine(owner: Any) {
+        if (engine.get() !== owner) return
+        val session = engineSession
+        engine.clear()
+        engineSession = 0L
+        activeMode.set(NavMode.UNKNOWN)
+        resetDrivingWalkCache()
+        activeRoute.clear()
+        lastTransitUpdateMs = 0L
+        NavigationTelemetryHub.clear(PKG_TMAP, session)
     }
 
     // =========================================================================
@@ -202,6 +362,7 @@ object TmapLiveTelemetry {
     }
 
     private fun onDrivingIslandData(fkb: Any) {
+        if (activeMode.get().let { it.isWalkBike() || it.isTransit() }) return
         val dirCode = safeInt(fkb, "c", -1)
         val roadName = safeStr(fkb, "d")
         val distMeters = safeInt(fkb, "e", -1)
@@ -242,6 +403,30 @@ object TmapLiveTelemetry {
         val lane = if (laneVisible) formatLaneText(laneArrow, laneRecommend) else ""
         lastLaneGuidance = lane
 
+        // fkb omits remaining distance/time/progress; query live TNaviCar / NavViewDataManager
+        // so background driving ticks always keep accurate ETA & route progress.
+        val carRef = engine.get()
+        if (carRef != null) {
+            val leftDis = (safeCall(carRef, "getLeftDis") as? Number)?.toInt() ?: -1
+            if (leftDis > 0) {
+                lastRemDist = formatDistance(leftDis)
+                val maxD = updateMaxTripDist(totalTripDistanceM, leftDis)
+                if (maxD > 0) {
+                    lastProgressPct = (((maxD - leftDis).coerceAtLeast(0) * 100L) / maxD)
+                        .toInt().coerceIn(0, 100)
+                }
+            }
+            val leftTime = (safeCall(carRef, "getLeftTime") as? Number)?.toInt() ?: -1
+            if (leftTime > 0) {
+                val mins = ((leftTime + 30) / 60).coerceAtLeast(1)
+                lastRemTime = formatDurationMinutes(mins)
+                lastEtaText = formatEtaFromMinutes(mins)
+            }
+        }
+        if (lastRemDist.isEmpty() || lastRemTime.isEmpty()) {
+            refreshEtaFromCarOrManager(carRef, fkb.javaClass.classLoader)
+        }
+
         NavigationTelemetryHub.updateDriving(
             pkg = PKG_TMAP,
             maneuver = lastManeuver,
@@ -271,10 +456,8 @@ object TmapLiveTelemetry {
     private fun onCruiseRoadUpdate(road: String, nextRoad: String, lightsObj: Any?) {
         val cur = activeMode.get()
         // 已有主动转弯导航（驾车/步骑/公交）时不降级为巡航
-        if (cur == NavMode.DRIVING || cur == NavMode.WALKING || cur == NavMode.CYCLING ||
-            cur == NavMode.BUS || cur == NavMode.METRO || cur == NavMode.MIXED
-        ) {
-            if (lightsObj != null) {
+        if (cur == NavMode.DRIVING || cur.isWalkBike() || cur.isTransit()) {
+            if (lightsObj != null && cur == NavMode.DRIVING) {
                 onTrafficLightArray(lightsObj, asCruise = false, roadName = "")
             }
             return
@@ -355,6 +538,8 @@ object TmapLiveTelemetry {
                         if (!ModuleLiveUpdate.isActive(PKG_TMAP) || !LiveActivityConfig.nativeSenderActive()) return@observeAfter
                         val paused = safeField(obj, "mPause") as? Boolean ?: return@observeAfter
                         ModuleLiveUpdate.onSimulationPause(PKG_TMAP, paused)
+                        if (simulationPaused.getAndSet(paused) && !paused && method == "resumeSimu" &&
+                            activeMode.get() == NavMode.DRIVING) NavigationTelemetryHub.markResumed(PKG_TMAP)
                     })
                 }
             }
@@ -363,30 +548,84 @@ object TmapLiveTelemetry {
         // not EventPoint.distance (distance to the FIRST junction).
         safeCls(cl, "com.tencent.map.navisdk.api.TNaviCar", null)?.let { car ->
             hookMethodByName(car, "updatePoint", "tmap.navdata.point", observeAfter { self, args ->
-                if (!LiveActivityConfig.nativeSenderActive()) return@observeAfter
+                if (!LiveActivityConfig.isEnabled()) return@observeAfter
                 val point = args.lastOrNull() ?: return@observeAfter
                 val left = safeInt(point, "totalDistanceLeft", -1)
-                if (left <= 0) return@observeAfter
                 val route = safeCall(self, "getNavRoute")
                 val total = safeInt(route, "distance", -1)
+                if (total > 0) updateMaxTripDist(totalTripDistanceM, total)
                 val index = safeInt(point, "segmentIndex", -1)
                 val dir = safeInt(point, "intersection", -1)
                 val dist = safeInt(point, "distance", -1)
+                val road = safeStr(point, "nextRoadName")
                 val segments = safeField(route, "segments") as? List<*>
                 routeTurn = null
-                if (left > total || dist !in 0..left || index < 0 || dir < 0) return@observeAfter
-                lastRemDist = formatDistance(left)
-                lastProgressPct = ((total - left) * 100L / total).toInt()
-                val segment = segments?.getOrNull(index + 1)
-                if (segment != null && dist <= 500) {
-                    val hint = segmentTurn(mapCarDirection(dir).second, safeStr(segment, "entranceAction"),
-                        safeStr(segment, "exitAction"), safeInt(segment, "distance", -1))
-                    if (hint.isNotBlank()) routeTurn = dir to hint
+
+                var updatedAny = false
+                if (left > 0) {
+                    lastRemDist = formatDistance(left)
+                    val maxD = if (total > 0 && left <= total) total else updateMaxTripDist(totalTripDistanceM, left)
+                    if (maxD > 0) {
+                        lastProgressPct = (((maxD - left).coerceAtLeast(0) * 100L) / maxD)
+                            .toInt().coerceIn(0, 100)
+                    }
+                    updatedAny = true
                 }
-                if (activeMode.get() == NavMode.DRIVING && dir == lastDirectionCode) {
+                val leftTimeSec = (safeCall(self, "getLeftTime") as? Number)?.toInt()
+                    ?: safeInt(route, "leftNavTimeSecond", -1)
+                if (leftTimeSec > 0) {
+                    val mins = ((leftTimeSec + 30) / 60).coerceAtLeast(1)
+                    lastRemTime = formatDurationMinutes(mins)
+                    lastEtaText = formatEtaFromMinutes(mins)
+                    updatedAny = true
+                } else if (lastRemTime.isEmpty() && route != null) {
+                    seedRouteEta(route, self)
+                }
+
+                if (road.isNotEmpty()) {
+                    lastNextRoad = road
+                    updatedAny = true
+                }
+                if (dir >= 0) {
+                    val (iconKey, maneuver) = mapCarDirection(dir)
+                    if (lastDirectionCode < 0 || dir == lastDirectionCode) {
+                        lastDirectionCode = dir
+                        if (iconKey.isNotEmpty()) lastIconKey = iconKey
+                        if (maneuver.isNotEmpty()) lastManeuver = maneuver
+                    }
+                }
+                if (left > 0 && total > 0 && left <= total && dist in 0..left && index >= 0 && dir >= 0) {
+                    val segment = segments?.getOrNull(index + 1)
+                    if (segment != null && dist <= 500) {
+                        val hint = segmentTurn(mapCarDirection(dir).second, safeStr(segment, "entranceAction"),
+                            safeStr(segment, "exitAction"), safeInt(segment, "distance", -1))
+                        if (hint.isNotBlank()) routeTurn = dir to hint
+                    }
+                }
+                if (dist >= 0 && (left <= 0 || dist <= left)) {
                     lastStepDist = if (dist < 15) "现在" else formatDistance(dist)
+                    updatedAny = true
+                }
+                if (updatedAny && !activeMode.get().let { it.isWalkBike() || it.isTransit() }) {
                     publishNavDataUpdate()
                 }
+            }, quiet = true)
+            hookMethodByName(car, "updateNavProgressBar", "tmap.navdata.carprog", observeAfter { self, _ ->
+                if (!LiveActivityConfig.isEnabled()) return@observeAfter
+                if (activeMode.get().let { it.isWalkBike() || it.isTransit() }) return@observeAfter
+                val prevDist = lastRemDist
+                val prevTime = lastRemTime
+                val prevPct = lastProgressPct
+                refreshEtaFromCarOrManager(self, cl)
+                if (lastRemDist != prevDist || lastRemTime != prevTime || lastProgressPct != prevPct) {
+                    publishNavDataUpdate()
+                }
+            }, quiet = true)
+            hookMethodByName(car, "onUpdateNavRoute", "tmap.navdata.carroute", observeAfter { self, args ->
+                if (!LiveActivityConfig.isEnabled()) return@observeAfter
+                if (activeMode.get().let { it.isWalkBike() || it.isTransit() }) return@observeAfter
+                seedRouteEta(args.firstOrNull(), self)
+                if (lastRemDist.isNotEmpty() || lastRemTime.isNotEmpty()) publishNavDataUpdate()
             }, quiet = true)
         }
         val mgrCls = safeCls(
@@ -397,13 +636,13 @@ object TmapLiveTelemetry {
 
         hookMethodByName(mgrCls, "startNav", "tmap.navdata.start", observeAfter { _, _ ->
             ModuleLiveUpdate.onSimulationPause(PKG_TMAP, false)
-            resetDrivingWalkCache()
+            if (engine.get() == null) resetDrivingWalkCache()
         })
         hookMethodByName(mgrCls, "clear", "tmap.navdata.clear", observeAfter { _, _ ->
-            clearIfActiveModes(NavMode.DRIVING, NavMode.CRUISE, NavMode.WALKING, NavMode.CYCLING)
+            clearIfActiveModes(NavMode.DRIVING, NavMode.CRUISE, NavMode.WALKING, NavMode.CYCLING, NavMode.EBIKE)
         })
         hookMethodByName(mgrCls, "release", "tmap.navdata.release", observeAfter { _, _ ->
-            clearIfActiveModes(NavMode.DRIVING, NavMode.CRUISE, NavMode.WALKING, NavMode.CYCLING)
+            clearIfActiveModes(NavMode.DRIVING, NavMode.CRUISE, NavMode.WALKING, NavMode.CYCLING, NavMode.EBIKE)
         })
         hookMethodByName(mgrCls, "updateLeftTurnDistance", "tmap.navdata.stepdist", observeAfter { _, args ->
             val dist = (args.getOrNull(0) as? Number)?.toInt() ?: return@observeAfter
@@ -421,9 +660,9 @@ object TmapLiveTelemetry {
             if (dir < 0) return@observeAfter
             if (dir != lastDirectionCode) followingTurn = ""
             lastDirectionCode = dir
-            val isWalkBike = activeMode.get() == NavMode.WALKING || activeMode.get() == NavMode.CYCLING
+            val isWalkBike = activeMode.get().isWalkBike()
             val (iconKey, maneuver) = if (isWalkBike) mapWalkBikeDirection(dir) else mapCarDirection(dir)
-            if (!isWalkBike && dir in 1..59 && LiveActivityConfig.nativeSenderActive()) {
+            if (!isWalkBike && dir in 1..59 && LiveActivityConfig.isEnabled()) {
                 TurnGlyph.update("navi_icon_$dir", maneuver) {
                     val ctx = org.navkit.core.HostPrefs.hostContext() ?: return@update null
                     val res = ctx.resources.getIdentifier("navi_icon_$dir", "drawable", ctx.packageName)
@@ -435,7 +674,7 @@ object TmapLiveTelemetry {
             publishNavDataUpdate()
         })
         hookMethodByName(mgrCls, "updateNextNextDirection", "tmap.navdata.following", observeAfter { _, args ->
-            if (activeMode.get() != NavMode.DRIVING || !LiveActivityConfig.nativeSenderActive()) return@observeAfter
+            if (activeMode.get() != NavMode.DRIVING || !LiveActivityConfig.isEnabled()) return@observeAfter
             val next = mapCarDirection((args.firstOrNull() as? Number)?.toInt() ?: 0).second
             if (next != followingTurn) {
                 followingTurn = next
@@ -457,6 +696,14 @@ object TmapLiveTelemetry {
             if (lastManeuver.isEmpty()) lastManeuver = action
             publishNavDataUpdate()
         })
+        hookMethodByName(mgrCls, "updateProgressBar", "tmap.navdata.progbar", observeAfter { _, args ->
+            if (activeMode.get().let { it.isWalkBike() || it.isTransit() }) return@observeAfter
+            val route = args.firstOrNull() ?: return@observeAfter
+            seedRouteEta(route, engine.get())
+            if (lastRemDist.isNotEmpty() || lastRemTime.isNotEmpty()) {
+                publishNavDataUpdate()
+            }
+        }, quiet = true)
         hookMethodByName(mgrCls, "updateEtaInfo", "tmap.navdata.eta", observeAfter { _, args ->
             val distMeters = (args.getOrNull(0) as? Number)?.toInt() ?: -1
             val minutes = (args.getOrNull(1) as? Number)?.toInt() ?: -1
@@ -495,21 +742,7 @@ object TmapLiveTelemetry {
 
     private fun publishNavDataUpdate() {
         val cur = activeMode.get()
-        if (cur == NavMode.WALKING || cur == NavMode.CYCLING) {
-            NavigationTelemetryHub.updateWalkBike(
-                pkg = PKG_TMAP,
-                mode = cur,
-                maneuver = lastManeuver,
-                modeIconKey = lastIconKey.ifEmpty { if (cur == NavMode.CYCLING) "bike" else "walk" },
-                nextStepDistance = lastStepDist,
-                nextRoadName = lastNextRoad,
-                remainingDistance = lastRemDist,
-                remainingTime = lastRemTime,
-                etaText = lastEtaText,
-                progressPercent = lastProgressPct
-            )
-            return
-        }
+        if (cur.isWalkBike()) return publishWalkBike(cur)
         // 不覆盖正在运行的公交/地铁遥测
         if (cur == NavMode.BUS || cur == NavMode.METRO || cur == NavMode.MIXED) return
         activeMode.set(NavMode.DRIVING)
@@ -634,26 +867,6 @@ object TmapLiveTelemetry {
         hookWalkBikeOutputer(cl, "com.tencent.map.ama.navigation.engine.WalkNavOutputer", NavMode.WALKING, "tmap.walk.out")
         hookWalkBikeOutputer(cl, "com.tencent.map.ama.navigation.engine.BicycleNavOutputer", NavMode.CYCLING, "tmap.bike.out")
 
-        // TNaviWalk & TNaviBike 生命周期 + Route 初始总里程/时长
-        val tNaviWalkCls = safeCls(cl, "com.tencent.map.navisdk.api.TNaviWalk", "tmap.walk.api")
-        if (tNaviWalkCls != null) {
-            hookMethodByName(tNaviWalkCls, "startNavi", "tmap.walk.start", observeAfter { _, args ->
-                onWalkBikeSessionStart(NavMode.WALKING, args.getOrNull(0))
-            })
-            hookMethodByName(tNaviWalkCls, "stopNavi", "tmap.walk.stop", observeAfter { _, _ ->
-                clearIfActiveModes(NavMode.WALKING)
-            })
-        }
-
-        val tNaviBikeCls = safeCls(cl, "com.tencent.map.navisdk.api.TNaviBike", "tmap.bike.api")
-        if (tNaviBikeCls != null) {
-            hookMethodByName(tNaviBikeCls, "startNavi", "tmap.bike.start", observeAfter { _, args ->
-                onWalkBikeSessionStart(NavMode.CYCLING, args.getOrNull(0))
-            })
-            hookMethodByName(tNaviBikeCls, "stopNavi", "tmap.bike.stop", observeAfter { _, _ ->
-                clearIfActiveModes(NavMode.CYCLING)
-            })
-        }
 
         // WalkNavView (+ 父类 fyd / BicycleNavView) 捕捉准确的分钟 ETA、剩余距离与转向图标
         val walkViewCls = safeCls(cl, "com.tencent.map.ama.navigation.ui.walk.WalkNavView", "tmap.walk.view")
@@ -677,7 +890,7 @@ object TmapLiveTelemetry {
             hookMethodByName(wbMgrCls, "uploadNavData", "tmap.wb.event", observeAfter { _, args ->
                 val evt = args.getOrNull(0)?.toString().orEmpty()
                 if (evt.contains("NAV_EXIT")) {
-                    clearIfActiveModes(NavMode.WALKING, NavMode.CYCLING)
+                    clearIfActiveModes(NavMode.WALKING, NavMode.CYCLING, NavMode.EBIKE)
                 }
             })
         }
@@ -686,14 +899,14 @@ object TmapLiveTelemetry {
     private fun hookWalkBikeOutputer(cl: ClassLoader, className: String, mode: NavMode, idPrefix: String) {
         val cls = safeCls(cl, className, idPrefix) ?: return
         hookMethodByName(cls, "onInitializing", "$idPrefix.init", observeAfter { _, args ->
-            onWalkBikeSessionStart(mode, args.getOrNull(0))
+            // The same initialization can be reported by both API and outputer.
+            // Only startNavi owns the session; this also covers a late hook attach.
+            if (engine.get() == null) onWalkBikeSessionStart(mode, args.getOrNull(0))
         })
         hookMethodByName(cls, "onUpdateRoadAction", "$idPrefix.action", observeAfter { _, args ->
             val dir = (args.getOrNull(0) as? Number)?.toInt() ?: return@observeAfter
-            if (activeMode.get() != NavMode.WALKING && activeMode.get() != NavMode.CYCLING) {
-                activeMode.set(mode)
-            }
-            val effMode = effectiveWalkBikeMode(mode)
+            val effMode = effectiveWalkBikeMode(mode) ?: return@observeAfter
+            activeMode.set(effMode)
             val (iconKey, maneuver) = mapWalkBikeDirection(dir)
             lastDirectionCode = dir
             lastIconKey = iconKey
@@ -703,19 +916,21 @@ object TmapLiveTelemetry {
         hookMethodByName(cls, "onUpdateRoadName", "$idPrefix.road", observeAfter { _, args ->
             val road = (args.getOrNull(0) as? String)?.trim().orEmpty()
             if (road.isEmpty()) return@observeAfter
+            val effMode = effectiveWalkBikeMode(mode) ?: return@observeAfter
             lastNextRoad = road
-            publishWalkBike(effectiveWalkBikeMode(mode))
+            publishWalkBike(effMode)
         })
         hookMethodByName(cls, "onUpdateLeftDistance", "$idPrefix.stepdist", observeAfter { _, args ->
             val dist = (args.getOrNull(0) as? Number)?.toInt() ?: return@observeAfter
             if (dist < 0) return@observeAfter
+            val effMode = effectiveWalkBikeMode(mode) ?: return@observeAfter
             lastStepDist = if (dist < 15) "现在" else formatDistance(dist)
-            publishWalkBike(effectiveWalkBikeMode(mode))
+            publishWalkBike(effMode)
         })
         hookMethodByName(cls, "onUpdateLeftTimeDistance", "$idPrefix.rem", observeAfter { _, args ->
             val timeRaw = (args.getOrNull(0) as? Number)?.toInt() ?: -1
             val distMeters = (args.getOrNull(1) as? Number)?.toInt() ?: -1
-            val effMode = effectiveWalkBikeMode(mode)
+            val effMode = effectiveWalkBikeMode(mode) ?: return@observeAfter
             if (distMeters >= 0) {
                 lastWalkBikeRemDistM = distMeters
                 lastRemDist = formatDistance(distMeters)
@@ -734,7 +949,7 @@ object TmapLiveTelemetry {
             publishWalkBike(effMode)
         })
         hookMethodByName(cls, "onReleasing", "$idPrefix.release", observeAfter { _, _ ->
-            clearIfActiveModes(mode)
+            if (mode == NavMode.CYCLING) clearIfActiveModes(mode, NavMode.EBIKE) else clearIfActiveModes(mode)
         })
     }
 
@@ -788,8 +1003,10 @@ object TmapLiveTelemetry {
         }, quiet)
     }
 
-    private fun onWalkBikeSessionStart(mode: NavMode, routeObj: Any?) {
+    private fun onWalkBikeSessionStart(fallback: NavMode, routeObj: Any?) {
+        val mode = walkBikeType(fallback, routeObj)
         resetDrivingWalkCache()
+        activeRoute = WeakReference<Any>(routeObj)
         activeMode.set(mode)
         val routeDist = safeInt(routeObj, "distance", -1)
         if (routeDist > 0) {
@@ -804,19 +1021,23 @@ object TmapLiveTelemetry {
             lastRemTime = formatDurationMinutes(mins)
             lastEtaText = formatEtaFromMinutes(mins)
         }
-        lastIconKey = if (mode == NavMode.CYCLING) "bike" else "walk"
-        lastManeuver = if (mode == NavMode.CYCLING) "骑行导航中" else "步行导航中"
+        lastIconKey = if (mode == NavMode.WALKING) "walk" else "bike"
+        lastManeuver = "${mode.label}导航中"
         publishWalkBike(mode)
     }
 
-    private fun effectiveWalkBikeMode(fallback: NavMode): NavMode {
+    private fun effectiveWalkBikeMode(fallback: NavMode): NavMode? {
         val cur = activeMode.get()
-        return if (cur == NavMode.WALKING || cur == NavMode.CYCLING) cur else fallback
+        return when {
+            cur == NavMode.UNKNOWN || cur == NavMode.CRUISE -> fallback
+            cur == fallback || (fallback == NavMode.CYCLING && cur == NavMode.EBIKE) -> cur
+            else -> null
+        }
     }
 
     private fun currentWalkBikeOrFallback(viewCls: Class<*>): NavMode? {
         val cur = activeMode.get()
-        if (cur == NavMode.WALKING || cur == NavMode.CYCLING) return cur
+        if (cur.isWalkBike()) return cur
         if (cur == NavMode.DRIVING || cur == NavMode.BUS || cur == NavMode.METRO || cur == NavMode.MIXED) {
             return null
         }
@@ -825,7 +1046,7 @@ object TmapLiveTelemetry {
 
     private fun publishWalkBike(mode: NavMode) {
         activeMode.set(mode)
-        val defaultIcon = if (mode == NavMode.CYCLING) "bike" else "walk"
+        val defaultIcon = if (mode == NavMode.WALKING) "walk" else "bike"
         NavigationTelemetryHub.updateWalkBike(
             pkg = PKG_TMAP,
             mode = mode,
@@ -917,28 +1138,27 @@ object TmapLiveTelemetry {
             hookMethodByName(gqpCls, "updateWillWalkDistance", "tmap.gqp.walkdist", observeAfter { self, args ->
                 val distM = (args.getOrNull(0) as? Number)?.toInt() ?: -1
                 if (distM < 0) return@observeAfter
-                val routeObj = safeField(self, "q")
-                val cur = activeMode.get()
-                if (cur != NavMode.BUS && cur != NavMode.METRO && cur != NavMode.MIXED) {
-                    if (routeObj != null) onTransitRouteInit(routeObj) else return@observeAfter
+                val routeObj = safeField(self, "q") ?: return@observeAfter
+                if (!activeMode.get().isTransit()) onTransitRouteInit(routeObj)
+                if (!activeMode.get().isTransit()) return@observeAfter
+                if (NavigationTelemetryHub.latestFresh(PKG_TMAP)?.mode?.isTransit() != true) return@observeAfter
+                NavigationTelemetryHub.mergePartial(PKG_TMAP) { prev ->
+                    (prev ?: NavigationTelemetry()).copy(nextStepDistance = formatDistance(distM))
                 }
-                NavigationTelemetryHub.updateTransit(
-                    pkg = PKG_TMAP,
-                    mode = activeMode.get().let { if (it == NavMode.BUS || it == NavMode.METRO || it == NavMode.MIXED) it else NavMode.MIXED },
-                    stage = TransitStage.NONE,
-                    nextStepDistance = formatDistance(distM)
-                )
             })
             hookMethodByName(gqpCls, "onDestinationArrival", "tmap.gqp.arrive", observeAfter { self, _ ->
-                val destName = safeStr(safeField(safeField(self, "q"), "to"), "name")
-                activeMode.set(NavMode.MIXED)
+                if (!activeMode.get().isTransit()) return@observeAfter
+                val route = safeField(self, "q") ?: activeRoute.get()
+                val plan = transitPlan(route, null)
                 NavigationTelemetryHub.updateTransit(
                     pkg = PKG_TMAP,
-                    mode = NavMode.MIXED,
+                    mode = plan?.mode ?: activeMode.get(),
                     stage = TransitStage.ARRIVED,
-                    targetStop = destName,
+                    targetStop = safeStr(safeField(route, "to"), "name"),
                     progressPercent = 100,
-                    forceReset = true
+                    forceReset = true,
+                    legs = plan?.legs.orEmpty(),
+                    currentLeg = plan?.legs?.lastIndex ?: -1
                 )
             })
             hookMatching(
@@ -956,56 +1176,62 @@ object TmapLiveTelemetry {
         }
     }
 
-    /**
-     * 公交/地铁/混合导航刚点击「开始导航」时从 Route.allSegments 提取初始阶段，
-     * 避免定位静止尚未触发 gps.a() 时灵动岛只显示空白文案。
-     */
-    private fun onTransitRouteInit(routeObj: Any) {
-        val allSegs = safeField(routeObj, "allSegments") as? List<*> ?: return
-        if (allSegs.isEmpty()) return
+    private data class TransitPlan(
+        val legs: List<NavigationLeg>,
+        val firstTransit: Any,
+        val current: Int
+    ) {
+        val mode: NavMode get() = if (legs.size > 1) NavMode.MIXED else legs.first().mode
+    }
 
-        var hasBus = false
-        var hasSubway = false
-        var hasWalk = false
-        var firstWalkSeg: Any? = null
-        var firstTransitSeg: Any? = null
-
-        for (seg in allSegs) {
+    /** Tencent Route.allSegments contains start/end sentinels. Keep segment
+     * identity: two rides on the same line can have entirely different stops.
+     * Read CYCLE/TAXI from BusRouteSegment rather than guessing 7 vs 8. */
+    private fun transitPlan(route: Any?, current: Any?): TransitPlan? {
+        val segments = safeField(route, "allSegments") as? List<*> ?: return null
+        if (segments.isEmpty() || segments.size > 128) return null
+        val legs = ArrayList<NavigationLeg>()
+        var firstTransit: Any? = null
+        var index = -1
+        for (seg in segments) {
             if (seg == null) continue
-            when (safeInt(seg, "type", -1)) {
-                0 -> {
-                    hasWalk = true
-                    if (firstWalkSeg == null && firstTransitSeg == null) firstWalkSeg = seg
-                }
-                1 -> {
-                    hasBus = true
-                    if (firstTransitSeg == null) firstTransitSeg = seg
-                }
-                2 -> {
-                    hasSubway = true
-                    if (firstTransitSeg == null) firstTransitSeg = seg
-                }
-                7, 8 -> {
-                    hasWalk = true
+            val type = safeInt(seg, "type", -1)
+            val mode = when (type) {
+                0 -> NavMode.WALKING
+                1 -> NavMode.BUS
+                2 -> NavMode.METRO
+                3, 4 -> continue // START / FINISH
+                else -> when {
+                    type < 0 -> return null
+                    type == safeInt(seg, "CYCLE", -1) -> NavMode.CYCLING
+                    type == safeInt(seg, "TAXI", -1) -> NavMode.TAXI
+                    else -> return null
                 }
             }
+            if (seg === current) index = legs.size
+            val label = if (mode.isTransit()) {
+                if (firstTransit == null) firstTransit = seg
+                safeStr(seg, "name")
+            } else safeInt(seg, "distance", -1).takeIf { it > 0 }?.let { formatDistance(it) }.orEmpty()
+            legs.add(NavigationLeg(mode, label))
         }
-        if (firstTransitSeg == null) return
+        return TransitPlan(legs, firstTransit ?: return null, index)
+    }
 
-        val mode = when {
-            (hasBus && hasSubway) || hasWalk -> NavMode.MIXED
-            hasSubway -> NavMode.METRO
-            else -> NavMode.BUS
-        }
-        val lineName = safeStr(firstTransitSeg, "name")
-        val onStation = safeStr(firstTransitSeg, "on")
-        val onExit = safeStr(safeField(firstTransitSeg, "onExit"), "name")
+    private fun onTransitRouteInit(routeObj: Any) {
+        if (engine.get() != null && !activeMode.get().isTransit()) return
+        if (activeRoute.get() === routeObj && activeMode.get().isTransit() &&
+            NavigationTelemetryHub.latestFresh(PKG_TMAP)?.mode?.isTransit() == true) return
+        val plan = transitPlan(routeObj, null) ?: return
+        activeRoute = WeakReference(routeObj)
+        val first = plan.legs.first()
+        val station = safeStr(plan.firstTransit, "on")
+        val exit = safeStr(safeField(plan.firstTransit, "onExit"), "name")
         val targetStop = when {
-            onStation.isNotEmpty() && onExit.isNotEmpty() -> "$onStation($onExit)"
-            onStation.isNotEmpty() -> onStation
+            station.isNotEmpty() && exit.isNotEmpty() -> "$station($exit)"
+            station.isNotEmpty() -> station
             else -> safeStr(safeField(routeObj, "to"), "name")
         }
-        val walkDistM = if (firstWalkSeg != null) safeInt(firstWalkSeg, "distance", -1) else -1
         val routeTimeRaw = safeInt(routeObj, "time", -1)
         val totalMin = when {
             routeTimeRaw > 180 -> ((routeTimeRaw + 30) / 60).coerceAtLeast(1)
@@ -1013,37 +1239,35 @@ object TmapLiveTelemetry {
             else -> -1
         }
         val routeDistM = safeInt(routeObj, "distance", -1)
-
-        val stage = if (firstWalkSeg != null && walkDistM > 20) {
-            TransitStage.WALK_TO_STATION
-        } else {
-            TransitStage.WAITING_ARRIVAL
-        }
-        activeMode.set(mode)
-        lastTransitUpdateMs = System.currentTimeMillis()
+        activeMode.set(plan.mode)
+        lastTransitUpdateMs = SystemClock.uptimeMillis()
         NavigationTelemetryHub.updateTransit(
             pkg = PKG_TMAP,
-            mode = mode,
-            stage = stage,
-            lineName = lineName,
+            mode = plan.mode,
+            stage = if (first.mode.isTransit()) TransitStage.WAITING_ARRIVAL else TransitStage.WALK_TO_STATION,
+            lineName = safeStr(plan.firstTransit, "name"),
             targetStop = targetStop,
-            nextStepDistance = if (walkDistM > 0) formatDistance(walkDistM) else "",
+            nextStepDistance = if (first.mode.isTransit()) "" else first.label,
             remainingDistance = if (routeDistM > 0) formatDistance(routeDistM) else "",
             remainingTime = if (totalMin > 0) formatDurationMinutes(totalMin) else "",
             etaText = if (totalMin > 0) formatEtaFromMinutes(totalMin) else "",
             progressPercent = 0,
-            forceReset = true
+            forceReset = true,
+            legs = plan.legs,
+            currentLeg = 0
         )
     }
 
     private fun onRouteStateShowInfo(gpsObj: Any?, gqj: Any) {
+        if (engine.get() != null && !activeMode.get().isTransit()) return
         val routeState = safeInt(gqj, "b", -1)
         if (routeState < 0) return
 
         val curSeg = safeField(gqj, "t")
         val nextSeg = safeField(gqj, "u")
         val nextNextSeg = safeField(gqj, "v")
-        val routeObj = safeField(gpsObj, "t")
+        val routeObj = safeField(gpsObj, "t") ?: activeRoute.get()
+        val plan = transitPlan(routeObj, curSeg)
 
         val segType = safeInt(curSeg, "type", -1)
         val nextType = safeInt(nextSeg, "type", -1)
@@ -1065,7 +1289,7 @@ object TmapLiveTelemetry {
         val allTimeStr = safeCharSeq(gqj, "q").ifEmpty { safeCharSeq(gqj, "i") }
 
         val destName = safeStr(safeField(routeObj, "to"), "name")
-        val mode = resolveTransitMode(routeObj, routeState, segType, nextType, nextNextType)
+        val mode = plan?.mode ?: resolveTransitMode(routeObj, routeState, segType, nextType, nextNextType)
 
         // 实时公交到站信息 gqj.j (gpt.a) -> f (RealtimeBusInfo)
         val etaAdapterItem = safeField(gqj, "j")
@@ -1197,8 +1421,15 @@ object TmapLiveTelemetry {
             else -> computeTransitProgress(routeObj, gpsObj, curSeg)
         }
 
+        val legs = plan?.legs.orEmpty()
+        val current = when {
+            stage == TransitStage.ARRIVED -> legs.lastIndex
+            stage == TransitStage.WALK_TO_DESTINATION && legs.lastOrNull()?.mode?.isTransit() == false -> legs.lastIndex
+            else -> plan?.current ?: -1
+        }
         activeMode.set(mode)
-        lastTransitUpdateMs = System.currentTimeMillis()
+        if (plan != null) activeRoute = WeakReference<Any>(routeObj)
+        lastTransitUpdateMs = SystemClock.uptimeMillis()
         NavigationTelemetryHub.updateTransit(
             pkg = PKG_TMAP,
             mode = mode,
@@ -1216,7 +1447,9 @@ object TmapLiveTelemetry {
             remainingTime = remTimeText,
             etaText = etaText,
             progressPercent = progress,
-            forceReset = stage == TransitStage.ARRIVED
+            forceReset = stage == TransitStage.ARRIVED,
+            legs = legs,
+            currentLeg = current
         )
     }
 
@@ -1275,13 +1508,11 @@ object TmapLiveTelemetry {
         val combined = "$title $text".trim()
         if (combined.isEmpty()) return
         val cur = activeMode.get()
-        val looksLikeTransit = combined.contains("下车") || combined.contains("换乘") ||
-            combined.contains("进站") || combined.contains("出站") ||
-            combined.contains("公交") || combined.contains("地铁") ||
-            combined.contains("站") || combined.contains("到达")
-        if (!looksLikeTransit && cur != NavMode.BUS && cur != NavMode.METRO && cur != NavMode.MIXED) {
-            return
-        }
+        if (cur.isWalkBike() || cur == NavMode.DRIVING) return
+        // A road name containing “站” or an arrival message is not a bus trip.
+        val looksLikeTransit = combined.contains("下车提醒") || combined.contains("换乘") ||
+            combined.contains("公交") || combined.contains("地铁")
+        if (!looksLikeTransit && !cur.isTransit()) return
 
         val alighting = combined.contains("下车") || combined.contains("即将到达") ||
             combined.contains("准备下") || combined.contains("出站")
@@ -1304,11 +1535,11 @@ object TmapLiveTelemetry {
             else -> TransitStage.NONE
         }
 
-        val now = System.currentTimeMillis()
+        val now = SystemClock.uptimeMillis()
         val recentGps = (now - lastTransitUpdateMs) < 3000L
         activeMode.set(inferredMode)
         NavigationTelemetryHub.mergePartial(PKG_TMAP, nowMs = now) { prev ->
-            val base = prev ?: NavigationTelemetry(mode = inferredMode)
+            val base = prev?.takeIf { it.mode.isTransit() } ?: NavigationTelemetry(mode = inferredMode)
             val useStage = if (!recentGps && inferredStage != TransitStage.NONE) {
                 inferredStage
             } else if (base.stage == TransitStage.NONE && inferredStage != TransitStage.NONE) {
@@ -1488,7 +1719,7 @@ object TmapLiveTelemetry {
         15, 25 -> "right" to "向右后方"
         in 51..59 -> "roundabout" to "通过环岛"
         60, 61, 62 -> "arrive" to "到达目的地"
-        else -> (if (activeMode.get() == NavMode.CYCLING) "bike" else "walk") to ""
+        else -> (if (activeMode.get() == NavMode.WALKING) "walk" else "bike") to ""
     }
 
     private fun formatDistance(meters: Int): String = when {
@@ -1529,10 +1760,14 @@ object TmapLiveTelemetry {
         }
     }
 
-    private fun clearIfActiveModes(vararg modes: NavMode) {
+    @Synchronized private fun clearIfActiveModes(vararg modes: NavMode) {
+        // A view's release or a push cancellation may arrive after another engine starts.
+        if (engine.get() != null && engineSession == NavigationTelemetryHub.currentSessionId(PKG_TMAP)) return
         val cur = activeMode.get()
         if (cur in modes) {
             activeMode.set(NavMode.UNKNOWN)
+            activeRoute.clear()
+            lastTransitUpdateMs = 0L
             resetDrivingWalkCache()
             NavigationTelemetryHub.clear(PKG_TMAP)
         }

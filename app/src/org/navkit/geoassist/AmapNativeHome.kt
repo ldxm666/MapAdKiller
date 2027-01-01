@@ -13,6 +13,7 @@ import java.util.WeakHashMap
 import org.json.JSONArray
 import org.json.JSONObject
 import io.github.libxposed.api.XposedInterface
+import org.navkit.core.VisibleCardFilter
 
 /**
  * Compact homepage keeps the native toolbar on top while letting the QS AJX host run
@@ -45,6 +46,18 @@ class AmapNativeHome private constructor() {
         private var factoryMethod: Method? = null
         private val factorySource = ThreadLocal<JSONObject>()
         private var quickService = java.lang.ref.WeakReference<View>(null)
+        // Bind only the homepage AJX canvas. Limit matches to one column so a
+        // sibling weather tile, the native grid or another page cannot be hidden.
+        private val promoTiles = VisibleCardFilter(
+            VisibleCardFilter.Rule(Config.K_FEED_DEALS, titles = setOf("低价抢先囤"),
+                anyCompanionContains = setOf("¥", "￥", "超划算"), maxWidthFraction = 0.65f) {
+                Config.visible(Config.K_FEED_DEALS)
+            },
+            VisibleCardFilter.Rule(Config.K_FEED_PLACE_TASK, companionLabels = setOf("去看看"),
+                titleContains = setOf("帮忙确认一下地点", "帮忙确认地点"), maxWidthFraction = 0.65f) {
+                Config.visible(Config.K_FEED_PLACE_TASK)
+            }
+        ) { H.log(it) }
 
         private class CanvasSource(val view: java.lang.ref.WeakReference<View>, val load: Method,
                 val page: java.lang.ref.WeakReference<Any>, val delegate: java.lang.ref.WeakReference<Any>, val guide: Boolean)
@@ -113,6 +126,7 @@ class AmapNativeHome private constructor() {
                 // Each known card is filtered independently before rendering. A taxi-only
                 // canvas must remain available; layer suppression is only a layout optimization.
                 return compactSupported && !Config.visible(Config.K_FEED_WEATHER) &&
+                        !Config.visible(Config.K_FEED_DEALS) && !Config.visible(Config.K_FEED_PLACE_TASK) &&
                         !Config.visible(Config.K_FEED_BOARD) && !Config.visible(Config.K_FEED_CONTENT) &&
                         !Config.visible(Config.K_FEED_FESTIVAL) && !Config.visible(Config.K_TAXI_CARD)
             }
@@ -211,7 +225,10 @@ class AmapNativeHome private constructor() {
                             H.log("event=amap_compact_ajx_headless loaded=" + (result is View))
                         }
                     } else {
-                        if (result is View) showAjxView(result)
+                        if (result is View) {
+                            showAjxView(result)
+                            promoTiles.bindRoot(result)
+                        }
                         AmapHomeTools.schedule(result)
                     }
                     return result
@@ -2511,6 +2528,7 @@ class AmapNativeHome private constructor() {
         }
 
         private fun feedSignature(): String = arrayOf(Config.K_FEED_WEATHER, Config.K_FEED_BOARD,
+                Config.K_FEED_DEALS, Config.K_FEED_PLACE_TASK,
                 Config.K_FEED_CONTENT, Config.K_FEED_FESTIVAL, Config.K_TAXI_CARD, Config.K_HOME_CHIPS)
                 .joinToString("") { if (Config.visible(it)) "1" else "0" } + "|" + signature()
 

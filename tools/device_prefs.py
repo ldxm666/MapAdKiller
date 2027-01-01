@@ -34,7 +34,7 @@ import tempfile
 from pathlib import Path
 
 ADB = os.environ.get("MAK_ADB", r"D:\Tools\platform-tools\adb.exe")
-SERIAL = os.environ.get("MAK_SERIAL", "975aaf17")
+SERIAL = os.environ.get("MAK_SERIAL", "").strip()
 HOST = os.environ.get("MAK_HOST", "com.autonavi.minimap")
 MODULE = "org.navkit.geoassist"
 GROUP = "nk_amap_prefs"
@@ -195,6 +195,8 @@ def main() -> int:
     unset.add_argument("--restart", action="store_true")
 
     args = parser.parse_args()
+    if not SERIAL:
+        parser.error("Set MAK_SERIAL to the intended test device before running this tool.")
 
     folder = Path(tempfile.mkdtemp(prefix="mak-prefs-"))
     try:

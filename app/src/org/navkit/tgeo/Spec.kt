@@ -494,12 +494,12 @@ class Spec private constructor() {
                 ),
                 Cat(
                     CAT_MAP, "地图图层",
-                    "打开 = 显示保留，关闭 = 去除隐藏（保留路名与地名）；部分标注修改需重开腾讯生效。",
+                    "主页兴趣点可按类别筛选。路名、地名、搜索结果和导航标注始终保留。",
                     arrayOf(
                         Row(K_MAP_ICONS, "主页地图图标控件", "图层、路况、缩放、定位等原生控件。", false),
-                        Row(K_MAP_ANNOTATIONS, "主页底图标注（POI 与路名总开关）", "关闭会隐藏普通店名、地名与路名；仅主页生效。", true),
+                        Row(K_MAP_ANNOTATIONS, "显示主页兴趣点", "关闭后隐藏下方可识别的兴趣点。重新开启时沿用各分类的选择。", true),
                         *TmapPoiStyles.KEYS.mapIndexed { i, key ->
-                            Row(key, "显示${TmapPoiStyles.TITLES[i]} POI", "主页业务标注；保留搜索结果与导航。", false)
+                            Row(key, TmapPoiStyles.TITLES[i], null, false)
                         }.toTypedArray(),
                         Row(K_POI_RICH, "POI 富信息气泡", "实验项：兴趣点附加信息。", false),
                         Row(K_POI_APP_RICH, "应用 POI 富信息", "实验项：应用层兴趣点气泡。", false),
@@ -564,6 +564,7 @@ class Spec private constructor() {
             if (key == null) return true
             if (key.startsWith(K_TAB) && !r.visible(K_BAR)) return false
             if (key.startsWith(K_TOOL) && !r.visible(K_TOOLS)) return false
+            if (key in TmapPoiStyles.KEYS && !r.visible(K_MAP_ANNOTATIONS)) return false
             return r.visible(key)
         }
 

@@ -21,6 +21,7 @@ class BaiduSearchAds private constructor() {
 
         @JvmStatic
         fun install(loader: ClassLoader) {
+            BaiduSearchEntries.install(loader)
             installRankingList(loader)
             installSugPromoFilter(loader)
             val version = org.navkit.core.Compatibility.packageInfo(loader, MainHook.PKG_BMAP)

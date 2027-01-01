@@ -4,10 +4,10 @@ package org.navkit.core
 object Version {
 
     /** 模块版本：与 module.prop、AndroidManifest 保持一致 */
-    const val NAME = "2.4.3"
+    const val NAME = "2.4.4"
     /** Full label shown in UI / module manager; the git tag uses the same string. */
-    const val LABEL = "2.4.3"
-    const val CODE = 24300
+    const val LABEL = "2.4.4"
+    const val CODE = 24408
 
     const val REPO = "https://github.com/ldxm666/MapAdKiller"
     const val RELEASES = "$REPO/releases/latest"
@@ -23,7 +23,7 @@ object Version {
      */
     @JvmField
     val TARGETS: Array<Array<String>> = arrayOf(
-        arrayOf("com.baidu.BaiduMap", "百度地图", "22.3.0"),
+        arrayOf("com.baidu.BaiduMap", "百度地图", "22.4.0"),
         arrayOf("com.autonavi.minimap", "高德地图", "17.06.0.2020", "17.06.0.2022"),
         arrayOf("com.tencent.map", "腾讯地图", "11.9.0"),
     )

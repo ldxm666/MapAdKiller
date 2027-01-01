@@ -40,6 +40,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from build_nonroot import dex_definitions
+
 ROOT = Path(__file__).resolve().parent.parent
 # 交接包是 src\ 布局，2.3.0 树是 app\ 布局
 APP = (ROOT / "app") if (ROOT / "app").is_dir() else (ROOT / "src")
@@ -82,6 +84,12 @@ DROP_MAPCLEAN_FILES = {
     "EmbeddedSettings.java",    # old long-press entry; the orb replaces it
     "Pager.java",               # used only by MainActivity
     "Backdrop.java",            # photo backdrop for the glass settings page
+    # Root LSPosed SystemUI hooks: strictly excluded from all non-root embedded APKs.
+    "SystemUiCrashGuard.kt",
+    "SystemUiDexHelper.kt",
+    "HyperOsSystemUiHook.kt",
+    "ColorOsFluidCloudHook.kt",
+    "SystemUiIslandHook.kt",
     # NOTE: UpdateChecker.java is deliberately NOT dropped.
     # It was listed as standalone-app only, but the embedded build now shows the module
     # version + a check-for-updates action in the floating panel (user request).
@@ -148,6 +156,26 @@ FLOATING_REQUIRED = (
     b"Lorg/navkit/core/LiveActivityHook;",
     b"Lorg/navkit/core/LiveActivityPublisher;",
     b"Lorg/navkit/core/NavigationTelemetryHub;",
+    b"Lorg/navkit/core/IslandCapability;",
+    b"Lorg/navkit/core/NativeIslandRemoteViews;",
+    b"Lorg/navkit/core/ColorOsFluidCloudAdapter;",
+    b"Lorg/navkit/core/PayloadSignatureVerifier;",
+    b"Lorg/navkit/core/ChildFirstPayloadClassLoader;",
+    b"Lorg/navkit/core/PayloadHostBridge;",
+    b"Lorg/navkit/core/PayloadBootstrap;",
+    b"Lorg/navkit/core/PayloadRuntimeEntry;",
+    b"Lorg/navkit/core/PayloadUpdater;",
+)
+
+# Root-only SystemUI hooks and deleted overlay classes must never ship in non-root embedded APKs.
+NONROOT_BANNED_CORE = (
+    b"Lorg/navkit/core/SystemUiCrashGuard;",
+    b"Lorg/navkit/core/SystemUiDexHelper;",
+    b"Lorg/navkit/core/HyperOsSystemUiHook;",
+    b"Lorg/navkit/core/ColorOsFluidCloudHook;",
+    b"Lorg/navkit/core/SystemUiIslandHook;",
+    b"Lorg/navkit/core/NavigationOverlay;",
+    b"Lorg/navkit/core/NavigationHostWindow;",
 )
 
 # ---- the vendor allow-list, checked in the compiled DEX ---------------------
@@ -265,7 +293,7 @@ TARGETS = {
             b"Lorg/navkit/geoassist/AmapMinePage;",
             b"Lorg/navkit/geoassist/AmapLiveTelemetry;",
         ),
-        "banned": vendor_classes("org.navkit.bgeo", STUBBED_CLASSES) + (
+        "banned": vendor_classes("org.navkit.bgeo", STUBBED_CLASSES) + NONROOT_BANNED_CORE + (
             b"Lorg/navkit/geoassist/BmapHooks;",
             b"Lcom/baidu/",
         ),
@@ -309,7 +337,8 @@ TARGETS = {
         ),
         "banned": vendor_classes("org.navkit.geoassist",
                                  STUBBED_CLASSES + ("H", "AmapCruise", "Perf"))
-                  + vendor_classes("org.navkit.bgeo", STUBBED_CLASSES) + (
+                  + vendor_classes("org.navkit.bgeo", STUBBED_CLASSES)
+                  + NONROOT_BANNED_CORE + (
             b"Lcom/autonavi/",
             b"Lcom/baidu/",
         ),
@@ -387,7 +416,7 @@ TARGETS = {
             # 它是 H.java 的开销计时依赖，必须留。不排除就会报
             # 「slim module still contains dropped vendor code: L.../Perf;」。
             STUBBED_CLASSES + ("H", "AmapCruise", "Perf"),   # CaptureLog 已在 STUBBED_CLASSES；H/AmapCruise/Perf 由 keepFiles 或空实现提供
-        ) + vendor_classes("org.navkit.tgeo", STUBBED_CLASSES) + (
+        ) + vendor_classes("org.navkit.tgeo", STUBBED_CLASSES) + NONROOT_BANNED_CORE + (
             b"Lcom/autonavi/",
         ),
     },
@@ -975,7 +1004,7 @@ def main() -> int:
     ap.add_argument("--BuildToolsVersion", default="35.0.0", help="validated production toolchain (default: 35.0.0)")
     ap.add_argument("--LspatchJar", type=Path)
     ap.add_argument("--CacheDirectory", type=Path)
-    ap.add_argument("--SignatureBypass", type=int, choices=[0, 1, 2, 3], default=2)
+    ap.add_argument("--SignatureBypass", type=int, choices=[0], default=0)
     ap.add_argument("--KeepWork", action="store_true")
     ap.add_argument("--CompatibilityKeystore", type=Path,
                     help="same-certificate keystore for standard-ZIP/16KB-aligned/v1+v2+v3 base APK packaging (defaults to --HostKeystore)")
@@ -1386,12 +1415,19 @@ def verify(apk: Path, original: Path, module: Path, bypass: int,
                                key=lambda n: (len(n), n))
             if not dex_names:
                 raise ValueError("slim module carries no classes*.dex")
-            dex = b"".join(mz.read(n) for n in dex_names)
-        missing = [r for r in target["required"] if r not in dex]
+            dex_blobs = [mz.read(n) for n in dex_names]
+            dex = b"".join(dex_blobs)
+            defined_classes = set()
+            for blob in dex_blobs:
+                defined_classes.update(dex_definitions(blob))
+        missing = [r for r in target["required"] if r.decode() not in defined_classes]
         if missing:
             raise ValueError("slim module is missing required classes: "
                              + ", ".join(m.decode() for m in missing))
-        present = [b for b in target["banned"] if b in dex]
+        present = [
+            b for b in target["banned"]
+            if (b.decode() in defined_classes if b.endswith(b";") else (b in dex))
+        ]
         if present:
             raise ValueError("slim module still contains dropped vendor code: "
                              + ", ".join(p.decode() for p in present))

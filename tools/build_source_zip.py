@@ -11,7 +11,7 @@ from build_nonroot import inspect_elf, sha256
 from verify_module import verify_dependency_jars
 
 ROOT = Path(__file__).resolve().parent.parent
-ROOT_FILES = {".gitignore", "README.md", "LICENSE", "CHANGELOG.md", "BUILD.md"}
+ROOT_FILES = {".gitignore", ".gitattributes", "README.md", "LICENSE", "CHANGELOG.md", "BUILD.md"}
 APP_FILES = {"app/AndroidManifest.xml", "app/build.ps1"}
 SOURCE_TREES = {"app/src", "app/stub-src", "app/res", "app/META-INF", "app/native", "registry-pack",
                 "tools/variant-stubs", "tools/module-stubs", "tests/ui"}
@@ -20,8 +20,10 @@ PUBLIC_DOCS = {"docs/RELEASE-2.3.3.md", "docs/VALIDATION-2.3.3.md", "docs/kotlin
                "docs/VALIDATION-2.3.4.md", "docs/REGRESSION.md", "docs/validation-2.3.4-results.json", "docs/RELEASE-2.3.5.md",
                "docs/VALIDATION-2.3.5.md", "docs/validation-2.3.5-results.json",
                "docs/RELEASE-2.3.6.md", "docs/VALIDATION-2.3.6.md", "docs/validation-2.3.6-results.json",
-               "docs/VALIDATION-2.3.6-r3.md", "docs/交接-2.3.6-2026-11-14.md",
-               "docs/RELEASE-2.3.6-MODULE.md", "docs/ANNOUNCE-2.3.6.sh"}
+               "docs/VALIDATION-2.3.6-r3.md", "docs/RELEASE-2.3.6-MODULE.md",
+               "docs/VALIDATION-2.4.4.md",
+               "docs/images/2.4.4/relay.png", "docs/images/2.4.4/relay.svg",
+               "docs/images/2.4.4/panel.png", "docs/images/2.4.4/panel.svg"}
 EXCLUDED_PARTS = {".git", ".codex", ".agents", ".aws", "__pycache__", ".idea", ".vscode", "evidence", "shots"}
 EXCLUDED_SUFFIXES = {".apk", ".zip", ".keystore", ".jks", ".p12", ".log", ".db", ".sqlite", ".pyc", ".dex", ".o", ".obj"}
 NATIVE_ABIS = {"arm64-v8a", "armeabi-v7a", "x86", "x86_64"}
@@ -82,7 +84,9 @@ def main():
                 "app/native/build.py", "app/META-INF/xposed/java_init.list", "app/META-INF/xposed/native_init.list",
                 "app/libs/api-102.0.0.jar", "app/libs/service-classes.jar", "app/libs/interface-102.0.0.jar",
                 "app/libs/kotlin-stdlib-1.9.23.jar", "tools/variant-stubs/org/navkit/core/BaiduPanel.java",
-                "app/native/vendor/zstd/LICENSE", "app/native/vendor/zstd/COPYING"}
+                "app/native/vendor/zstd/LICENSE", "app/native/vendor/zstd/COPYING",
+                "tools/build_payload.py", "docs/VALIDATION-2.4.4.md",
+                "docs/images/2.4.4/relay.png", "docs/images/2.4.4/panel.png"}
     required |= {f"app/libs/{abi}/libnavkit_style.so" for abi in NATIVE_ABIS}
     if not required.issubset(names):
         raise ValueError(f"Required source/dependency files missing: {sorted(required - names)}")

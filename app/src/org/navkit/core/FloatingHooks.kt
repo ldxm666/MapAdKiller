@@ -2,6 +2,8 @@ package org.navkit.core
 
 import android.app.Activity
 import android.app.Application
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import io.github.libxposed.api.XposedInterface
@@ -26,6 +28,61 @@ class FloatingHooks private constructor() {
     companion object {
 
         private const val TAG = "NKFloat"
+
+        // The embedded panel has no manifest Activity. Route only its open-document result,
+        // only on the launching Activity. Never retain a module Fragment in host saved state.
+        private var pickerModule: XposedModule? = null
+        private var pickerOwner: Activity? = null
+        private var pickerHandle: XposedInterface.HookHandle? = null
+
+        private fun clearPicker(activity: Activity) {
+            if (activity !== pickerOwner) return
+            pickerOwner = null
+            val handle = pickerHandle
+            pickerHandle = null
+            runCatching { handle?.unhook() }
+        }
+
+        fun pickUpdate(activity: Activity, onPicked: (Uri) -> Unit): Boolean {
+            val module = pickerModule ?: return false
+            if (pickerOwner != null || activity.isFinishing || activity.isDestroyed) return false
+            val request = java.util.concurrent.ThreadLocalRandom.current().nextInt(0x4000, 0x7fff)
+            val resultMethod = generateSequence<Class<*>>(activity.javaClass) { it.superclass }
+                .firstNotNullOfOrNull { type ->
+                    runCatching {
+                        type.getDeclaredMethod("onActivityResult", Integer.TYPE, Integer.TYPE, Intent::class.java)
+                    }.getOrNull()
+                } ?: return false
+            return try {
+                pickerOwner = activity
+                pickerHandle = module.hook(resultMethod).setId("floating.pickUpdate")
+                    .intercept(object : XposedInterface.Hooker {
+                        override fun intercept(chain: XposedInterface.Chain): Any? {
+                            if (chain.thisObject !== activity || pickerOwner !== activity ||
+                                chain.args.firstOrNull() != request
+                            ) return chain.proceed()
+                            clearPicker(activity)
+                            if (chain.args[1] == Activity.RESULT_OK) {
+                                val uri = (chain.args[2] as? Intent)?.data
+                                if (uri?.scheme == "content") onPicked(uri)
+                                else CaptureGate.toast(activity, "无法读取文件，请从系统文件管理器选择")
+                            }
+                            return null
+                        }
+                    })
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                activity.startActivityForResult(intent, request)
+                true
+            } catch (error: Throwable) {
+                clearPicker(activity)
+                Log.w(TAG, "event=update_picker_unavailable error=" + error.javaClass.simpleName)
+                false
+            }
+        }
 
         /** One 「module mode, floating skipped」 line per process (install can be called per package). */
         @Volatile
@@ -206,6 +263,7 @@ class FloatingHooks private constructor() {
                             }
                         )
                     )
+                pickerModule = module
                 Log.i(TAG, "floating hooks installed for " + hostPackage)
                 // 安装时刻的 HostPrefs 状态快照：这时通常还没有 Activity，正好用来证明
                 // 「反射四条路当时是空的」，以及稍后 remember() 补上之后同一条路就通了。
@@ -300,6 +358,7 @@ class FloatingHooks private constructor() {
                      * 这里同步摘除，并把重试计数一起清掉。
                      */
                     override fun onActivityDestroyed(activity: Activity) {
+                        clearPicker(activity)
                         FloatingController.detachFor(activity, "destroyed")
                         retries.remove(activity)
                     }

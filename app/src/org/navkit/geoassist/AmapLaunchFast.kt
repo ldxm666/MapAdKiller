@@ -49,7 +49,7 @@ import io.github.libxposed.api.XposedInterface
  *   adb shell setprop debug.nk.launch_probe 0         # 关单任务计时日志（默认开）
  * </pre>
  *
- * <h3>★ 实测结论（975aaf17 / Android 14，17.02.0.1541）—— 为什么总闸默认关</h3>
+ * <h3>★ 实测结论（Android 14，17.02.0.1541）—— 为什么总闸默认关</h3>
  * 真机三轮冷启动 + 探针全量打点，把「31 个任务串行 = 启动慢」这个假设**证伪**了：
  * <pre>
  *   单个任务耗时    最大一条 INIT_APP_CONFIG=34ms，其余 0–21ms

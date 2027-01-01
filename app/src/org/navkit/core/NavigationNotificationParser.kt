@@ -30,7 +30,10 @@ class NavigationNotificationParser private constructor() {
         @JvmField val laneGuidance: String = "",
         @JvmField val remainingStops: Int = -1,
         @JvmField val alightingReminder: Boolean = false,
-        @JvmField val accentColorHex: String = COLOR_BLUE
+        @JvmField val accentColorHex: String = COLOR_BLUE,
+        @JvmField val route: String = "",
+        @JvmField val compactRoute: String = "",
+        @JvmField val sourceName: String = ""
     )
 
     companion object {
@@ -65,7 +68,7 @@ class NavigationNotificationParser private constructor() {
             "车道", "高架", "隧道", "高速", "服务区", "收费站", "电子眼", "电子狗",
             "红绿灯", "绿灯", "红灯", "黄灯", "读秒", "路况", "拥堵", "违章", "测速", "拍照", "探测",
             // Walking, cycling, running
-            "步行", "骑行", "骑手", "运动记录",
+            "步行", "骑行", "骑手", "电动自行车", "电单车", "运动记录",
             // Bus, metro, transit, commute
             "公交", "地铁", "换乘", "上车", "下车", "发车", "到站", "上车提醒",
             "下车提醒", "到站提醒", "实时公交", "候车", "乘车", "站台", "车厢", "通勤", "伴您出行",
@@ -161,6 +164,9 @@ class NavigationNotificationParser private constructor() {
         )
 
         private val PERCENT_REGEX = Pattern.compile("(\\d{1,3})\\s*%")
+        private val EBIKE_MODE = Pattern.compile(
+            "(?:^|正在为您|已开启|[ ·：])(?:电动自行车|电动车|电单车)(?:骑行|导航|路线|出行|模式|\\s*\\d|$)"
+        )
         private val WHITESPACE_REGEX = Pattern.compile("\\s+")
 
         @JvmStatic
@@ -284,7 +290,13 @@ class NavigationNotificationParser private constructor() {
             val (rawProgress, indeterminate) = extractProgress(extras, combined)
 
             // 1) Parse structured signals directly from notification text
-            val notifMode = detectNavMode(combined, channelLower)
+            val detectedMode = detectNavMode(combined, channelLower)
+            // "前方 120 米右转" is not evidence of a car when a live walking/bike fix exists.
+            val notifMode = if (detectedMode == NavMode.DRIVING && telemetry != null &&
+                (telemetry.mode == NavMode.WALKING || telemetry.mode == NavMode.CYCLING ||
+                    telemetry.mode == NavMode.EBIKE) &&
+                !combined.contains("驾车") && !combined.contains("开车") && !combined.contains("车道") &&
+                !channelLower.contains("drive") && !channelLower.contains("carguide")) telemetry.mode else detectedMode
             val notifStage = detectTransitStage(combined, notifMode)
             val (notifLightState, notifLightSec) = extractTrafficLight(combined)
             val notifLane = extractGroup(LANE_GUIDANCE_REGEX, combined)
@@ -308,7 +320,9 @@ class NavigationNotificationParser private constructor() {
             val notifIcon = detectModeIconKey(combined, notifMode, notifStage, notifLightState)
 
             // 2) Apply mode-mismatch guard before fusing with vendor telemetry
-            val tel = if (telemetry != null && isModeCompatible(notifMode, telemetry.mode, telemetry.stage)) {
+            val leg = telemetry?.let { it.legs.getOrNull(it.currentLeg) }
+            val tel = if (telemetry != null && (isModeCompatible(notifMode, telemetry.mode, telemetry.stage) ||
+                leg?.mode == notifMode && telemetry.mode == NavMode.MIXED)) {
                 telemetry
             } else {
                 null
@@ -317,7 +331,16 @@ class NavigationNotificationParser private constructor() {
             val isBoilerplate = isBoilerplateNotification(rawTitle, rawDetail)
 
             // 3) Fuse fields
-            val mode = resolveFusedMode(notifMode, tel, isBoilerplate)
+            val mode = if (tel?.mode == NavMode.MIXED && leg != null) NavMode.MIXED
+                else resolveFusedMode(notifMode, tel, isBoilerplate)
+            val connector = NavigationPresentation.connectorMode(
+                if (tel != null && leg != null) leg.mode else when {
+                    combined.contains("电动车") || combined.contains("电单车") ||
+                        combined.contains("电动自行车") -> NavMode.EBIKE
+                    combined.contains("骑行") -> NavMode.CYCLING
+                    else -> NavMode.WALKING
+                }
+            )
             val stage = if (tel != null && tel.stage != TransitStage.NONE &&
                 (notifStage == TransitStage.NONE || isBoilerplate || isTransitMode(mode))
             ) {
@@ -368,15 +391,21 @@ class NavigationNotificationParser private constructor() {
             val remTime = firstNonEmpty(notifRemTime, tel?.remainingTime)
             val eta = firstNonEmpty(notifEta, tel?.etaText)
 
-            val modeIconKey = resolveModeIconKey(
-                notifIcon = notifIcon,
-                tel = tel,
-                mode = mode,
-                stage = stage,
-                maneuver = maneuver,
-                lightState = lightState,
-                isBoilerplate = isBoilerplate
-            )
+            val modeIconKey = when {
+                stage == TransitStage.WALK_TO_STATION || stage == TransitStage.WALK_TO_DESTINATION ->
+                    NavigationPresentation.connectorIcon(connector)
+                stage == TransitStage.RIDING_TRANSIT && tel != null &&
+                    (leg?.mode == NavMode.METRO || tel.modeIconKey == "metro") -> "metro"
+                else -> resolveModeIconKey(
+                    notifIcon = notifIcon,
+                    tel = tel,
+                    mode = mode,
+                    stage = stage,
+                    maneuver = maneuver,
+                    lightState = lightState,
+                    isBoilerplate = isBoilerplate
+                )
+            }
             val accentColor = resolveAccentColor(mode, stage, lightState, alighting)
 
             val (finalTitle, finalDetail, subContent) = buildDisplayStrings(
@@ -402,7 +431,8 @@ class NavigationNotificationParser private constructor() {
                 remStops = remStops,
                 arrivalText = arrivalText,
                 alighting = alighting,
-                transferText = transferText
+                transferText = transferText,
+                connector = connector
             )
 
             val chipText = buildRichChipText(
@@ -419,9 +449,12 @@ class NavigationNotificationParser private constructor() {
                 lineName = lineName,
                 remStops = remStops,
                 arrivalText = arrivalText,
-                alighting = alighting
+                alighting = alighting,
+                connector = connector
             )
 
+            val legs = tel?.legs.orEmpty()
+            val index = tel?.currentLeg ?: -1
             return NavigationState(
                 title = finalTitle,
                 detail = finalDetail,
@@ -437,7 +470,9 @@ class NavigationNotificationParser private constructor() {
                 laneGuidance = lane,
                 remainingStops = remStops,
                 alightingReminder = alighting,
-                accentColorHex = accentColor
+                accentColorHex = accentColor,
+                route = NavigationPresentation.routeText(legs, index, 26),
+                compactRoute = NavigationPresentation.routeText(legs, index, 14)
             )
         }
 
@@ -448,6 +483,8 @@ class NavigationNotificationParser private constructor() {
         ): Boolean {
             if (notifMode == NavMode.UNKNOWN || telMode == NavMode.UNKNOWN) return true
             if (notifMode == telMode) return true
+            if ((notifMode == NavMode.CYCLING || notifMode == NavMode.EBIKE) &&
+                (telMode == NavMode.CYCLING || telMode == NavMode.EBIKE)) return true
             if ((notifMode == NavMode.DRIVING && telMode == NavMode.CRUISE) ||
                 (notifMode == NavMode.CRUISE && telMode == NavMode.DRIVING)
             ) {
@@ -479,6 +516,7 @@ class NavigationNotificationParser private constructor() {
             isBoilerplate: Boolean
         ): NavMode {
             if (tel == null || tel.mode == NavMode.UNKNOWN) return notifMode
+            if (tel.mode == NavMode.EBIKE || notifMode == NavMode.EBIKE) return NavMode.EBIKE
             if (notifMode == NavMode.UNKNOWN || isBoilerplate) return tel.mode
             if (tel.mode == NavMode.MIXED && (notifMode == NavMode.BUS || notifMode == NavMode.METRO || notifMode == NavMode.WALKING)) {
                 return NavMode.MIXED
@@ -539,7 +577,8 @@ class NavigationNotificationParser private constructor() {
             remStops: Int,
             arrivalText: String,
             alighting: Boolean,
-            transferText: String
+            transferText: String,
+            connector: NavMode
         ): Triple<String, String, String> {
             val hasTelContent = tel != null && tel.hasActionableContent()
             val lightSummary = formatTrafficLightSummary(lightState, lightSeconds)
@@ -556,7 +595,7 @@ class NavigationNotificationParser private constructor() {
             if (stage != TransitStage.NONE) {
                 val stageTitle = when (stage) {
                     TransitStage.WALK_TO_STATION -> buildString {
-                        append("步行")
+                        append(connector.label)
                         if (nextDist.isNotEmpty()) append(nextDist)
                         if (targetStop.isNotEmpty()) append("至").append(targetStop)
                         else append("前往乘车站")
@@ -580,7 +619,7 @@ class NavigationNotificationParser private constructor() {
                         else -> "准备换乘"
                     }
                     TransitStage.WALK_TO_DESTINATION -> buildString {
-                        append("出站步行")
+                        append("出站").append(connector.label)
                         if (nextDist.isNotEmpty()) append(nextDist)
                         append("至终点")
                     }
@@ -658,7 +697,11 @@ class NavigationNotificationParser private constructor() {
                         append(lightSummary)
                         if (nextRoad.isNotEmpty()) append(" · ").append(nextRoad)
                     } else if (nextRoad.isNotEmpty()) {
-                        append("沿").append(nextRoad).append("行驶")
+                        append("沿").append(nextRoad).append(when (mode) {
+                            NavMode.WALKING -> "步行"
+                            NavMode.CYCLING, NavMode.EBIKE -> "骑行"
+                            else -> "行驶"
+                        })
                     } else {
                         append(mode.label).append("导航中")
                     }
@@ -733,7 +776,7 @@ class NavigationNotificationParser private constructor() {
             return when (mode) {
                 NavMode.DRIVING -> "drive"
                 NavMode.WALKING -> "walk"
-                NavMode.CYCLING -> "bike"
+                NavMode.CYCLING, NavMode.EBIKE -> "bike"
                 NavMode.BUS -> "bus"
                 NavMode.METRO -> "metro"
                 NavMode.MIXED -> "transfer"
@@ -755,7 +798,7 @@ class NavigationNotificationParser private constructor() {
             if (lightState == TrafficLightState.YELLOW || stage == TransitStage.TRANSFER) return COLOR_AMBER
             return when (mode) {
                 NavMode.BUS, NavMode.METRO, NavMode.MIXED -> COLOR_GREEN
-                NavMode.WALKING, NavMode.CYCLING -> COLOR_TEAL
+                NavMode.WALKING, NavMode.CYCLING, NavMode.EBIKE -> COLOR_TEAL
                 else -> COLOR_BLUE
             }
         }
@@ -779,10 +822,12 @@ class NavigationNotificationParser private constructor() {
                 text.contains("位置共享") || text.contains("共享位置") -> NavMode.SHARE
                 text.contains("换乘") ||
                     (text.contains("步行") && (text.contains("上车") || text.contains("地铁") || text.contains("公交") || text.contains("出站"))) ||
-                    (text.contains("骑行") && text.contains("上车")) -> NavMode.MIXED
+                    ((text.contains("骑行") || text.contains("电动车")) &&
+                        (text.contains("上车") || text.contains("公交") || text.contains("地铁"))) -> NavMode.MIXED
                 hasMetroCue -> NavMode.METRO
                 hasBusCue -> NavMode.BUS
-                text.contains("骑行") || text.contains("电动车") || text.contains("骑手") -> NavMode.CYCLING
+                EBIKE_MODE.matcher(text).find() && !text.contains("驾车导航") -> NavMode.EBIKE
+                text.contains("骑行") || text.contains("自行车") || text.contains("骑手") -> NavMode.CYCLING
                 text.contains("步行") -> NavMode.WALKING
                 (text.contains("巡航") || text.contains("电子眼") || text.contains("违章") ||
                     text.contains("测速") || text.contains("探测红绿灯")) &&
@@ -808,7 +853,7 @@ class NavigationNotificationParser private constructor() {
                 text.contains("换乘") -> TransitStage.TRANSFER
                 text.contains("出站") || text.contains("步行至终点") || text.contains("步行去往终点") -> TransitStage.WALK_TO_DESTINATION
                 (text.contains("步行至") || text.contains("步行到") || text.contains("步行前往") ||
-                    text.contains("骑行至") || text.contains("骑行前往")) &&
+                    text.contains("骑行至") || text.contains("骑行前往") || text.contains("电动车至")) &&
                     (text.contains("上车") || text.contains("站") || text.contains("地铁") || text.contains("公交")) -> TransitStage.WALK_TO_STATION
                 text.contains("准备上车") || text.contains("即将到站") || text.contains("即将进站") ||
                     text.contains("候车") || text.contains("等待上车") || text.contains("车已到站") ||
@@ -921,7 +966,8 @@ class NavigationNotificationParser private constructor() {
             lineName: String,
             remStops: Int,
             arrivalText: String,
-            alighting: Boolean
+            alighting: Boolean,
+            connector: NavMode
         ): String {
             // 1. Active traffic light countdown takes top chip priority
             if (lightState != TrafficLightState.NONE && lightSeconds >= 0) {
@@ -961,16 +1007,16 @@ class NavigationNotificationParser private constructor() {
                     }
                     TransitStage.WALK_TO_STATION -> {
                         if (nextDist.isNotEmpty()) {
-                            truncate("步行" + compactUnit(nextDist), MAX_CHIP_LENGTH)
+                            truncate(connector.label + compactUnit(nextDist), MAX_CHIP_LENGTH)
                         } else {
-                            "步行至站"
+                            connector.label + "至站"
                         }
                     }
                     TransitStage.WALK_TO_DESTINATION -> {
                         if (nextDist.isNotEmpty()) {
-                            truncate("步行" + compactUnit(nextDist), MAX_CHIP_LENGTH)
+                            truncate(connector.label + compactUnit(nextDist), MAX_CHIP_LENGTH)
                         } else {
-                            "出站步行"
+                            "出站" + connector.label
                         }
                     }
                     TransitStage.NONE -> ""
@@ -1062,7 +1108,8 @@ class NavigationNotificationParser private constructor() {
             text.contains("货车") -> "货车导航"
             text.contains("摩托") -> "摩托导航"
             text.contains("驾车") -> "驾车导航"
-            text.contains("骑行") || text.contains("电动车") -> "骑行导航"
+            text.contains("电动车") || text.contains("电单车") || text.contains("电动自行车") -> "电动车导航"
+            text.contains("骑行") || text.contains("自行车") -> "骑行导航"
             text.contains("步行") -> "步行导航"
             text.contains("位置共享") || text.contains("共享位置") -> "位置共享"
             text.contains("运动") -> "运动记录"
@@ -1139,7 +1186,7 @@ class NavigationNotificationParser private constructor() {
                 lightState == TrafficLightState.YELLOW && extractManeuver(text).isEmpty() && !text.contains("探测") -> "light_yellow"
                 text.contains("红绿灯") -> "cruise"
                 text.contains("驾车") || text.contains("货车") || text.contains("摩托") -> "drive"
-                text.contains("骑行") || text.contains("电动车") -> "bike"
+                mode == NavMode.CYCLING || mode == NavMode.EBIKE -> "bike"
                 text.contains("步行") -> "walk"
                 text.contains("位置共享") || text.contains("共享位置") -> "share"
                 else -> "nav"

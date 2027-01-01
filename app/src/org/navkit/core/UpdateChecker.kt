@@ -64,7 +64,18 @@ class UpdateChecker private constructor() {
         fun onResult(latest: String?, outdated: Boolean, source: String?)
     }
 
-    /** 服务端清单（v2.3.1 起）。 */
+    /** 服务端清单（v2.3.1 起；v2.4.4 起支持可选热更新 payload 字段）。 */
+    class Release @JvmOverloads constructor(
+        @JvmField val code: Int,
+        @JvmField val name: String,
+        @JvmField val notes: String,
+        @JvmField val apkUrl: String,
+        @JvmField val sig: String,
+        @JvmField val publishedAt: Long = 0L,
+        @JvmField val embedded: Map<String, String> = emptyMap(),
+        @JvmField val payload: PayloadUpdater.PayloadRelease? = null
+    )
+
     private class Info {
         var code = 0
         var name = ""
@@ -73,6 +84,18 @@ class UpdateChecker private constructor() {
         var sig = ""
         var publishedAt = 0L
         val embedded: MutableMap<String, String> = HashMap()
+        var payload: PayloadUpdater.PayloadRelease? = null
+
+        fun toRelease(): Release = Release(
+            code = code,
+            name = name,
+            notes = notes,
+            apkUrl = apkUrl,
+            sig = sig,
+            publishedAt = publishedAt,
+            embedded = HashMap(embedded),
+            payload = payload
+        )
     }
 
     companion object {
@@ -89,6 +112,14 @@ class UpdateChecker private constructor() {
         private const val K_APK = "ver_apk"
         private const val K_EMB = "ver_emb_"
         private const val K_SRC = "ver_source"
+        private const val K_PAYLOAD_CODE = "ver_payload_code"
+        private const val K_PAYLOAD_NAME = "ver_payload_name"
+        private const val K_PAYLOAD_MIN_SHELL = "ver_payload_min_shell"
+        private const val K_PAYLOAD_ABI = "ver_payload_abi"
+        private const val K_PAYLOAD_URL = "ver_payload_url"
+        private const val K_PAYLOAD_SHA = "ver_payload_sha256"
+        private const val K_PAYLOAD_BYTES = "ver_payload_bytes"
+        private const val K_PAYLOAD_NOTES = "ver_payload_notes"
 
         /** 已经用 Toast 提示过的新版本号，用于「每个新版本只提示一次」。 */
         private const val K_TOASTED = "ver_toast_shown"
@@ -119,7 +150,7 @@ class UpdateChecker private constructor() {
         @Volatile
         private var simLogged = false
 
-        private val MAIN = Handler(Looper.getMainLooper())
+        private val MAIN by lazy { Handler(Looper.getMainLooper()) }
 
         @Volatile
         private var sRunning = false
@@ -149,6 +180,37 @@ class UpdateChecker private constructor() {
                 return prefs(c).getInt(K_CODE, 0)
             } catch (t: Throwable) {
                 return 0
+            }
+        }
+
+        /** 解析服务端 version.json 清单（供单元测试与内部逻辑复用；无 payload 字段时 payload=null）。 */
+        @JvmStatic
+        fun parseManifest(body: String?): Release? = parse(body)?.toRelease()
+
+        /** 读取上次缓存的热更新 Payload 清单（无缓存或地址不在白名单时返回 null）。 */
+        @JvmStatic
+        fun latestPayload(c: Context?): PayloadUpdater.PayloadRelease? {
+            if (c == null) return null
+            return try {
+                val p = prefs(c)
+                val code = p.getInt(K_PAYLOAD_CODE, 0)
+                val name = p.getString(K_PAYLOAD_NAME, null)?.trim().orEmpty()
+                val url = p.getString(K_PAYLOAD_URL, null)?.trim().orEmpty()
+                val sha = p.getString(K_PAYLOAD_SHA, null)?.trim().orEmpty()
+                if (code <= 0 || name.isEmpty() || url.isEmpty() || sha.length != 64) return null
+                if (!ServerFetch.allowed(url)) return null
+                PayloadUpdater.PayloadRelease(
+                    versionCode = code,
+                    versionName = name,
+                    minShellCode = p.getInt(K_PAYLOAD_MIN_SHELL, 0),
+                    abiEpoch = p.getInt(K_PAYLOAD_ABI, PayloadHostBridge.ABI_EPOCH),
+                    url = url,
+                    sha256 = sha,
+                    bytes = p.getLong(K_PAYLOAD_BYTES, 0L),
+                    notes = p.getString(K_PAYLOAD_NOTES, "").orEmpty()
+                )
+            } catch (_: Throwable) {
+                null
             }
         }
 
@@ -249,19 +311,22 @@ class UpdateChecker private constructor() {
         /**
          * 线上比本机新？
          *
-         * <p>优先比 `versionCode`（服务端契约里的权威字段）；只有老缓存里没有 code 时
+         * <p>优先比 `versionCode`（服务端契约里的权威字段），并同时考虑热更新生效中的
+         * [PayloadHostBridge.activePayloadVersionCode]；只有老缓存里没有 code 时
          * 才退回语义化版本号比较 —— 字符串比较遇到 `2.3.10` 这种会判错。
          */
         @JvmStatic
         fun isOutdated(c: Context): Boolean {
             if (simulatedLatest(c) != null) return true
+            val localCode = maxOf(Version.CODE, PayloadHostBridge.activePayloadVersionCode)
             try {
                 val code = prefs(c).getInt(K_CODE, 0)
-                if (code > 0) return code > Version.CODE
+                if (code > 0) return code > localCode
             } catch (ignored: Throwable) {
             }
             val v = latest(c)
-            return v != null && compare(v, Version.LABEL) > 0
+            val localLabel = PayloadHostBridge.activePayloadVersionName.ifBlank { Version.LABEL }
+            return v != null && compare(v, localLabel) > 0
         }
 
         /** Same question as [isOutdated], named for the call sites that ask it. */
@@ -482,6 +547,25 @@ class UpdateChecker private constructor() {
                         }
                     }
                 }
+                val pl = o.optJSONObject("payload")
+                if (pl != null) {
+                    val pCode = pl.optInt("versionCode", 0)
+                    val pName = pl.optString("versionName", "").trim()
+                    val pUrl = pl.optString("url", "").trim()
+                    val pSha = pl.optString("sha256", "").trim().lowercase(java.util.Locale.US)
+                    if (pCode > 0 && pName.isNotEmpty() && pUrl.isNotEmpty() && pSha.isNotEmpty()) {
+                        info.payload = PayloadUpdater.PayloadRelease(
+                            versionCode = pCode,
+                            versionName = pName,
+                            minShellCode = pl.optInt("minShellCode", 0),
+                            abiEpoch = pl.optInt("abiEpoch", PayloadHostBridge.ABI_EPOCH),
+                            url = pUrl,
+                            sha256 = pSha,
+                            bytes = pl.optLong("bytes", 0L),
+                            notes = pl.optString("notes", "").trim()
+                        )
+                    }
+                }
                 return info
             } catch (t: Throwable) {
                 return null
@@ -506,6 +590,26 @@ class UpdateChecker private constructor() {
                     if (ServerFetch.allowed(value)) {
                         e.putString(K_EMB + entry.key, value)
                     }
+                }
+                val pl = info.payload
+                if (pl != null && ServerFetch.allowed(pl.url) && pl.sha256.length == 64) {
+                    e.putInt(K_PAYLOAD_CODE, pl.versionCode)
+                    e.putString(K_PAYLOAD_NAME, pl.versionName)
+                    e.putInt(K_PAYLOAD_MIN_SHELL, pl.minShellCode)
+                    e.putInt(K_PAYLOAD_ABI, pl.abiEpoch)
+                    e.putString(K_PAYLOAD_URL, pl.url)
+                    e.putString(K_PAYLOAD_SHA, pl.sha256)
+                    e.putLong(K_PAYLOAD_BYTES, pl.bytes)
+                    e.putString(K_PAYLOAD_NOTES, pl.notes)
+                } else {
+                    e.remove(K_PAYLOAD_CODE)
+                    e.remove(K_PAYLOAD_NAME)
+                    e.remove(K_PAYLOAD_MIN_SHELL)
+                    e.remove(K_PAYLOAD_ABI)
+                    e.remove(K_PAYLOAD_URL)
+                    e.remove(K_PAYLOAD_SHA)
+                    e.remove(K_PAYLOAD_BYTES)
+                    e.remove(K_PAYLOAD_NOTES)
                 }
                 if (!etag.isNullOrEmpty()) e.putString("etag::" + base, etag)
                 e.commit()

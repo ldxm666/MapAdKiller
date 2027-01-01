@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$BuildDirectory, [string]$Serial = "", [string]$TestFilter = "")
+param([Parameter(Mandatory=$true)][string]$BuildDirectory, [string]$Serial = "", [string]$TestFilter = "", [switch]$CompileOnly)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $taskBuild = Join-Path $PSScriptRoot 'build'
@@ -23,6 +23,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Test compile failed' }
 & "$jdkBin\jar.exe" -cf "$taskBuild\api-test.jar" -C $apiClasses .
 & "$sdkRoot\build-tools\35.0.0\d8.bat" --min-api 26 --lib $androidJar --output "$taskBuild\dex" "$taskBuild\tests.jar" "$taskBuild\api-test.jar" $moduleJar $serviceJar $interfaceJar "$projectRoot\app\libs\kotlin-stdlib-1.9.23.jar"
 if ($LASTEXITCODE -ne 0) { throw 'Test dex failed' }
+if ($CompileOnly) { Write-Output "Test dex ready"; exit 0 }
 & $adbBin push "$taskBuild\dex\classes.dex" /data/local/tmp/nk-unit-tests.dex
 if ($LASTEXITCODE -ne 0) { throw 'Test dex upload failed' }
 $failedTests = @()
@@ -32,11 +33,12 @@ $testClasses = @(
     'org.navkit.geoassist.AmapToolOrderBackupTest',
     'org.navkit.geoassist.AmapHomeGeometryTest',
     'org.navkit.geoassist.AmapStartupTest',
-    'org.navkit.geoassist.AmapFakeLoginTest',
+    'org.navkit.geoassist.AmapAccountBoundaryTest',
     'org.navkit.geoassist.AmapPoiCategoryTest',
     'org.navkit.tgeo.TmapStateRecoveryTest',
     'org.navkit.tgeo.TmapHomeBannerTest',
     'org.navkit.bgeo.BaiduConfigRefreshTest',
+    'org.navkit.bgeo.BaiduNavigationModesTest',
     'org.navkit.bgeo.BaiduCacheIdentityTest',
     'org.navkit.geoassist.AmapConfigRefreshTest',
     'org.navkit.core.NativeLibraryCacheTest',
@@ -44,9 +46,11 @@ $testClasses = @(
     'org.navkit.geoassist.AmapTabLayoutTest',
     'org.navkit.tgeo.TmapAnnotationsTest',
     'org.navkit.tgeo.TmapPoiCategoryTest',
+    'org.navkit.tgeo.TmapLiveTelemetryTest',
     'org.navkit.core.SystemCardCompatTest',
     'org.navkit.geoassist.AmapDataTest',
     'org.navkit.geoassist.AmapCardRulesTest',
+    'org.navkit.geoassist.AmapNavigationModesTest',
     'org.navkit.geoassist.AmapMapWidgetTest',
     'org.navkit.geoassist.AmapTaxiDataTest',
     'org.navkit.geoassist.AmapTaxiSkinTest',
@@ -69,6 +73,9 @@ $testClasses = @(
     'org.navkit.core.V241RegressionTest',
     'org.navkit.bgeo.BaiduPoiAdsTest',
     'org.navkit.core.DiagnosticsSyncTest',
+    'org.navkit.core.NavigationCardDataTest',
+    'org.navkit.core.IslandRefactorTest',
+    'org.navkit.core.PayloadHotUpdateTest',
     'org.navkit.core.LiveActivityTest'
 )
 if ($TestFilter) {

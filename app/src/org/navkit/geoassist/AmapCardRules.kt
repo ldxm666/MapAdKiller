@@ -7,6 +7,59 @@ import org.json.JSONArray
 object AmapCardRules {
     private val fields = arrayOf("cardName", "card_name", "bizName", "biz_name", "dataType", "data_type", "dataKey", "data_key", "name")
 
+    // Two independently served QS tiles. The logo is sometimes an image, and the
+    // tool grid uses the same brand. Never identify a tile by the brand or CTA alone.
+    private fun tileKey(card: JSONObject): String? {
+        val body = card.optJSONObject("component") ?: card
+        if (body.optString("id") == "544" || body.optString("toolId") == "544") return null
+        var brand = false
+        var deal = false
+        var price = false
+        var question = false
+        var action = false
+        var budget = 160
+        fun inspect(node: Any?, depth: Int) {
+            if (depth > 5 || budget-- <= 0) return
+            when (node) {
+                is JSONObject -> {
+                    val keys = node.keys()
+                    while (budget > 0 && keys.hasNext()) {
+                        val key = keys.next()
+                        val value = node.opt(key)
+                        if (key in priceFields && (value is Number ||
+                                (value is String && value.toDoubleOrNull() != null))) price = true
+                        if (key in labelFields || (key in containers && (value is JSONObject || value is JSONArray)))
+                            inspect(value, depth + 1)
+                    }
+                }
+                is JSONArray -> for (i in 0 until minOf(node.length(), 12)) inspect(node.opt(i), depth + 1)
+                is String -> {
+                    if (node.length > 100) return
+                    val label = node.trim()
+                    when {
+                        label == "超划算" -> brand = true
+                        label == "低价抢先囤" -> deal = true
+                        label == "去看看" -> action = true
+                        label.contains("帮忙确认一下地点") || label.contains("帮忙确认地点") -> question = true
+                        label.startsWith("¥") || label.startsWith("￥") -> price = true
+                    }
+                }
+            }
+        }
+        inspect(body, 0)
+        return when {
+            question && action -> Config.K_FEED_PLACE_TASK
+            deal && (brand || price) -> Config.K_FEED_DEALS
+            else -> null
+        }
+    }
+
+    private val priceFields = setOf("price", "salePrice", "discountPrice", "currentPrice", "sale_price")
+    private val labelFields = setOf("name", "title", "text", "subtitle", "subTitle", "buttonText", "btnText",
+        "actionText", "mainTitle", "desc", "description", "label", "slogan", "question", "priceText", "cardTitle")
+    private val containers = setOf("data", "cardData", "card_data", "bizData", "content", "header", "action",
+        "button", "btn", "items", "goods", "goodsList", "products", "productList", "list", "body", "footer")
+
     @JvmStatic
     fun key(name: String?): String? {
         val id = name.orEmpty().lowercase(java.util.Locale.ROOT).replace(Regex("[_\\-\\s]"), "")
@@ -25,7 +78,7 @@ object AmapCardRules {
     @JvmStatic
     fun key(card: JSONObject): String? {
         val component = card.optJSONObject("component")
-        // Inspect identities, never arbitrary text, URLs or nested business payloads.
+        // Strong identities (including weather) take precedence over display copy.
         val nodes = arrayOf(card, component, card.optJSONObject("extra_info"), card.optJSONObject("extraInfo"),
                 component?.optJSONObject("extra_info"), component?.optJSONObject("extraInfo"))
         // A marketing identity takes precedence over a generic taxi identity in the envelope.
@@ -35,7 +88,8 @@ object AmapCardRules {
             if (found == Config.K_TAXI_HOME_PROMOTION) return found
             if (match == null) match = found
         }
-        return match
+        if (match != null && match != Config.K_FEED_CONTENT && match != Config.K_FEED_FESTIVAL) return match
+        return tileKey(card) ?: match
     }
 
     @JvmStatic

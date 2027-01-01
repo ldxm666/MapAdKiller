@@ -1,0 +1,516 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/nk_island_root"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:minHeight="158dp"
+    android:background="#060E19"
+    android:forceDarkAllowed="false">
+
+    <ImageView
+        android:id="@+id/nk_island_bg"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#060E19"
+        android:forceDarkAllowed="false"
+        android:importantForAccessibility="no"
+        android:scaleType="fitXY" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:minHeight="158dp"
+        android:gravity="center_vertical"
+        android:orientation="vertical"
+        android:paddingStart="22dp"
+        android:paddingTop="18dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="24dp">
+
+        <!-- Header row: crisp 7dp amber dot + verified source & phase/segment counter -->
+        <LinearLayout
+            android:id="@+id/nk_island_header_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:id="@+id/nk_island_dot"
+                android:layout_width="7dp"
+                android:layout_height="7dp"
+                android:layout_marginEnd="7dp"
+                android:importantForAccessibility="no"
+                android:scaleType="fitCenter" />
+
+            <TextView
+                android:id="@+id/nk_island_header"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:includeFontPadding="false"
+                android:letterSpacing="0.02"
+                android:maxLines="1"
+                android:textColor="#B1CCDA"
+                android:textSize="12dp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Hero row: bold metric/unit/action + next + meta on left; 76dp glowing icon on right -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:baselineAligned="true"
+                    android:gravity="bottom"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/nk_island_metric"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="sans-serif-black"
+                        android:includeFontPadding="false"
+                        android:letterSpacing="-0.03"
+                        android:maxLines="1"
+                        android:textColor="#51F5D2"
+                        android:textSize="34dp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/nk_island_unit"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="2dp"
+                        android:fontFamily="sans-serif-medium"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:textColor="#51F5D2"
+                        android:textSize="19dp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/nk_island_action"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:fontFamily="sans-serif-medium"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:textColor="#F5FBFF"
+                        android:textSize="21dp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/nk_island_next"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:ellipsize="end"
+                    android:fontFamily="sans-serif-medium"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:textColor="#F5FBFF"
+                    android:textSize="16dp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/nk_island_meta"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="5dp"
+                    android:ellipsize="end"
+                    android:fontFamily="sans-serif"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:textColor="#AAC2CE"
+                    android:textSize="13dp" />
+            </LinearLayout>
+
+            <ImageView
+                android:id="@+id/nk_island_hero_icon"
+                android:layout_width="76dp"
+                android:layout_height="76dp"
+                android:layout_gravity="center_vertical"
+                android:layout_marginStart="8dp"
+                android:importantForAccessibility="no"
+                android:scaleType="fitCenter" />
+        </LinearLayout>
+
+        <!-- Bottom multi-stage timeline rail (GONE for driving-only mode) -->
+        <LinearLayout
+            android:id="@+id/nk_island_rail_container"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <ImageView
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="#26C4EEFF"
+                android:importantForAccessibility="no" />
+
+            <TextView
+                android:id="@+id/nk_island_rail_partial"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="仅有本段信息"
+                android:textColor="#ADC0CE"
+                android:textSize="12dp"
+                android:visibility="gone" />
+
+            <LinearLayout
+                android:id="@+id/nk_island_rail_row"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="11dp"
+                android:gravity="top"
+                android:orientation="horizontal">
+
+                <!-- Stage 0 -->
+                <LinearLayout
+                    android:id="@+id/nk_stage_col_0"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:gravity="center_horizontal"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="30dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <ImageView
+                            android:id="@+id/nk_stage_line_l_0"
+                            android:layout_width="0dp"
+                            android:layout_height="2dp"
+                            android:layout_weight="1"
+                            android:background="#354957"
+                            android:importantForAccessibility="no"
+                            android:visibility="invisible" />
+
+                        <ImageView
+                            android:id="@+id/nk_stage_icon_0"
+                            android:layout_width="28dp"
+                            android:layout_height="28dp"
+                            android:importantForAccessibility="no"
+                            android:scaleType="fitCenter" />
+
+                        <ImageView
+                            android:id="@+id/nk_stage_line_r_0"
+                            android:layout_width="0dp"
+                            android:layout_height="2dp"
+                            android:layout_weight="1"
+                            android:background="#354957"
+                            android:importantForAccessibility="no" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/nk_stage_label_0"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:paddingStart="2dp"
+                        android:paddingEnd="2dp"
+                        android:ellipsize="end"
+                        android:fontFamily="sans-serif-medium"
+                        android:gravity="center"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:textColor="#ADC0CE"
+                        android:textSize="11.5dp" />
+
+                    <ImageView
+                        android:id="@+id/nk_stage_underline_0"
+                        android:layout_width="24dp"
+                        android:layout_height="2dp"
+                        android:layout_marginTop="2dp"
+                        android:background="#51F5D2"
+                        android:importantForAccessibility="no"
+                        android:visibility="invisible" />
+                </LinearLayout>
+
+                <!-- Stage 1 -->
+                <LinearLayout
+                    android:id="@+id/nk_stage_col_1"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:gravity="center_horizontal"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="30dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <ImageView
+                            android:id="@+id/nk_stage_line_l_1"
+                            android:layout_width="0dp"
+                            android:layout_height="2dp"
+                            android:layout_weight="1"
+                            android:background="#354957"
+                            android:importantForAccessibility="no" />
+
+                        <ImageView
+                            android:id="@+id/nk_stage_icon_1"
+                            android:layout_width="28dp"
+                            android:layout_height="28dp"
+                            android:importantForAccessibility="no"
+                            android:scaleType="fitCenter" />
+
+                        <ImageView
+                            android:id="@+id/nk_stage_line_r_1"
+                            android:layout_width="0dp"
+                            android:layout_height="2dp"
+                            android:layout_weight="1"
+                            android:background="#354957"
+                            android:importantForAccessibility="no" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/nk_stage_label_1"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:paddingStart="2dp"
+                        android:paddingEnd="2dp"
+                        android:ellipsize="end"
+                        android:fontFamily="sans-serif-medium"
+                        android:gravity="center"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:textColor="#ADC0CE"
+                        android:textSize="11.5dp" />
+
+                    <ImageView
+                        android:id="@+id/nk_stage_underline_1"
+                        android:layout_width="24dp"
+                        android:layout_height="2dp"
+                        android:layout_marginTop="2dp"
+                        android:background="#51F5D2"
+                        android:importantForAccessibility="no"
+                        android:visibility="invisible" />
+                </LinearLayout>
+
+                <!-- Stage 2 -->
+                <LinearLayout
+                    android:id="@+id/nk_stage_col_2"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:gravity="center_horizontal"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="30dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <ImageView
+                            android:id="@+id/nk_stage_line_l_2"
+                            android:layout_width="0dp"
+                            android:layout_height="2dp"
+                            android:layout_weight="1"
+                            android:background="#354957"
+                            android:importantForAccessibility="no" />
+
+                        <ImageView
+                            android:id="@+id/nk_stage_icon_2"
+                            android:layout_width="28dp"
+                            android:layout_height="28dp"
+                            android:importantForAccessibility="no"
+                            android:scaleType="fitCenter" />
+
+                        <ImageView
+                            android:id="@+id/nk_stage_line_r_2"
+                            android:layout_width="0dp"
+                            android:layout_height="2dp"
+                            android:layout_weight="1"
+                            android:background="#354957"
+                            android:importantForAccessibility="no" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/nk_stage_label_2"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:paddingStart="2dp"
+                        android:paddingEnd="2dp"
+                        android:ellipsize="end"
+                        android:fontFamily="sans-serif-medium"
+                        android:gravity="center"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:textColor="#ADC0CE"
+                        android:textSize="11.5dp" />
+
+                    <ImageView
+                        android:id="@+id/nk_stage_underline_2"
+                        android:layout_width="24dp"
+                        android:layout_height="2dp"
+                        android:layout_marginTop="2dp"
+                        android:background="#51F5D2"
+                        android:importantForAccessibility="no"
+                        android:visibility="invisible" />
+                </LinearLayout>
+
+                <!-- Stage 3 -->
+                <LinearLayout
+                    android:id="@+id/nk_stage_col_3"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:gravity="center_horizontal"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="30dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <ImageView
+                            android:id="@+id/nk_stage_line_l_3"
+                            android:layout_width="0dp"
+                            android:layout_height="2dp"
+                            android:layout_weight="1"
+                            android:background="#354957"
+                            android:importantForAccessibility="no" />
+
+                        <ImageView
+                            android:id="@+id/nk_stage_icon_3"
+                            android:layout_width="28dp"
+                            android:layout_height="28dp"
+                            android:importantForAccessibility="no"
+                            android:scaleType="fitCenter" />
+
+                        <ImageView
+                            android:id="@+id/nk_stage_line_r_3"
+                            android:layout_width="0dp"
+                            android:layout_height="2dp"
+                            android:layout_weight="1"
+                            android:background="#354957"
+                            android:importantForAccessibility="no" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/nk_stage_label_3"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:paddingStart="2dp"
+                        android:paddingEnd="2dp"
+                        android:ellipsize="end"
+                        android:fontFamily="sans-serif-medium"
+                        android:gravity="center"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:textColor="#ADC0CE"
+                        android:textSize="11.5dp" />
+
+                    <ImageView
+                        android:id="@+id/nk_stage_underline_3"
+                        android:layout_width="24dp"
+                        android:layout_height="2dp"
+                        android:layout_marginTop="2dp"
+                        android:background="#51F5D2"
+                        android:importantForAccessibility="no"
+                        android:visibility="invisible" />
+                </LinearLayout>
+
+                <!-- Stage 4 -->
+                <LinearLayout
+                    android:id="@+id/nk_stage_col_4"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:gravity="center_horizontal"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="30dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <ImageView
+                            android:id="@+id/nk_stage_line_l_4"
+                            android:layout_width="0dp"
+                            android:layout_height="2dp"
+                            android:layout_weight="1"
+                            android:background="#354957"
+                            android:importantForAccessibility="no" />
+
+                        <ImageView
+                            android:id="@+id/nk_stage_icon_4"
+                            android:layout_width="28dp"
+                            android:layout_height="28dp"
+                            android:importantForAccessibility="no"
+                            android:scaleType="fitCenter" />
+
+                        <ImageView
+                            android:id="@+id/nk_stage_line_r_4"
+                            android:layout_width="0dp"
+                            android:layout_height="2dp"
+                            android:layout_weight="1"
+                            android:background="#354957"
+                            android:importantForAccessibility="no"
+                            android:visibility="invisible" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/nk_stage_label_4"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:paddingStart="2dp"
+                        android:paddingEnd="2dp"
+                        android:ellipsize="end"
+                        android:fontFamily="sans-serif-medium"
+                        android:gravity="center"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:textColor="#ADC0CE"
+                        android:textSize="11.5dp" />
+
+                    <ImageView
+                        android:id="@+id/nk_stage_underline_4"
+                        android:layout_width="24dp"
+                        android:layout_height="2dp"
+                        android:layout_marginTop="2dp"
+                        android:background="#51F5D2"
+                        android:importantForAccessibility="no"
+                        android:visibility="invisible" />
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

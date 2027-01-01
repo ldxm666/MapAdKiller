@@ -49,9 +49,9 @@ MODULE_DROP = [
 # 删除理由 + 依赖核实结论（写进构建日志，方便以后复核）
 MODULE_DROP_REASONS = {
     "core/FloatingHooks.java":
-        "唯一调用点 MainHook:122 FloatingHooks.install(mod,pkg,true) -> 用 stub 空操作",
+        "内置版入口由 PayloadRuntimeEntry 安装，模块版移除对应调用",
     "core/FloatingController.java":
-        "调用点 FloatingConfig:384 / FloatingPanel:1982 setEnabled(...) -> 用 stub 空操作",
+        "悬浮窗控制器仅用于内置版，移除 App 与 FloatingConfig 中的调用",
     "core/FloatingBall.java":
         "调用点 FloatingPanel 的 ball.setSizeDp/setAlphaPercent -> 用 stub 空方法",
     "geoassist/AmapMineEntry.java":
@@ -72,6 +72,17 @@ KEEP_GUARD = [
     "geoassist/MainHook.java",    # 框架入口
     "geoassist/AmapData.java",    # 协议适配
     "core/GlassSlider.java",
+    "core/SystemUiCrashGuard.kt",
+    "core/SystemUiDexHelper.kt",
+    "core/HyperOsSystemUiHook.kt",
+    "core/ColorOsFluidCloudHook.kt",
+    "core/SystemUiIslandHook.kt",
+    "core/PayloadSignatureVerifier.kt",
+    "core/ChildFirstPayloadClassLoader.kt",
+    "core/PayloadHostBridge.kt",
+    "core/PayloadBootstrap.kt",
+    "core/PayloadRuntimeEntry.kt",
+    "core/PayloadUpdater.kt",
 ]
 
 
@@ -79,19 +90,17 @@ KEEP_GUARD = [
 # ── 模块版要**删掉的调用行**（删掉这些行后，被删类就不再需要 stub 顶替）──────────
 # 每一条都是「保留代码里对被删类的唯一调用点」，删掉后整个类名从产物里彻底消失。
 LINE_DROP = [
-    ("core/MainHook.java",
+    ("core/PayloadRuntimeEntry.kt",
      r"FloatingHooks\.install\("),
     ("geoassist/MainHook.java",
      r"FloatingHooks\.install\("),
     ("geoassist/AmapHooks.java",
      r"AmapMineEntry\.install\("),
-    ("core/MainHook.java",
+    ("core/PayloadRuntimeEntry.kt",
      r"BaiduMineEntry\.install\("),
     ("core/App.java",
      r"FloatingController\.refreshEnabled\("),
     ("core/FloatingConfig.java",
-     r"FloatingController\.setEnabled\("),
-    ("core/FloatingPanel.java",
      r"FloatingController\.setEnabled\("),
     ("tgeo/TmapMapIcons.java", r"TmapEntry\.bindToolBar\("),
 ]

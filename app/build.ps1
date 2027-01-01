@@ -4,7 +4,7 @@
 # 临时构建目录必须 ASCII —— aapt2/d8 在非 ASCII 路径上会失败（见 MapAdKiller build.ps1 同款坑）。
 #
 # 用法： pwsh -File app\build.ps1
-param([string]$SrcOverride = "")
+param([string]$SrcOverride = "", [switch]$CompileOnly, [string]$OutputDirectory = "")
 $ErrorActionPreference = "Stop"
 $Sdk = @($env:ANDROID_SDK_ROOT, $env:ANDROID_HOME,
          "C:\Users\Administrator\AppData\Local\Android\Sdk", "C:\AndroidSDK") |
@@ -57,6 +57,10 @@ $Out = Join-Path $App "dist"
 # 仓库 output\（本脚本位于 app\，故向上一级）
 $Repo = Split-Path $App -Parent
 $Rel  = Join-Path $Repo "output"
+if ($OutputDirectory) {
+    # Keep test builds separate from both default distribution directories.
+    $Out = $Rel = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
+}
 
 if (-not (Test-Path $Aj)) { throw "android.jar not found: $Aj" }
 
@@ -125,9 +129,14 @@ if ($javaFiles.Count -gt 0) {
 }
 $ErrorActionPreference = $EAP
 
-Write-Host "[4/7] d8 -> classes.dex (module + libxposed service merged)"
 & "$Jdk\bin\jar.exe" -cf "$src\build\classes.jar" -C "$src\build\classes" .
 if ($LASTEXITCODE -ne 0) { throw "module classes jar failed" }
+if ($CompileOnly) {
+    # tests/run-android.ps1 -BuildDirectory consumes the full, unpruned class tree.
+    Write-Output $src
+    return
+}
+Write-Host "[4/7] d8 -> classes.dex (module + libxposed service merged)"
 Copy-Item "$src\libs\service-classes.jar" "$src\build\service-classes.jar"
 # kotlin-stdlib 必须进 d8：Kotlin 代码在运行期要它的实现（Intrinsics、CollectionsKt 等）。
 # interface-102.0.0.jar 只做 --lib（编译用），不进 dex。

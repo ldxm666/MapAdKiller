@@ -60,7 +60,7 @@ public final class AmapConfigRefreshTest {
         }
         values.clear();Config.invalidate();
         values.put(Config.K_FEED_WEATHER,true);
-        for(String key:new String[]{Config.K_TOOLS_VISIBLE,Config.K_TOOLS_ALLOWLIST,AmapToolCatalog.key("104"),AmapToolCatalog.key("302")}){
+        for(String key:new String[]{Config.K_FEED_DEALS,Config.K_FEED_PLACE_TASK,Config.K_TOOLS_VISIBLE,Config.K_TOOLS_ALLOWLIST,AmapToolCatalog.key("104"),AmapToolCatalog.key("302")}){
             values.put(key,false);Config.invalidate(key);Object off=feedSignature.invoke(AmapNativeHome.Companion);
             values.put(key,true);Config.invalidate(key);Object on=feedSignature.invoke(AmapNativeHome.Companion);
             check(!off.equals(on),"weather canvas invalidates when a tool selection changes: "+key);

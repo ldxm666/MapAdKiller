@@ -135,12 +135,43 @@ class NativeLabelAssets private constructor() {
             return loaded && appliedMask >= 0
         }
 
+        /**
+         * Direct mask configuration entrypoint used by [PayloadHostBridge.configureStyleMask]
+         * so a child-first hot-update payload can push live POI masks into this parent-first JNI class.
+         */
+        @JvmStatic
+        fun configureMask(map: Int, hiddenMask: Int) {
+            if (!loaded && hiddenMask == SHOW) {
+                appliedMask = SHOW
+                Log.i(TAG, "label filter skipped: mask=0 (native library not loaded)")
+                return
+            }
+            load()
+            if (!loaded) {
+                Log.w(TAG, "label filter inactive: library not loaded (poi hidden=" + (hiddenMask != SHOW) + ")")
+                return
+            }
+            try {
+                configure(map, hiddenMask)
+                appliedMask = hiddenMask
+                Log.i(TAG, "label filter armed map=$map hide_poi=" + (hiddenMask != SHOW) + " from=" + loadedFrom)
+            } catch (error: Throwable) {
+                Log.w(TAG, "native style interface unavailable", error)
+            }
+        }
+
         private fun arm(force: Boolean) {
             // The POI switch lives in a different group per vendor (nk_amap_prefs vs
-            // nk_bgeo_prefs), so the read goes through whichever panel this build ships.
-            val mask = if (Vendor.baidu()) {
-                if (BaiduPanel.mapPoiVisible()) SHOW else HIDE
-            } else AmapPanel.mapPoiHiddenMask()
+            // nk_bgeo_prefs). When a hot-update payload runs in a child ClassLoader, consult
+            // PayloadHostBridge's live mask providers first so we read the child's HostPrefs
+            // rather than the parent shell's stale state.
+            val isBaidu = startedProcess == "com.baidu.BaiduMap" || Vendor.baidu()
+            val mask = if (isBaidu) {
+                val visible = PayloadHostBridge.resolveBaiduPoiVisible() ?: BaiduPanel.mapPoiVisible()
+                if (visible) SHOW else HIDE
+            } else {
+                PayloadHostBridge.resolveAmapPoiMask() ?: AmapPanel.mapPoiHiddenMask()
+            }
             // Avoid dlopen / inline-hook overhead altogether when no AMap POI hiding is requested.
             // If the user later enables POI filtering in the panel, refresh() re-enters here and
             // loads the library lazily.
@@ -342,6 +373,11 @@ class NativeLabelAssets private constructor() {
                     val path = java.net.URLDecoder.decode(source.location.path, "UTF-8")
                     if (path.endsWith(".apk") && File(path).isFile) return path
                 }
+            } catch (ignored: Throwable) {
+            }
+            try {
+                val shellPath = PayloadHostBridge.shellApkPath
+                if (shellPath.isNotEmpty() && File(shellPath).isFile) return shellPath
             } catch (ignored: Throwable) {
             }
             return null

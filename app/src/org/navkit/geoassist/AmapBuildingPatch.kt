@@ -216,6 +216,15 @@ object AmapBuildingPatch {
 
     /** Where this module's dex was loaded from; see [NativeLabelAssets] for the shapes. */
     private fun moduleApkPath(): String? {
+        // When running inside a hot-update payload (which deliberately omits .so files),
+        // native libraries live in the installed bootstrap shell APK.
+        try {
+            if (org.navkit.core.PayloadHostBridge.isHotPayloadActive()) {
+                val shellPath = org.navkit.core.PayloadHostBridge.shellApkPath
+                if (shellPath.isNotEmpty() && File(shellPath).isFile) return shellPath
+            }
+        } catch (ignored: Throwable) {
+        }
         try {
             val description = AmapBuildingPatch::class.java.classLoader.toString()
             val matcher = java.util.regex.Pattern
@@ -232,6 +241,11 @@ object AmapBuildingPatch {
                 val path = java.net.URLDecoder.decode(source.location.path, "UTF-8")
                 if (path.endsWith(".apk") && File(path).isFile) return path
             }
+        } catch (ignored: Throwable) {
+        }
+        try {
+            val shellPath = org.navkit.core.PayloadHostBridge.shellApkPath
+            if (shellPath.isNotEmpty() && File(shellPath).isFile) return shellPath
         } catch (ignored: Throwable) {
         }
         return null

@@ -42,7 +42,8 @@ class ConfigBackup private constructor() {
             "navi_info_percent",
             "cruise_min_kmh",
             "cruise_drive_sec",
-            LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM
+            LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM,
+            LiveActivityConfig.KEY_ISLAND_STYLE
         ))
 
         /**
@@ -155,6 +156,21 @@ class ConfigBackup private constructor() {
                     value = number
                 } else if (value !is Boolean) throw IllegalArgumentException("开关类型错误：" + key)
                 result[key] = value
+            }
+            // A legacy backup has no child keys. Remove only stale local overrides
+            // belonging to a restored parent. Explicit new choices take precedence.
+            if (groupKey == TMAP) {
+                for ((parent, children) in mapOf(
+                    "transport" to listOf("metro", "bus", "parking", "fuel", "charging", "auto"),
+                    "leisure" to listOf("entertainment", "sports"),
+                    "services" to listOf("office", "restroom")
+                )) {
+                    if (!result.containsKey("ui_poi_$parent")) continue
+                    for (suffix in children) {
+                        val child = "ui_poi_$suffix"
+                        if (child in allowed && !obj.has(child)) result[child] = null
+                    }
+                }
             }
             if (groupKey == BAIDU || groupKey == TMAP) {
                 val it = obj.keys()

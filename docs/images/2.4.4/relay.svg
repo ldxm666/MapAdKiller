@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="624" viewBox="0 0 1440 624" font-family="Microsoft YaHei, Noto Sans SC, sans-serif">
+  <title>Android 导航实况示意图 · 地铁换乘公交</title>
+  <desc>地铁 2 号线还有 3 站到人民公园站，出站后步行 180 米换乘 101 路。右侧依次示意收起与展开的 Android 实况。</desc>
+  <defs>
+    <linearGradient id="paper" x2="1" y2="0.4">
+      <stop stop-color="#F7F6FF"/><stop offset="1" stop-color="#E3DEFA"/>
+    </linearGradient>
+    <linearGradient id="panel" x2=".85" y2="1">
+      <stop stop-color="#242334"/><stop offset="1" stop-color="#111119"/>
+    </linearGradient>
+    <pattern id="blocks" width="208" height="159" patternUnits="userSpaceOnUse" patternTransform="rotate(-24)">
+      <path d="M0 9H208M9 0V159" fill="none" stroke="white" stroke-width="12"/>
+      <path d="M9 94H208M117 9V94M63 94V168" fill="none" stroke="#fff" stroke-width="5"/>
+    </pattern>
+    <linearGradient id="fade" x2="0" y2="1">
+      <stop stop-color="#000"/><stop offset=".36" stop-color="#0c0c0c"/><stop offset="1" stop-color="#fff"/>
+    </linearGradient>
+    <mask id="map"><rect width="1440" height="624" fill="url(#fade)"/></mask>
+    <filter id="shade" x="-.3" y="-.5" width="1.6" height="2">
+      <feGaussianBlur stdDeviation="20"/>
+    </filter>
+    <g id="train" stroke="currentColor" stroke-width="4" fill="none" stroke-linejoin="round" stroke-linecap="round">
+      <rect x="8" y="4" width="36" height="35" rx="8"/>
+      <path d="M9 24H43M26 5V23M17 39L10 47M35 39L42 47M17 45H35"/>
+      <path d="M16 31H17M35 31H36" stroke-width="5"/>
+    </g>
+    <g id="bus" stroke="currentColor" stroke-width="4" fill="none" stroke-linejoin="round" stroke-linecap="round">
+      <rect x="7" y="5" width="38" height="36" rx="8"/>
+      <path d="M8 26H44M19 12H33M14 41V46M38 41V46M15 33H18M34 33H37M2 15V21M50 15V21"/>
+    </g>
+    <g id="stop"><circle r="13" fill="#fff" stroke="#7053CA" stroke-width="7"/></g>
+  </defs>
+  <rect width="1440" height="624" rx="36" fill="url(#paper)"/>
+  <g mask="url(#map)">
+    <rect width="1440" height="624" rx="36" fill="url(#blocks)" opacity=".77"/>
+    <path d="M48 624C206 565 166 454 301 407S514 430 566 283S706 132 748 0" stroke="#B4DFF4" stroke-width="43" fill="none" opacity=".64"/>
+    <path d="M387 624V571L515 492H665V624" fill="#C1E4D6" opacity=".65"/>
+  </g>
+  <g fill="#674DAF" font-size="25" font-weight="bold">
+    <g transform="translate(76 70)"><path d="M2 27L22 6L37 20L57 0" stroke="#7053CA" stroke-width="7" stroke-linejoin="round" fill="none"/><circle cx="3" cy="27" r="6"/><circle cx="57" r="6"/></g>
+    <text x="156" y="93">MapAdKiller   ·   2.4.4</text>
+  </g>
+  <text x="72" y="201" font-size="68" fill="#20193C" font-weight="bold">地铁换乘公交</text>
+  <text x="76" y="267" font-size="32" fill="#4B4067">收起看站数，展开看下一程。</text>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M0 580H148Q174 580 195 559L328 426Q346 408 372 408H442" stroke="white" stroke-width="29"/>
+    <path d="M0 580H148Q174 580 195 559L328 426Q346 408 372 408H442" stroke="#7053CA" stroke-width="15"/>
+    <path d="M442 408L534 500" stroke="#514777" stroke-width="9" stroke-dasharray="1 19"/>
+    <path d="M534 500H611Q637 500 655 518L761 624" stroke="white" stroke-width="29"/>
+    <path d="M534 500H611Q637 500 655 518L761 624" stroke="#148577" stroke-width="15"/>
+  </g>
+  <use href="#stop" x="140" y="580"/><use href="#stop" x="256" y="498"/>
+  <circle cx="442" cy="408" r="21" fill="#fff" stroke="#7053CA" stroke-width="9"/>
+  <circle cx="534" cy="500" r="16" fill="#fff" stroke="#148577" stroke-width="8"/>
+  <g font-size="26" font-weight="bold">
+    <text x="66" y="524" fill="#5940A7">2 号线</text><text x="386" y="356" fill="#292141">人民公园站</text>
+    <text x="517" y="567" fill="#09685E">101 路</text>
+  </g>
+  <text x="309" y="502" font-size="23" fill="#554D73">步行 180 米</text>
+  <rect x="711" y="237" width="634" height="291" rx="80" fill="#51448F" opacity=".35" filter="url(#shade)"/>
+  <rect x="891" y="58" width="280" height="87" rx="44" fill="#101017"/>
+  <g transform="translate(928 78) scale(.92)" color="#D2BFFF"><use href="#train"/></g>
+  <text x="1000" y="114" font-size="34" font-weight="bold" fill="#F5F2FF">3站下车</text>
+  <path d="M1019 173L1031 185L1043 173" fill="none" stroke="#8F7FC7" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <g transform="translate(700 215)">
+    <rect width="662" height="298" rx="62" fill="url(#panel)"/>
+    <rect x="44" y="45" width="108" height="106" rx="31" fill="#CDBBFF"/>
+    <g transform="translate(65 66) scale(1.27)" color="#32245D"><use href="#train"/></g>
+    <text x="182" y="79" font-size="27" fill="#D0C3FC" font-weight="bold">地铁 2 号线</text>
+    <text x="608" y="79" text-anchor="end" font-size="25" fill="#C6C3D4">约 8 分钟</text>
+    <text x="179" y="142" font-size="47" font-weight="bold" fill="#FFF">人民公园站下车</text>
+    <path d="M48 187H614" stroke="#3F3C51" stroke-width="2"/>
+    <g transform="translate(58 219) scale(.75)" color="#8CDECB"><use href="#bus"/></g>
+    <text x="122" y="249" font-size="29" fill="#C7C4D8">下一步</text>
+    <text x="242" y="249" font-size="31" font-weight="bold" fill="#F7F6FD">转 101 路</text>
+    <path d="M550 238H600L587 225M600 238L587 251" stroke="#B8A8E9" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  </g>
+  <text x="1031" y="579" text-anchor="middle" font-size="24" fill="#554879">Android 实况  ·  接力卡片示意图</text>
+</svg>

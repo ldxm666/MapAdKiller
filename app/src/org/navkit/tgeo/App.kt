@@ -57,7 +57,7 @@ class App private constructor() : XposedServiceHelper.OnServiceListener {
                 return false
             }
             return try {
-                if (s.getRemotePreferences(Cfg.GROUP).edit().putBoolean(key, value).commit()) {
+                if (Cfg.commitBool(s.getRemotePreferences(Cfg.GROUP), key, value)) {
                     Cfg.invalidate()
                     true
                 } else {
@@ -84,7 +84,8 @@ class App private constructor() : XposedServiceHelper.OnServiceListener {
             if (s != null && key != null) {
                 try {
                     val prefs = s.getRemotePreferences(Cfg.GROUP)
-                    val stored = if (prefs.contains(key)) key else Spec.legacyToolKey(key) ?: key
+                    val stored = if (prefs.contains(key)) key
+                        else Spec.legacyToolKey(key) ?: TmapPoiStyles.legacyKey(key) ?: key
                     return prefs.getBoolean(stored, def)
                 } catch (ignored: Throwable) {
                 }

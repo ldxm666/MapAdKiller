@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="816" viewBox="0 0 1440 816" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="26" fill="#27223C">
+  <title>内置版设置示意图 · 悬浮窗与超级岛</title>
+  <desc>悬浮窗可调节悬浮球和设置面板的外观。超级岛页示意自动适配 Android 实况，选中接力卡片。</desc>
+  <defs>
+    <linearGradient id="paper" x2=".93" y2=".62">
+      <stop stop-color="#F6F5FF"/><stop offset="1" stop-color="#DFDCF6"/>
+    </linearGradient>
+    <linearGradient id="track"><stop stop-color="#AA90EC"/><stop offset="1" stop-color="#7D60D1"/></linearGradient>
+    <g id="base">
+      <rect x="0" y="8" width="642" height="656" rx="46" fill="#A79CCF" opacity=".19"/>
+      <rect width="642" height="656" rx="46" fill="#fff"/>
+      <path d="M574 49L600 75M600 49L574 75" stroke="#757187" stroke-width="4" stroke-linecap="round"/>
+      <path d="M40 108H602" stroke="#ECEAF3" stroke-width="2"/>
+      <rect x="517" y="127" width="77" height="41" rx="21" fill="#7859C5"/>
+      <circle cx="573" cy="147.5" r="15" fill="#fff"/>
+    </g>
+  </defs>
+  <rect width="1440" height="816" rx="36" fill="url(#paper)"/>
+  <path d="M0 700H75L336 439H644Q681 439 698 405L763 275Q774 253 800 253H1114L1340 27Q1357 10 1395 10" fill="none" stroke="#fff" stroke-width="19" opacity=".65"/>
+  <g transform="translate(62 46)" stroke="#7354BE" stroke-linecap="round" stroke-width="5" fill="#F7F6FF">
+    <path d="M0 3H48M0 21H48M0 39H48"/>
+    <circle cx="14" cy="3" r="6"/><circle cx="35" cy="21" r="6"/><circle cx="22" cy="39" r="6"/>
+  </g>
+  <text x="139" y="83" font-size="48" font-weight="bold">内置版设置</text>
+  <text x="1376" y="80" text-anchor="end" fill="#61557D">MapAdKiller  2.4.4   ·   界面示意图</text>
+  <g transform="translate(54 121)">
+    <use href="#base"/>
+    <g text-anchor="middle" font-size="28">
+      <rect x="209" y="32" width="148" height="61" rx="24" fill="#EDE8FC"/>
+      <text x="119" y="73" fill="#67657B">热更新</text>
+      <text x="283" y="73" fill="#6243B0" font-weight="bold">悬浮窗</text>
+      <text x="447" y="73" fill="#67657B">超级岛</text>
+    </g>
+    <text x="48" y="156" font-size="28" font-weight="bold">显示悬浮球</text>
+    <g transform="translate(48 226)">
+      <text>悬浮球大小</text><text x="546" text-anchor="end" fill="#684BB3" font-weight="bold">46 dp</text>
+      <rect y="24" width="546" height="16" rx="8" fill="#EFEDF5"/>
+      <rect y="24" width="158" height="16" rx="8" fill="url(#track)"/>
+      <circle cx="158" cy="32" r="14" stroke="#7B5AC8" stroke-width="6" fill="white"/>
+    </g>
+    <g transform="translate(48 324)">
+      <text>悬浮球不透明度</text><text x="546" text-anchor="end" fill="#684BB3" font-weight="bold">85%</text>
+      <rect y="24" width="546" height="16" rx="8" fill="#EFEDF5"/>
+      <rect y="24" width="421" height="16" rx="8" fill="url(#track)"/>
+      <circle cx="421" cy="32" r="14" stroke="#7B5AC8" stroke-width="6" fill="white"/>
+    </g>
+    <g transform="translate(48 422)">
+      <text>面板宽度</text><text x="546" text-anchor="end" fill="#684BB3" font-weight="bold">自动</text>
+      <rect y="24" width="546" height="16" rx="8" fill="#EFEDF5"/>
+
+      <circle cx="14" cy="32" r="14" stroke="#7B5AC8" stroke-width="6" fill="white"/>
+    </g>
+    <g transform="translate(48 520)">
+      <text>面板不透明度</text><text x="546" text-anchor="end" fill="#684BB3" font-weight="bold">95%</text>
+      <rect y="24" width="546" height="16" rx="8" fill="#EFEDF5"/>
+      <rect y="24" width="467" height="16" rx="8" fill="url(#track)"/>
+      <circle cx="467" cy="32" r="14" stroke="#7B5AC8" stroke-width="6" fill="white"/>
+    </g>
+    <text x="48" y="616" fill="#6243AD" font-size="24">恢复默认外观</text>
+  </g>
+  <g transform="translate(744 121)">
+    <use href="#base"/>
+    <g text-anchor="middle" font-size="28">
+      <rect x="373" y="32" width="148" height="61" rx="24" fill="#EDE8FC"/>
+      <text x="119" y="73" fill="#67657B">热更新</text>
+      <text x="283" y="73" fill="#67657B">悬浮窗</text>
+      <text x="447" y="73" fill="#6243B0" font-weight="bold">超级岛</text>
+    </g>
+    <text x="48" y="156" font-size="28" font-weight="bold">导航实况通知</text>
+    <text x="48" y="216" fill="#68647B" font-size="23">通知平台</text>
+    <text x="594" y="216" text-anchor="end" fill="#6348AD" font-size="23">Android 实况</text>
+    <rect x="40" y="235" width="562" height="259" rx="25" fill="#F6F5F9"/>
+    <rect x="47" y="242" width="548" height="49" rx="18" fill="#E8E2FA"/>
+    <path d="M548 265L558 275L578 255" fill="none" stroke="#6849B9" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+    <g font-size="24">
+      <text x="70" y="275" fill="#6042AC" font-weight="bold">自动适配</text>
+      <text x="70" y="324">小米 HyperOS 超级岛</text>
+      <text x="70" y="373">OPPO ColorOS 流体云</text>
+      <text x="70" y="422">Android 原生实况</text>
+      <text x="70" y="471">关闭</text>
+    </g>
+    <rect x="40" y="507" width="562" height="60" rx="23" fill="#F5F4F8"/>
+    <rect x="46" y="513" width="271" height="48" rx="18" fill="#E8E2FA"/>
+    <g text-anchor="middle" font-size="24">
+      <text x="182" y="545" fill="#6042AC" font-weight="bold">接力卡片</text>
+      <text x="460" y="545" fill="#646177">多段进度条</text>
+      <rect x="40" y="581" width="562" height="56" rx="26" fill="#7252BD"/>
+      <text x="321" y="618" fill="#fff" font-weight="bold">测试 Android 实况</text>
+    </g>
+  </g>
+</svg>

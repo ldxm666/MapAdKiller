@@ -1,0 +1,10 @@
+# Keep historical device evidence, working notes and old binaries out of source downloads.
+/docs/evidence-*/ export-ignore
+/docs/evidence-*/** export-ignore
+/docs/交接-*.md export-ignore
+/docs/推进记录-*.md export-ignore
+/docs/边界说明-2.4.0.2-*.md export-ignore
+/docs/current-ui-inventory.md export-ignore
+/docs/FIX-REPORT-v1.1.0.md export-ignore
+/docs/ANNOUNCE-*.sh export-ignore
+/releases/** export-ignore

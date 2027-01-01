@@ -272,54 +272,29 @@ public final class TmapPanelLayoutTest {
         applySdk.invoke(TmapPoi.INSTANCE,unknownSdk);
         check(unknownSdk.flags[0]&&!unknownSdk.flags[1]&&unknownSdk.flags[2],"first SDK mask restores true AND native false correctly");
 
-        // Ordinary base annotations are NOT the rich/3D feature switches. Only the
-        // home renderer's bit 8 may change; roads/terrain and native search policy survive.
-        Method annotationUpdate=TmapAnnotations.class.getDeclaredMethod("update",Object.class,boolean.class);
-        annotationUpdate.setAccessible(true);
-        Method annotationRequest=TmapAnnotations.class.getDeclaredMethod("request",XposedInterface.Chain.class,Object.class,int.class,boolean.class);
-        annotationRequest.setAccessible(true);
-        NativeRender render=new NativeRender();
+        // The master switch covers business POIs, not native controls or geographic labels.
         check(Spec.defaultVisible(Spec.K_MAP_ANNOTATIONS),"base labels default to native visibility");
-        annotationUpdate.invoke(TmapAnnotations.INSTANCE,render,true);
-        check(render.calls==0,"default-on never forces a native label write");
-        for(int i=0;i<20;i++){
-            cfg(values,Spec.K_MAP_ANNOTATIONS,false);annotationUpdate.invoke(TmapAnnotations.INSTANCE,render,true);
-            check(!render.labels&&render.roads,"hide annotations without deleting the actual road layer");
-            int before=render.calls;annotationUpdate.invoke(TmapAnnotations.INSTANCE,render,true);
-            check(render.calls==before,"steady home refresh does not repeat native writes");
-            RenderChain all=new RenderChain(render,65535,true);
-            annotationRequest.invoke(TmapAnnotations.INSTANCE,all,render,65535,true);
-            check(all.calls==1&&!render.labels&&render.roads,"ALL preserves original call and masks ONLY annotations");
-            annotationUpdate.invoke(TmapAnnotations.INSTANCE,render,false);
-            check(render.labels&&render.roads,"leaving home restores labels for search/navigation");
-            annotationUpdate.invoke(TmapAnnotations.INSTANCE,render,true);
-            RenderChain off=new RenderChain(render,8,false);
-            annotationRequest.invoke(TmapAnnotations.INSTANCE,off,render,8,false);
-            cfg(values,Spec.K_MAP_ANNOTATIONS,true);annotationUpdate.invoke(TmapAnnotations.INSTANCE,render,true);
-            check(!render.labels,"native false request is never replaced with an invented true");
-            RenderChain on=new RenderChain(render,8,true);
-            annotationRequest.invoke(TmapAnnotations.INSTANCE,on,render,8,true);
-            check(render.labels,"new native true request passes normally after re-enable");
+        Spec.Cat layer=null;
+        for(Spec.Cat cat:Spec.cats())if(cat.id==Spec.CAT_MAP)layer=cat;
+        check(layer!=null&&layer.subtitle.contains("路名")&&layer.subtitle.contains("地名"),"settings promise label preservation");
+        Set<String> seen=new HashSet<>();
+        for(Spec.Row r:layer.rows) {
+            if(Spec.K_MAP_ANNOTATIONS.equals(r.key))check(r.master&&!r.title.contains("路名"),"POI-only master");
+            if(Arrays.asList(TmapPoiStyles.KEYS).contains(r.key))check(seen.add(r.key)&&!r.master,"one independent switch per category");
         }
-        cfg(values,Spec.K_MAP_ANNOTATIONS,false);annotationUpdate.invoke(TmapAnnotations.INSTANCE,render,false);
-        check(render.labels,"disabled home setting cannot hide labels on a non-home renderer");
+        check(seen.size()==TmapPoiStyles.KEYS.length,"settings expose all classified point families");
+        for(int i=0;i<20;i++){
+            cfg(values,Spec.K_MAP_ANNOTATIONS,false);
+            check(TmapPoiCategories.hiddenMask()==TmapPoiStyles.ALL,"master hides only business styles");
+            for(String key:TmapPoiStyles.KEYS) {
+                check(!Spec.effectiveVisible(key,Spec.HOOK_READ),"master takes effect in status count");
+                check(App.read(key),"individual choices preserved while master off");
+            }
+            for(String key:TmapPoi.keys)check(Spec.effectiveVisible(key,Spec.HOOK_READ),"independent layer survives POI master");
+            cfg(values,Spec.K_MAP_ANNOTATIONS,true);
+            check(TmapPoiCategories.hiddenMask()==0,"restoring the master restores per-category choices");
+        }
         System.out.println("PASS TmapPanelLayoutTest checks="+checks);
-    }
-    public static final class NativeRender {
-        boolean labels=true,roads=true;int calls;
-        public void setContentVisible(int type,boolean value){calls++;if((type&8)!=0)labels=value;if((type&1)!=0)roads=value;}
-    }
-    public static final class RenderChain implements XposedInterface.Chain {
-        final NativeRender target;final Object[] args;int calls;
-        RenderChain(NativeRender r,int type,boolean value){target=r;args=new Object[]{type,value};}
-        public Executable getExecutable(){return null;}
-        public Object getThisObject(){return target;}
-        public List<Object> getArgs(){return Arrays.asList(args);}
-        public Object getArg(int i){return args[i];}
-        public Object proceed(){calls++;target.setContentVisible((Integer)args[0],(Boolean)args[1]);return null;}
-        public Object proceed(Object[] a){throw new AssertionError("original mask must be preserved");}
-        public Object proceedWith(Object target){return proceed();}
-        public Object proceedWith(Object target,Object[] a){return proceed(a);}
     }
     public static final class NativeControls {
         final View toolbar,locate; boolean home=true;

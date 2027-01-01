@@ -35,15 +35,7 @@ class TmapPanel private constructor() {
             val out = ArrayList<PanelTypes.Group>(cats.size)
             for (cat in cats) {
                 val isSpecial = cat.id == Spec.CAT_DIAG
-                val items = ArrayList<PanelTypes.Item>(cat.rows.size + (if (isSpecial) 1 else 0))
-                if (isSpecial) {
-                    items.add(
-                        PanelTypes.Item(
-                            FloatingConfig.K_FLOAT_ENABLED, "悬浮窗入口（悬浮球）",
-                            "打开显示可拖动悬浮球；关闭后彻底移除悬浮层，可随时点击地图右上角工具栏底部的净化图标重新打开本面板。"
-                        )
-                    )
-                }
+                val items = ArrayList<PanelTypes.Item>(cat.rows.size)
                 for (row in cat.rows) {
                     items.add(PanelTypes.Item(row.key, row.title, row.note,
                             row.key == AppSlimmer.K_SLIM_AUTO, false))
@@ -96,7 +88,10 @@ class TmapPanel private constructor() {
         @JvmStatic
         fun write(key: String, value: Boolean): Boolean {
             return try {
-                TmapApp.write(key, value)
+                val saved = TmapApp.write(key, value)
+                // Embedded writes already notify through Cfg.write.
+                if (saved && !org.navkit.tgeo.Cfg.embedded()) apply(key)
+                saved
             } catch (ignored: Throwable) {
                 false
             }
@@ -107,10 +102,7 @@ class TmapPanel private constructor() {
             org.navkit.tgeo.Cfg.invalidate()
         }
 
-        /**
-         * Nothing to push: 腾讯 applies these switches when the affected view is built
-         * (底栏 / 工具宫格 / 我的页都在重新进入页面时重建)，改动后重开腾讯地图生效。
-         */
+        /** Re-apply the home style and refresh visible controls after a write. */
         @JvmStatic
         fun apply(key: String) {
             org.navkit.tgeo.MainHook.onConfigChanged(key)

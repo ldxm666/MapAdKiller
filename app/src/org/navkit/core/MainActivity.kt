@@ -2108,10 +2108,9 @@ class MainActivity : Activity() {
             }
             // 腾讯那一页同理（nk_tgeo_prefs）
             try {
-                val tp = s.getRemotePreferences(org.navkit.tgeo.Cfg.GROUP)
                 for (e in tmapSwitches.entries) {
                     val key = e.key
-                    val stored = tp.getBoolean(key,
+                    val stored = org.navkit.tgeo.App.read(key,
                             org.navkit.tgeo.Spec.defaultChecked(
                                     key, org.navkit.tgeo.Spec.APP_READ))
                     e.value.setChecked(if (tmapInvertKeys.contains(key)) !stored else stored, false)
@@ -2279,17 +2278,20 @@ class MainActivity : Activity() {
         amap.addAll(FeedCardConfig.LEGACY_KEYS)
         amap.add(LiveActivityConfig.K_LIVE_ACTIVITY_ENABLED)
         amap.add(LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM)
+        amap.add(LiveActivityConfig.KEY_ISLAND_STYLE)
         if (!embedded() || embeddedAmap()) schema[ConfigBackup.AMAP] = amap
         if (!embedded() || !embeddedAmap()) {
             val bmap: MutableSet<String> = LinkedHashSet(bmapSwitches.keys)
             bmap.add(LiveActivityConfig.K_LIVE_ACTIVITY_ENABLED)
             bmap.add(LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM)
+            bmap.add(LiveActivityConfig.KEY_ISLAND_STYLE)
             schema[ConfigBackup.BAIDU] = bmap
         }
         if (!embedded()) {
             val tmap: MutableSet<String> = LinkedHashSet(tmapSwitches.keys)
             tmap.add(LiveActivityConfig.K_LIVE_ACTIVITY_ENABLED)
             tmap.add(LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM)
+            tmap.add(LiveActivityConfig.KEY_ISLAND_STYLE)
             schema[ConfigBackup.TMAP] = tmap
         }
         if (!embedded()) schema[ConfigBackup.UI] = LinkedHashSet(java.util.Arrays.asList(App.K_HIDE_ICON))
@@ -3912,6 +3914,9 @@ class MainActivity : Activity() {
 
     private var liveActivitySwitch: GlassSwitch? = null
     private var liveActivityModeSub: TextView? = null
+    private var liveActivityStyleSub: TextView? = null
+    private var liveActivityStyleDesc: TextView? = null
+    private val liveActivityStylePills: MutableMap<Int, TextView> = LinkedHashMap()
     private var liveActivityCapsSub: TextView? = null
     private var nativeSenderRow: View? = null
     private var nativeSenderSub: TextView? = null
@@ -3958,6 +3963,93 @@ class MainActivity : Activity() {
         modeRow.addView(Icon(this, Icon.CHEVRON, skin!!.text3), fixed(skin!!, 16, 16))
         modeRow.setOnClickListener { showLiveActivityModeDialog() }
         card.addView(modeRow)
+
+        // 2b) 灵动岛视觉样式选择器（Root 三选一：接力 / 深午夜蓝 5 段卡 / 多段进度条；内置版二选一）
+        val styleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(
+                dp(HyperDesign.ROW_PAD.toFloat()),
+                dp(ROW_PAD_V_TALL.toFloat()),
+                dp(HyperDesign.ROW_PAD.toFloat()),
+                dp(ROW_PAD_V_TALL.toFloat())
+            )
+        }
+        val styleHead = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        styleHead.addView(
+            skin!!.rowTitle("灵动岛样式"),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        val styleSub = skin!!.caption("").apply {
+            setTextColor(skin!!.accent)
+        }
+        liveActivityStyleSub = styleSub
+        styleHead.addView(
+            styleSub,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+        styleRow.addView(styleHead, skin!!.matchWrap())
+
+        val styleStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val stripBg = GradientDrawable().apply {
+                setColor(cTrackOff())
+                cornerRadius = dp(12f).toFloat()
+            }
+            background = stripBg
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+        }
+        liveActivityStylePills.clear()
+        val styleChoices = if (embedded()) {
+            listOf(
+                LiveActivityConfig.STYLE_RELAY to "接力（推荐）",
+                LiveActivityConfig.STYLE_PROGRESS to "多段进度条"
+            )
+        } else {
+            listOf(
+                LiveActivityConfig.STYLE_RELAY to "接力（推荐）",
+                LiveActivityConfig.STYLE_MIDNIGHT_TIMELINE to "深午夜蓝 5 段卡",
+                LiveActivityConfig.STYLE_PROGRESS to "多段进度条"
+            )
+        }
+        for ((idx, pair) in styleChoices.withIndex()) {
+            val (styleId, pillLabel) = pair
+            val pill = TextView(this).apply {
+                text = pillLabel
+                textSize = 12.5f
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(dp(6), dp(8), dp(6), dp(8))
+                setOnClickListener {
+                    if (!LiveActivityConfig.writeIslandStyle(this@MainActivity, styleId)) {
+                        toast("样式未保存，请检查配置连接后重试")
+                        return@setOnClickListener
+                    }
+                    updateLiveActivityStyleSelector(styleId)
+                    refreshLiveActivityUi()
+                    toast("已切换灵动岛样式：${LiveActivityConfig.styleLabel(styleId)}")
+                }
+            }
+            UiKit.pressable(pill, 0.96f)
+            val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (idx > 0) leftMargin = dp(4)
+            }
+            styleStrip.addView(pill, lp)
+            liveActivityStylePills[styleId] = pill
+        }
+        styleRow.addView(styleStrip, withTop(skin!!, 8))
+
+        val styleDesc = skin!!.caption("").apply {
+            maxLines = 3
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        liveActivityStyleDesc = styleDesc
+        styleRow.addView(styleDesc, withTop(skin!!, 6))
+        card.addView(styleRow)
 
         if (!embedded() && android.os.Build.VERSION.SDK_INT >= 36) {
             val row = newCardRow(true)
@@ -4036,51 +4128,123 @@ class MainActivity : Activity() {
     }
 
     private fun showLiveActivityModeDialog() {
-        val labels = Array(5) { idx -> LiveActivityConfig.platformLabel(idx) }
-        val current = LiveActivityConfig.normalizePlatform(LiveActivityConfig.readPlatform(embeddedHost))
-        AlertDialog.Builder(this)
-            .setTitle("选择实况通知平台模式")
-            .setSingleChoiceItems(labels, current) { dlg, which ->
-                val ok = LiveActivityConfig.writePlatform(embeddedHost, which)
-                if (!ok) {
-                    toast("LSPosed 服务未连接，请稍后重试")
-                } else {
-                    refreshLiveActivityUi()
-                    toast("已切换为：${LiveActivityConfig.platformLabel(which)}")
-                }
-                dlg.dismiss()
+        LivePlatformSelector.show(this, dark, LiveActivityConfig.readPlatform(embeddedHost)) { mode ->
+            if (LiveActivityConfig.writePlatform(embeddedHost, mode)) {
+                refreshLiveActivityUi()
+            } else {
+                toast("LSPosed 服务未连接，请稍后重试")
             }
-            .setNegativeButton("取消", null)
-            .show()
+        }
+    }
+
+    private fun updateLiveActivityStyleSelector(activeStyle: Int) {
+        val norm = LiveActivityConfig.normalizeStyle(activeStyle)
+        val effective = if (embedded() && norm == LiveActivityConfig.STYLE_MIDNIGHT_TIMELINE) {
+            LiveActivityConfig.STYLE_RELAY
+        } else {
+            norm
+        }
+        liveActivityStyleSub?.text = LiveActivityConfig.styleLabel(effective)
+        liveActivityStyleDesc?.text = LiveActivityConfig.styleDescription(effective)
+        for ((styleId, pill) in liveActivityStylePills) {
+            val selected = styleId == effective
+            val pillBg = GradientDrawable().apply {
+                cornerRadius = dp(9.5f).toFloat()
+                if (selected) {
+                    setColor(
+                        if (styleId == LiveActivityConfig.STYLE_RELAY) {
+                            if (dark) 0xFF3E3060.toInt() else 0xFFECE4FF.toInt()
+                        } else {
+                            if (dark) HyperDesign.alpha(skin!!.accent, 0.28f) else skin!!.surface
+                        }
+                    )
+                    if (styleId == LiveActivityConfig.STYLE_RELAY) {
+                        setStroke(dp(1f), 0xFFC4ABFF.toInt())
+                    } else if (!dark) {
+                        setStroke(dp(1f), HyperDesign.alpha(skin!!.accent, 0.35f))
+                    }
+                } else {
+                    setColor(0x00000000)
+                }
+            }
+            pill.background = UiKit.ripple(cRipple(), pillBg, dp(9.5f).toFloat())
+            pill.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+            pill.setTextColor(
+                when {
+                    selected && styleId == LiveActivityConfig.STYLE_RELAY ->
+                        if (dark) 0xFFE5DAFF.toInt() else 0xFF4A2599.toInt()
+                    selected -> skin!!.accent
+                    else -> cTxS()
+                }
+            )
+        }
     }
 
     private fun refreshLiveActivityUi(extraStatus: String? = null) {
         try {
+            if (!embedded()) {
+                IslandCapability.registerPongReceiver(this)
+                IslandCapability.sendHookPing(this)
+            }
             val enabled = LiveActivityConfig.readEnabled(embeddedHost)
             liveActivitySwitch?.setChecked(enabled, false)
             val mode = LiveActivityConfig.normalizePlatform(LiveActivityConfig.readPlatform(embeddedHost))
             liveActivityModeSub?.text = LiveActivityConfig.platformLabel(mode)
+            val islandStyle = LiveActivityConfig.readIslandStyle(embeddedHost)
+            updateLiveActivityStyleSelector(islandStyle)
             val caps = LiveActivityPlatform.probeCapabilities(this, embeddedHost, mode)
-            val summary = if (extraStatus.isNullOrEmpty()) caps.summaryText() else "$extraStatus\n${caps.summaryText()}"
+            val capSnap = IslandCapability.probe(this, embeddedHost, embedded(), hostAuthorizedHyperOs = !embedded())
+            if (!embedded() && capSnap.vendor == IslandCapability.Vendor.COLOROS) {
+                LiveActivityConfig.writeColorOsSysUiHookBoot(this, capSnap.colorOsSystemUiHookActive)
+            }
+            val activeRoute = LiveActivityPlatform.resolveRouteFromSnapshot(capSnap, mode, hostAuthorizedHyperOs = !embedded())
+            val routeSummary = when (activeRoute) {
+                IslandCapability.RenderRoute.HYPEROS_CUSTOM_RV ->
+                    if (capSnap.hyperSystemUiHookActive) "超级岛自定义展开卡（SystemUI 钩子已就绪）"
+                    else "超级岛自定义展开卡（国际版原生通道）"
+                IslandCapability.RenderRoute.HYPEROS_TEMPLATE_V2 ->
+                    if (capSnap.vendor == IslandCapability.Vendor.HYPEROS && !embedded() && !capSnap.hyperSystemUiHookActive)
+                        "超级岛原生模板（勾选系统界面作用域可启用自定义大卡）"
+                    else "超级岛原生模板"
+                IslandCapability.RenderRoute.COLOROS_ROOT_FLUID_CLOUD ->
+                    if (capSnap.colorOsCustomViewReady) "ColorOS 流体云自定义卡片（SystemUI 钩子已就绪）"
+                    else "ColorOS 流体云增强通道（SystemUI 钩子已连接）"
+                IslandCapability.RenderRoute.ANDROID_LIVE_UPDATE ->
+                    "Android 原生实况"
+                IslandCapability.RenderRoute.NATIVE_CUSTOM_REMOTE_VIEWS ->
+                    "原生通知自定义卡片（无悬浮窗）"
+                IslandCapability.RenderRoute.STANDARD_RICH_NOTIFICATION ->
+                    "标准通知栏增强"
+                null -> "已关闭"
+            }
+            val summary = if (extraStatus.isNullOrEmpty()) {
+                if (enabled) routeSummary else "实况通知已关闭"
+            } else {
+                "$extraStatus\n$routeSummary"
+            }
             val native = caps.resolvedStrategy == LiveActivityPlatform.Strategy.ANDROID_NATIVE
             nativeSenderRow?.visibility = if (native) View.VISIBLE else View.GONE
             val relay = nativeSenderRow != null && native && LiveActivityConfig.moduleSender()
             nativeSenderSub?.text = nativeSenders[if (relay) 1 else 0]
-            if (nativeSenderRow != null && (!enabled || !relay) && nativeSenderSub?.tag == true)
+            val moduleActive = !embedded() && enabled && (relay ||
+                activeRoute == IslandCapability.RenderRoute.HYPEROS_CUSTOM_RV ||
+                activeRoute == IslandCapability.RenderRoute.COLOROS_ROOT_FLUID_CLOUD ||
+                activeRoute == IslandCapability.RenderRoute.NATIVE_CUSTOM_REMOTE_VIEWS)
+            if (!embedded() && (!enabled || !moduleActive) && nativeSenderSub?.tag == true)
                 ModuleLiveUpdate.cancelAll(this)
-            nativeSenderSub?.tag = enabled && relay
+            nativeSenderSub?.tag = moduleActive
             val nativeSurface = caps.nativeSurface
             liveActivityCapsSub?.text = if (nativeSurface != null && extraStatus.isNullOrEmpty()) {
                 when {
-                    nativeSenderRow != null && !relay -> "$nativeSurface · 使用地图通知。可切换为由模块发送。"
+                    nativeSenderRow != null && !relay -> "$nativeSurface · $routeSummary（可切换为由模块发送）"
                     !caps.nativePromotedSupported -> "$nativeSurface · 点此打开系统通知设置，允许实时动态。"
-                    else -> "$nativeSurface · 系统已允许实时动态。实际展示由当前系统决定。"
+                    else -> "$nativeSurface · $routeSummary"
                 }
             } else if (nativeSenderRow != null && native && extraStatus.isNullOrEmpty()) {
                 when {
-                    !relay -> "使用地图原通知，胶囊取决于地图的实时动态权限。"
-                    !caps.nativePromotedSupported -> "请在系统设置中允许模块发送通知和实时动态。"
-                    else -> "模块显示导航胶囊，点通知返回地图。地图的前台服务通知可能同时保留。"
+                    !relay -> "$routeSummary · 使用地图原通知，胶囊取决于地图的实时动态权限。"
+                    !caps.nativePromotedSupported -> "$routeSummary · 请在系统设置中允许模块发送通知和实时动态。"
+                    else -> "$routeSummary · 模块显示导航胶囊，点通知返回地图。"
                 }
             } else summary
         } catch (_: Throwable) {
@@ -4150,10 +4314,13 @@ class MainActivity : Activity() {
         try {
             val liveEnabled = LiveActivityConfig.readEnabled(embeddedHost)
             val liveMode = LiveActivityConfig.readPlatform(embeddedHost)
+            val liveStyle = LiveActivityConfig.readIslandStyle(embeddedHost)
             val caps = LiveActivityPlatform.probeCapabilities(ctx, embeddedHost, liveMode)
             sb.append("live_activity: enabled=").append(liveEnabled)
                 .append(" mode=").append(liveMode)
                 .append(" (").append(LiveActivityConfig.platformLabel(liveMode)).append(")")
+                .append(" style=").append(liveStyle)
+                .append(" (").append(LiveActivityConfig.styleLabel(liveStyle)).append(")")
                 .append(" | ").append(caps.summaryText()).append('\n')
         } catch (t: Throwable) {
             sb.append("live_activity: probe_err=").append(t.javaClass.simpleName).append('\n')
@@ -4318,8 +4485,9 @@ class MainActivity : Activity() {
             for ((k, v) in java.util.TreeMap(map)) {
                 if (k == "_defaults_applied" || k == "_defaults_rev" || k == "debug_log" ||
                     k == "mine_apply" ||
-                    k == "amap_fake_login" || k == LiveActivityConfig.K_LIVE_ACTIVITY_ENABLED ||
-                    k == LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM
+                    k == LiveActivityConfig.K_LIVE_ACTIVITY_ENABLED ||
+                    k == LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM ||
+                    k == LiveActivityConfig.KEY_ISLAND_STYLE
                 ) {
                     notable.add("$k=$v")
                 } else if (v is Boolean && !k.startsWith("tool_") && v != defaultOf(k)) {

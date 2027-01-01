@@ -81,6 +81,8 @@ object Config {
     const val K_TOOLS_VISIBLE = "ui_tools_visible"
     const val K_TOOLS_ALLOWLIST = "ui_tools_allowlist"
     const val K_FEED_WEATHER = "feed_weather"
+    const val K_FEED_DEALS = "feed_deals"
+    const val K_FEED_PLACE_TASK = "feed_place_task"
     /** One shared control for rankings, content and promotions; weather remains separate. */
     const val K_FEED_OTHER = "feed_other"
     const val K_FEED_SCENIC = "feed_scenic"
@@ -290,9 +292,6 @@ object Config {
     const val K_AMAP_FPS_ON = "amap_fps_on"
     const val K_AMAP_FPS_TARGET = "amap_fps_target"
     const val K_AMAP_BUILDING_ON = "amap_building_on"
-    // ── 本地伪登录态（按需开启，默认关闭，重启生效）────────────────────────────────
-    // amap_fake_login：未登录时伪造本地登录态 + 抑制登录页入口/预登录页拦截（真实登录透传）；关闭时不安装任何钩子。
-    const val K_AMAP_FAKE_LOGIN = "amap_fake_login"
     const val K_VOICE_CLASSIC = "voice_classic"
     const val K_LIGHT_RUNTIME = "light_runtime"
     // The map's default page is kept; removing it invalidates navigation return targets.
@@ -416,6 +415,8 @@ object Config {
         hot(K_TOOLS_ALLOWLIST)
         // 首页推荐画布（compact() 每次面板重建都判 5 个）
         hot(K_FEED_WEATHER)
+        hot(K_FEED_DEALS)
+        hot(K_FEED_PLACE_TASK)
         hot(K_FEED_OTHER)
         hot(K_FEED_BOARD)
         hot(K_FEED_CONTENT)
@@ -538,14 +539,14 @@ object Config {
                 || K_SUBPROC_LOTUSPOOL_OFF == key || K_SUBPROC_JOB_OFF == key
                 || K_TRACK_OFF == key) return false
         if (K_AMAP_FPS_ON == key || K_AMAP_BUILDING_ON == key || K_VOICE_CLASSIC == key) return false
-        // 高德本地伪登录态与地点详情顶部信息气泡均默认关闭：
-        if (K_AMAP_FAKE_LOGIN == key || K_HOME_MSG_BAR == key || K_POI_FIRST_BUBBLE == key) return false
+        if (K_HOME_MSG_BAR == key || K_POI_FIRST_BUBBLE == key) return false
         if (K_DEBUG_LOG == key || K_TOOLS_ALLOWLIST == key || K_MAP_POI == key
                 || K_TOOL_COLOR_ICON == key || K_PLACE_RECOMMEND == key) return false
         if (key == K_TAXI_ACTIVITY || key == K_TAXI_COUPON || key == K_TAXI_AD
                 || key == K_TAXI_OPERATION || key == K_TAXI_TASK
                 || key == K_TAXI_VIP || key == K_TAXI_MILEAGE) return false
-        if (key == K_TAXI_HOME_PROMOTION || key == K_PLACE_HOUSEKEEPER ||
+        if (key == K_FEED_DEALS || key == K_FEED_PLACE_TASK ||
+                key == K_TAXI_HOME_PROMOTION || key == K_PLACE_HOUSEKEEPER ||
                 key == K_ROUTE_SUBSCRIPTION || key == K_ROUTE_RED_PACKET) return false
         if (key != null && key.startsWith("tool_id_"))
             return key != AmapToolCatalog.FUEL_PROMOTION_KEY && key != "tool_id_544"

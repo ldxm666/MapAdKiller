@@ -18,8 +18,10 @@ import java.util.concurrent.Executors
 object TmapPoiCategories {
     private class State {
         var context = WeakReference<Context>(null)
-        var home = false
+        // A known non-home view vetoes a stale home style, and vice versa.
+        var home: Boolean? = null
         var scene: Int? = null
+        var sceneObserved = false
         var original: String? = null
         var applied: String? = null
         var enabled: Float? = null
@@ -85,10 +87,9 @@ object TmapPoiCategories {
                         val s = state(target)
                         synchronized(s) {
                             s.scene = scene
-                            // The style manager owns this SDK directly. MapBaseView
-                            // can attach before its scene-switch map is populated.
-                            // Bind here too, using the exact scene intent from DEX.
-                            if (scene != null) s.home = scene == 0 || scene == 36
+                            s.sceneObserved = true
+                            // Cancel pending home work before the native setter runs.
+                            ++s.generation
                             org.navkit.core.HostPrefs.hostContext()?.let {
                                 s.context = WeakReference(it.applicationContext ?: it)
                             }
@@ -101,23 +102,31 @@ object TmapPoiCategories {
             }, sdk, String::class.java, Integer.TYPE)
     }
 
-    @JvmStatic fun bind(sdk: Any, home: Boolean, context: Context) {
+    @JvmStatic fun bind(sdk: Any, home: Boolean, context: Context?) {
         val target = H.call(sdk, "getStylizationController") ?: return
         val s = state(target)
         val changed = synchronized(s) {
-            val changed = s.home != home || s.context.get() == null
+            val changed = s.home != home || (context != null && s.context.get() == null)
             s.home = home
-            s.context = WeakReference(context.applicationContext ?: context)
+            if (context != null) s.context = WeakReference(context.applicationContext ?: context)
             changed
         }
         if (changed) schedule(target, s)
     }
 
     @JvmStatic fun hiddenMask(): Int {
+        if (!Cfg.visible(Spec.K_MAP_ANNOTATIONS, true)) return TmapPoiStyles.ALL
         var mask = 0
         for (i in TmapPoiStyles.KEYS.indices)
             if (!Cfg.visible(TmapPoiStyles.KEYS[i], true)) mask = mask or (1 shl i)
         return mask
+    }
+
+    private fun homeStyle(s: State): Boolean {
+        // With no scene callback, the view must positively identify the home map.
+        // A callback with an unreadable state is ambiguous and stays native.
+        return if (s.sceneObserved) s.home != false && (s.scene == 0 || s.scene == 36)
+            else s.home == true
     }
 
     private fun schedule(target: Any, s: State) {
@@ -130,20 +139,26 @@ object TmapPoiCategories {
             original = s.original?.takeIf { it.isNotEmpty() } ?: run {
                 Diag.note("poi_categories", "waiting_native_style"); return
             }
-            context = s.context.get() ?: run {
-                Diag.note("poi_categories", "waiting_host_context"); return
-            }
-            val requested = hiddenMask()
-            mask = if (s.home && (s.scene == null || s.scene == 0 || s.scene == 36)) requested else 0
-            if (mask == 0 && s.applied == original) {
-                Diag.note("poi_categories", "native_unchanged requested=$requested home=${s.home} scene=${s.scene}")
+            mask = if (homeStyle(s)) hiddenMask() else 0
+            // Leaving home must not queue behind a potentially large style copy.
+            // Restoring a path never requires an Android context or disk access.
+            val available = s.context.get()
+            if (mask == 0 || available == null) {
+                if (s.applied != original) {
+                    if (Looper.myLooper() == main.looper) applyPath(target, s, original, 0)
+                    else main.post { synchronized(s) {
+                        if (s.generation == generation) applyPath(target, s, original, 0)
+                    } }
+                }
                 return
             }
+            context = available
         }
         val weak = WeakReference(target)
         worker.execute {
+            if (synchronized(s) { s.generation != generation }) return@execute
             val desired = try {
-                if (mask == 0) original else prepare(context, original, mask) ?: run {
+                prepare(context, original, mask) ?: run {
                     Diag.note("poi_categories", "unsupported_style_native_kept mask=$mask")
                     original
                 }
@@ -155,25 +170,29 @@ object TmapPoiCategories {
                 val controller = weak.get() ?: return@post
                 synchronized(s) {
                     if (s.generation != generation || s.original != original || s.applied == desired) return@post
-                    val setter = H.method(controller.javaClass, "setStylizationAssetPath", String::class.java) ?: return@post
-                    val parameter = H.method(controller.javaClass, "setStylizationParam", String::class.java, java.lang.Float.TYPE)
-                    val previous = applying.get()
-                    applying.set(true)
-                    try {
-                        setter.invoke(controller, desired)
-                        // Do not enable a style that Tencent disabled. Re-send only
-                        // an observed native intent so the SDK reloads its new path.
-                        s.enabled?.let { parameter?.invoke(controller, "enableStylizationConfig", it) }
-                        s.applied = desired
-                        Diag.note("poi_categories", if (desired == original) "native_restored" else "native_applied mask=$mask")
-                        if (Cfg.debug()) Cfg.log("TMPoiCategories mask=$mask applied=${desired != original}")
-                    } catch (error: Exception) {
-                        Diag.note("poi_categories", "apply_failed=${error.javaClass.simpleName}")
-                    } finally {
-                        if (previous == null) applying.remove() else applying.set(previous)
-                    }
+                    applyPath(controller, s, desired, mask)
                 }
             }
+        }
+    }
+
+    /** Main thread, synchronized on the controller state. */
+    private fun applyPath(controller: Any, s: State, desired: String, mask: Int) {
+        val setter = H.method(controller.javaClass, "setStylizationAssetPath", String::class.java) ?: return
+        val parameter = H.method(controller.javaClass, "setStylizationParam", String::class.java, java.lang.Float.TYPE)
+        val previous = applying.get()
+        applying.set(true)
+        try {
+            setter.invoke(controller, desired)
+            s.applied = desired
+            // Only repeat the host's observed value, including zero if it disabled stylization.
+            s.enabled?.let { parameter?.invoke(controller, "enableStylizationConfig", it) }
+            Diag.note("poi_categories", if (desired == s.original) "native_restored" else "native_applied mask=$mask")
+            if (Cfg.debug()) Cfg.log("TMPoiCategories mask=$mask applied=${desired != s.original}")
+        } catch (error: Exception) {
+            Diag.note("poi_categories", "apply_failed=${error.javaClass.simpleName}")
+        } finally {
+            if (previous == null) applying.remove() else applying.set(previous)
         }
     }
 

@@ -2,6 +2,7 @@ package org.navkit.core
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.provider.Settings
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.service.XposedService
 import java.util.concurrent.ConcurrentHashMap
@@ -54,6 +55,9 @@ class LiveActivityConfig private constructor() {
         const val K_LIVE_ACTIVITY_ENABLED = "live_activity_enabled"
         private const val K_MODULE_SENDER = "live_activity_module_sender"
         const val K_LIVE_ACTIVITY_PLATFORM = "live_activity_platform"
+        const val KEY_ISLAND_STYLE = "live_activity_island_style"
+        private const val K_COLOROS_SYSUI_BOOT = "sysui_coloros_boot_count"
+        private const val LOCAL_STYLE_PREFS = "nk_live_style_prefs"
 
         const val PLATFORM_AUTO = 0
         const val PLATFORM_HYPEROS = 1
@@ -64,6 +68,14 @@ class LiveActivityConfig private constructor() {
         const val MIN_PLATFORM = PLATFORM_AUTO
         const val MAX_PLATFORM = PLATFORM_OFF
         const val DEFAULT_PLATFORM = PLATFORM_AUTO
+
+        const val STYLE_RELAY = 0
+        const val STYLE_MIDNIGHT_TIMELINE = 1
+        const val STYLE_PROGRESS = 2
+
+        const val MIN_ISLAND_STYLE = STYLE_RELAY
+        const val MAX_ISLAND_STYLE = STYLE_PROGRESS
+        const val DEFAULT_ISLAND_STYLE = STYLE_RELAY
 
         const val THROTTLE_MS = 400L
 
@@ -84,9 +96,36 @@ class LiveActivityConfig private constructor() {
         @Volatile
         private var hostPrefs: SharedPreferences? = null
 
+        @Volatile
+        private var lastWrittenColorOsBoot: Int = Int.MIN_VALUE
+
+        @Volatile
+        private var cachedIslandStyle: Int = -1
+
         @JvmStatic
         fun normalizePlatform(mode: Int): Int {
             return if (mode in MIN_PLATFORM..MAX_PLATFORM) mode else DEFAULT_PLATFORM
+        }
+
+        @JvmStatic
+        fun normalizeStyle(raw: Int): Int {
+            return if (raw in MIN_ISLAND_STYLE..MAX_ISLAND_STYLE) raw else DEFAULT_ISLAND_STYLE
+        }
+
+        @JvmStatic
+        fun styleLabel(style: Int): String = when (normalizeStyle(style)) {
+            STYLE_RELAY -> "接力 · 薰衣草紫"
+            STYLE_MIDNIGHT_TIMELINE -> "深午夜蓝 · 5 段全览卡"
+            STYLE_PROGRESS -> "多段进度条"
+            else -> "接力 · 薰衣草紫"
+        }
+
+        @JvmStatic
+        fun styleDescription(style: Int): String = when (normalizeStyle(style)) {
+            STYLE_RELAY -> "推荐默认 · 紫色路线牌 + 下一步换乘或转向预告（小米 14-2 / Android 16 / ColorOS）"
+            STYLE_MIDNIGHT_TIMELINE -> "Root 自定义大卡 · 深午夜蓝渐变 + 5 段全览进度轨（需系统界面作用域）"
+            STYLE_PROGRESS -> "Android 16 多段进度条 · 2:1 载具胶囊与阶段彩轨"
+            else -> "推荐默认 · 紫色路线牌 + 下一步换乘或转向预告"
         }
 
         @JvmStatic
@@ -140,6 +179,7 @@ class LiveActivityConfig private constructor() {
             }
             if (resolved != null) {
                 hostPrefs = resolved
+                cachedIslandStyle = -1
             }
             return resolved
         }
@@ -238,6 +278,158 @@ class LiveActivityConfig private constructor() {
             return platformMode()
         }
 
+        /**
+         * Active island visual style (`STYLE_RELAY = 0`, `STYLE_MIDNIGHT_TIMELINE = 1`,
+         * `STYLE_PROGRESS = 2`), clamped to `0..2` and defaulting to `STYLE_RELAY = 0`.
+         */
+        @JvmStatic
+        fun islandStyle(): Int {
+            val sp = currentHostPrefs()
+            if (sp != null) {
+                return readStyleInt(sp)
+            }
+            if (hostEmbedded) {
+                val group = prefGroupForPkg(hostPkg, true)
+                if (group != null) {
+                    val early = HostPrefs.readEarlyLocal(group)
+                    coerceStyle(early[KEY_ISLAND_STYLE])?.let { return it }
+                }
+            }
+            return readIslandStyle(hostPkg)
+        }
+
+        @JvmStatic
+        @JvmOverloads
+        fun readIslandStyle(pkg: String? = null): Int {
+            val sp = resolveWritablePrefs(pkg)
+            if (sp != null && sp.contains(KEY_ISLAND_STYLE)) {
+                return readStyleInt(sp)
+            }
+            val svc: XposedService? = App.service()
+            if (svc != null) {
+                val groups = if (pkg != null) listOfNotNull(remoteGroupForPkg(pkg)) else allRemoteGroups().toList()
+                for (g in groups) {
+                    try {
+                        val rp = svc.getRemotePreferences(g)
+                        if (rp.contains(KEY_ISLAND_STYLE)) {
+                            return readStyleInt(rp)
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            val cached = cachedIslandStyle
+            if (cached in MIN_ISLAND_STYLE..MAX_ISLAND_STYLE) {
+                return cached
+            }
+            val localCtx = HostPrefs.hostContext() ?: App.ctx()
+            if (localCtx != null) {
+                try {
+                    val local = localCtx.getSharedPreferences(LOCAL_STYLE_PREFS, Context.MODE_PRIVATE)
+                    if (local != null && local.contains(KEY_ISLAND_STYLE)) {
+                        return readStyleInt(local)
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            return DEFAULT_ISLAND_STYLE
+        }
+
+        /**
+         * Persist the user-selected island style to `RemotePreferences` (Root module mode) or
+         * `HostPrefs` / local `SharedPreferences` (Non-Root embedded / standalone mode) and
+         * immediately refresh in-memory config state.
+         */
+        @JvmStatic
+        fun writeIslandStyle(context: Context, style: Int): Boolean {
+            val norm = normalizeStyle(style)
+            val appCtx = context.applicationContext ?: context
+            val pkg = appCtx.packageName
+            val isEmbedded = App.embedded() || (EmbeddedSettingsPolicy.isHostPackage(pkg) && App.service() == null)
+            var wrote = false
+
+            if (isEmbedded) {
+                val group = prefGroupForPkg(pkg, true)
+                if (group != null) {
+                    val local = HostPrefs.local(group) ?: try {
+                        appCtx.getSharedPreferences(group, Context.MODE_PRIVATE)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (local != null) {
+                        try {
+                            if (local.edit().putInt(KEY_ISLAND_STYLE, norm).commit()) {
+                                hostPrefs = local
+                                wrote = true
+                            }
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            } else {
+                val svc = App.service()
+                if (svc != null) {
+                    for (group in allRemoteGroups()) {
+                        try {
+                            if (svc.getRemotePreferences(group).edit().putInt(KEY_ISLAND_STYLE, norm).commit()) {
+                                wrote = true
+                            }
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+                val activeHost = hostPrefs
+                if (activeHost != null) {
+                    try {
+                        if (activeHost.edit().putInt(KEY_ISLAND_STYLE, norm).commit()) {
+                            wrote = true
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+
+            // A local preview must not hide a failed write to the map's own preferences.
+            if (!isEmbedded && (wrote || App.service() == null)) {
+                val saved = runCatching {
+                    appCtx.getSharedPreferences(LOCAL_STYLE_PREFS, Context.MODE_PRIVATE)
+                        .edit().putInt(KEY_ISLAND_STYLE, norm).commit()
+                }.getOrDefault(false)
+                wrote = wrote || saved
+            }
+            if (wrote) cachedIslandStyle = norm
+            return wrote
+        }
+
+        @JvmStatic
+        fun readStyleInt(sp: SharedPreferences): Int {
+            try {
+                if (sp.contains(KEY_ISLAND_STYLE)) {
+                    val all = try { sp.all } catch (_: Throwable) { null }
+                    if (all != null && all.containsKey(KEY_ISLAND_STYLE)) {
+                        coerceStyle(all[KEY_ISLAND_STYLE])?.let { return it }
+                    }
+                    return normalizeStyle(sp.getInt(KEY_ISLAND_STYLE, DEFAULT_ISLAND_STYLE))
+                }
+            } catch (_: Throwable) {
+                try {
+                    val s = sp.getString(KEY_ISLAND_STYLE, null)
+                    coerceStyle(s)?.let { return it }
+                } catch (_: Throwable) {
+                }
+            }
+            return DEFAULT_ISLAND_STYLE
+        }
+
+        private fun coerceStyle(raw: Any?): Int? = when (raw) {
+            is Int -> normalizeStyle(raw)
+            is Long -> normalizeStyle(raw.toInt())
+            is Short -> normalizeStyle(raw.toInt())
+            is Byte -> normalizeStyle(raw.toInt())
+            is String -> raw.trim().toIntOrNull()?.let { normalizeStyle(it) }
+            else -> null
+        }
+
         // ── Module UI / FloatingPanel Read & Write Helpers (for M4) ──────────────────────
 
         @JvmStatic
@@ -300,6 +492,94 @@ class LiveActivityConfig private constructor() {
                 PLATFORM_ANDROID_NATIVE -> true
                 PLATFORM_AUTO -> LiveActivityPlatform.resolveStrategy(HostPrefs.hostContext(), mode) ==
                     LiveActivityPlatform.Strategy.ANDROID_NATIVE
+                else -> false
+            }
+        }
+
+        @JvmStatic
+        fun currentBootCount(context: Context?): Int {
+            if (context == null) return -1
+            return try {
+                Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+            } catch (_: Throwable) {
+                -1
+            }
+        }
+
+        /**
+         * Persist boot-scoped ColorOS SystemUI hook confirmation from the module process
+         * into RemotePreferences so map host processes know to relay cards without stale
+         * cross-reboot state.
+         */
+        @JvmStatic
+        fun writeColorOsSysUiHookBoot(context: Context?, active: Boolean): Boolean {
+            if (App.embedded()) return false
+            val targetValue = if (active) currentBootCount(context).takeIf { it > 0 } ?: -1 else -1
+            if (targetValue == lastWrittenColorOsBoot) return true
+            val svc = App.service() ?: return false
+            var anyOk = false
+            for (group in allRemoteGroups()) {
+                try {
+                    if (svc.getRemotePreferences(group).edit().putInt(K_COLOROS_SYSUI_BOOT, targetValue).commit()) {
+                        anyOk = true
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            if (anyOk) lastWrittenColorOsBoot = targetValue
+            return anyOk
+        }
+
+        /** True when the module process confirmed ColorOS SystemUI hook active in the current boot. */
+        @JvmStatic
+        fun isColorOsSysUiHookConfirmed(context: Context?): Boolean {
+            if (hostEmbedded || context == null) return false
+            val boot = currentBootCount(context)
+            if (boot <= 0) return false
+            val sp = currentHostPrefs() ?: try {
+                App.service()?.getRemotePreferences(GROUP_AMAP_REMOTE)
+            } catch (_: Throwable) {
+                null
+            } ?: return false
+            return try {
+                sp.getInt(K_COLOROS_SYSUI_BOOT, -1) == boot
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        /**
+         * True when the host process should relay navigation snapshots to the standalone
+         * module process (`ModuleLiveUpdate`):
+         * - Opt-in Android 16+ native module sender (`nativeSenderActive()`), OR
+         * - Root SystemUI custom-island routes (`HYPEROS_CUSTOM_RV`, `COLOROS_ROOT_FLUID_CLOUD`), OR
+         * - Generic Android 8–15 standalone custom RemoteViews (`NATIVE_CUSTOM_REMOTE_VIEWS`)
+         *   where the module owns the XML card layouts and cross-map arbiter.
+         */
+        @JvmStatic
+        @JvmOverloads
+        fun moduleRelayActive(context: Context? = HostPrefs.hostContext()): Boolean {
+            if (hostEmbedded || !isEnabled()) return false
+            val mode = platformMode()
+            if (mode == PLATFORM_OFF) return false
+            if (nativeSenderActive()) return true
+            if (context == null) return false
+            if ((mode == PLATFORM_AUTO && LiveActivityPlatform.isOppoColorOs()) || mode == PLATFORM_COLOROS) {
+                if (isColorOsSysUiHookConfirmed(context)) return true
+            }
+            val route = LiveActivityPlatform.resolveRouteWithMode(
+                context = context,
+                targetPkg = hostPkg,
+                overrideMode = mode,
+                isEmbedded = false,
+                hostAuthorizedHyperOs = true
+            )
+            return when (route) {
+                IslandCapability.RenderRoute.HYPEROS_CUSTOM_RV,
+                IslandCapability.RenderRoute.COLOROS_ROOT_FLUID_CLOUD -> true
+                IslandCapability.RenderRoute.NATIVE_CUSTOM_REMOTE_VIEWS ->
+                    moduleSender() ||
+                        LiveActivityPlatform.resolveStrategy(context, mode, false) == LiveActivityPlatform.Strategy.NONE
                 else -> false
             }
         }

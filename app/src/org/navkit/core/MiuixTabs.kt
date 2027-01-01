@@ -11,12 +11,12 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /** View-based miuix TabRow. The indicator is drawn below labels, never elevated. */
-class MiuixTabs(context: Context, private val dark: Boolean) : LinearLayout(context) {
+class MiuixTabs(context: Context, private val dark: Boolean, private val accent: Int? = null) : LinearLayout(context) {
     fun interface OnSelect { fun select(index: Int) }
 
     private val skin = Skin(context, dark)
     private val design = HyperDesign.of(dark)
-    private val indicator = SquircleDrawable(design.surfaceContainer, skin.dp(HyperDesign.R_CONTROL).toFloat())
+    private val indicator = SquircleDrawable(accent?.let { HyperDesign.alpha(it, 0.15f) } ?: design.surfaceContainer, skin.dp(HyperDesign.R_CONTROL).toFloat())
     private var position = 0f
     private var indicatorWidth = 0
     private var selectedIndex = 0
@@ -31,7 +31,7 @@ class MiuixTabs(context: Context, private val dark: Boolean) : LinearLayout(cont
         gravity = Gravity.CENTER_VERTICAL
         setWillNotDraw(false)
         setPadding(skin.dp(4f), skin.dp(4f), skin.dp(4f), skin.dp(4f))
-        background = skin.solid(design.surface, HyperDesign.R_CONTROL + 4f)
+        if (accent == null) background = skin.solid(design.surface, HyperDesign.R_CONTROL + 4f)
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
     }
 
@@ -74,7 +74,7 @@ class MiuixTabs(context: Context, private val dark: Boolean) : LinearLayout(cont
         for (i in 0 until childCount) {
             val chip = getChildAt(i) as TextView
             chip.isSelected = i == index
-            chip.setTextColor(if (i == index) skin.text else skin.text2)
+            chip.setTextColor(if (i == index) (accent ?: skin.text) else skin.text2)
             chip.typeface = if (i == index) Skin.MEDIUM else Skin.REGULAR
         }
         val child = getChildAt(index)

@@ -68,10 +68,39 @@ public class AmapCardRulesTest {
         taxiOnly.values.put(Config.K_TAXI_HOME_PROMOTION,false);
         check(AmapCardRules.visible(new JSONObject().put("cardName","taxiQS"),taxiOnly)&&!AmapCardRules.visible(mixed,taxiOnly),"taxi service survives when coupon is hidden");
         sequenceRegression();
+        homeTiles();
         scopeRegression();
         System.out.println("PASS AmapCardRulesTest checks="+checks);
     }
     public static class Scene {public String i;}
+    static void homeTiles() throws Exception {
+        JSONObject goods = new JSONObject().put("dataType","recommendCard")
+            .put("data",new JSONObject().put("header",new JSONObject().put("subTitle","低价抢先囤"))
+            .put("goodsList",new JSONArray().put(new JSONObject().put("price",7.9))));
+        JSONObject task = new JSONObject().put("cardName","activityCard").put("data",new JSONObject()
+            .put("title","你熟悉该区域，帮忙确认一下地点").put("button",new JSONObject().put("text","去看看")));
+        JSONObject tool = new JSONObject().put("id",544).put("name","超划算").put("subTitle","低价抢先囤");
+        JSONObject other = new JSONObject().put("title","我的活动").put("btnText","去看看");
+        JSONObject weather = new JSONObject().put("dataType","hourlyWeather");
+        check(AmapCardRules.key(tool)==null && AmapCardRules.key(other)==null,"tool and unrelated CTA preserved");
+        check(AmapCardRules.key(new JSONObject().put("name","超划算"))==null,"brand alone is insufficient");
+        check(!Config.defaultVisible(Config.K_FEED_DEALS) && !Config.defaultVisible(Config.K_FEED_PLACE_TASK),"new tiles default hidden");
+        for(int bits=0;bits<4;bits++) {
+            Options s=new Options();
+            s.values.put(Config.K_FEED_CONTENT,false);s.values.put(Config.K_FEED_FESTIVAL,false);
+            s.values.put(Config.K_FEED_DEALS,(bits&1)!=0);s.values.put(Config.K_FEED_PLACE_TASK,(bits&2)!=0);
+            String raw=new JSONObject().put("data",new JSONObject().put("cardList",
+                new JSONArray().put(goods).put(task).put(tool).put(other).put(weather)).put("mapBizList",new JSONArray())).toString();
+            JSONArray kept=new JSONObject(AmapCardRules.cached(raw,s)).getJSONObject("data").getJSONArray("cardList");
+            check(kept.length()==3+Integer.bitCount(bits),"four independent QS combinations");
+            for(int i=0;i<2;i++){
+                JSONObject item=i==0?goods:task;
+                JSONObject frame=new JSONObject().put("component",item).put("seq",8);
+                check(AmapData.stream(frame,s).getJSONObject("component").has("data")==((bits&(1<<i))!=0),"stream tile isolation");
+            }
+            check(raw.equals(AmapData.response("/other",raw,s)),"non-home page unaffected");
+        }
+    }
     static void scopeRegression()throws Exception{
         Scene session=new Scene();java.lang.reflect.Field scene=Scene.class.getField("i");
         java.lang.reflect.Field cache=AmapProtocolHooks.class.getDeclaredField("sessions");cache.setAccessible(true);

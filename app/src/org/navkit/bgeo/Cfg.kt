@@ -269,6 +269,7 @@ class Cfg private constructor() {
         /** Runs in the host for both local edits and framework remote notifications. */
         private fun refreshViews(key: String?) {
             BaiduMineCards.refresh(key)
+            if (key == null || key == Spec.K_SEARCH_CATEGORIES || key == Spec.K_SEARCH_VOICE) BaiduSearchEntries.refresh(key)
             if (key == null || key == Spec.K_TOOLS || key.startsWith(Spec.K_TOOL)) BaiduToolGrid.refresh()
             if (key == null || key == Spec.K_HC || Spec.isCommuteChild(key)) BaiduCommute.refresh()
         }

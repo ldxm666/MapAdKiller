@@ -1,7 +1,7 @@
 {
   "_app": "org.navkit.geoassist",
   "_ver": 2,
-  "_rev": 8,
+  "_rev": 9,
   "groups": {
     "nk_amap_prefs": {
       "alimama_splash_off": true,
@@ -14,6 +14,8 @@
       "poi_first_bubble": false,
       "place_housekeeper": false,
       "taxi_home_promotion": false,
+      "feed_deals": false,
+      "feed_place_task": false,
       "route_subscription_card": false,
       "route_red_packet_card": false,
       "cruise_force_off": false,
@@ -234,6 +236,8 @@
       "tool_红包卡券": false,
       "map_poi": false,
       "search_chips": false,
+      "search_categories": true,
+      "search_voice": true,
       "poi_hotel_info": false,
       "debug_log": null
     },
@@ -263,6 +267,16 @@
       "ui_poi_medical": true,
       "ui_poi_education": true,
       "ui_poi_transport": true,
+      "ui_poi_metro": null,
+      "ui_poi_bus": null,
+      "ui_poi_parking": null,
+      "ui_poi_fuel": null,
+      "ui_poi_charging": null,
+      "ui_poi_auto": null,
+      "ui_poi_entertainment": null,
+      "ui_poi_sports": null,
+      "ui_poi_office": null,
+      "ui_poi_restroom": null,
       "ui_poi_hotel": true,
       "ui_poi_leisure": true,
       "ui_poi_finance": true,

@@ -72,6 +72,13 @@ class HomeClean private constructor() {
                 titles = setOf("陪伴团团", "解锁语音"),
                 distinctSectionLabels = setOf("开始导航", "沿途搜", "驾车", "智能推荐")
             ) { false },
+            org.navkit.core.VisibleCardFilter.Rule("baidu_route_welfare",
+                titles = setOf("出行福利"),
+                distinctSectionLabels = setOf("开始导航", "沿途搜", "驾车", "步行", "骑行", "公交", "返回", "更多")
+            ) {
+                val root = sAct?.window?.decorView
+                Anchors.find(root, "route_scene_container", 0)?.isShown != true
+            },
             log = H::log
         )
 
@@ -727,6 +734,8 @@ class HomeClean private constructor() {
                     return byId
                 }
                 // ② 文案兜底（旧路径）—— 只在 id 被改名时才会走到这里。
+                // 搜索页有独立的分类图标开关，不能由首页的同名文案规则控制。
+                if (Anchors.find(decor, "newNaJinGangContainer", 0) != null) return 0
                 val row = findAnchorContainer(decor, SEARCH_CHIP_WORDS, 0, 140)
                 if (row == null) return 0
                 val dirty = java.util.ArrayList<ViewGroup>()

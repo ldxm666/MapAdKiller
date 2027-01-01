@@ -14,6 +14,11 @@ public final class BaiduConfigRefreshTest {
     private static void check(boolean ok,String label){checks++;if(!ok)throw new AssertionError(label);}
     private static void set(Class<?> cls,String name,Object value)throws Exception{Field f=cls.getDeclaredField(name);f.setAccessible(true);f.set(null,value);}
     public static final class Tools { public int binds;public void updateView(){binds++;} }
+    public static final class VoiceBar extends View {
+        public int closes;
+        public VoiceBar(Context c) { super(c); }
+        public void closePopupWindow() { closes++; }
+    }
     public static void main(String[] ignored)throws Exception{
         if(Looper.getMainLooper()==null)Looper.prepareMainLooper();
         Class<?> at=Class.forName("android.app.ActivityThread");
@@ -72,6 +77,28 @@ public final class BaiduConfigRefreshTest {
         check(!BaiduHooks.toolItemVisible("足迹")&&!BaiduHooks.toolItemVisible("全民共建"),"unset default-off More items stay hidden");
         check(BaiduHooks.toolItemVisible("IP广场"),"unset default-on tool remains visible");
         check(!Spec.defaultVisible(Spec.K_MINE_SKIN_PROMOTION),"mine_skin_promotion defaults false");
+        BaiduSearchEntries entries=BaiduSearchEntries.INSTANCE;
+        android.widget.LinearLayout header=new android.widget.LinearLayout(c);
+        View categories=new View(c), addresses=new View(c);
+        header.addView(categories);header.addView(addresses);
+        VoiceBar voice=new VoiceBar(c);
+        entries.bindCategories(categories);
+        check(categories.getVisibility()==View.VISIBLE && entries.showVoice(voice),"search entries default visible");
+        values.put(Spec.K_SEARCH_CHIPS,false);Cfg.invalidate(Spec.K_SEARCH_CHIPS);
+        check(categories.getVisibility()==View.VISIBLE && entries.showVoice(voice),"home chips independent of search");
+        values.put(Spec.K_SEARCH_CATEGORIES,false);listener.onSharedPreferenceChanged(prefs,Spec.K_SEARCH_CATEGORIES);
+        check(categories.getVisibility()==View.GONE && addresses.getVisibility()==View.VISIBLE,"category row alone hidden");
+        check(entries.showVoice(voice) && voice.closes==0,"category toggle leaves voice popup alone");
+        values.put(Spec.K_SEARCH_VOICE,false);Cfg.invalidate(Spec.K_SEARCH_VOICE);
+        check(voice.closes==1 && !entries.showVoice(voice),"hide existing voice and suppress next popup");
+        values.put(Spec.K_SEARCH_CATEGORIES,true);Cfg.invalidate(Spec.K_SEARCH_CATEGORIES);
+        check(categories.getVisibility()==View.VISIBLE && !entries.showVoice(voice),"category can return independently");
+        values.put(Spec.K_SEARCH_VOICE,true);listener.onSharedPreferenceChanged(prefs,Spec.K_SEARCH_VOICE);
+        check(entries.showVoice(voice) && !Cfg.visible(Spec.K_SEARCH_CHIPS),"voice can return with home chips disabled");
+        categories.setVisibility(View.INVISIBLE);
+        values.put(Spec.K_SEARCH_CATEGORIES,false);Cfg.invalidate(Spec.K_SEARCH_CATEGORIES);
+        values.put(Spec.K_SEARCH_CATEGORIES,true);Cfg.invalidate(Spec.K_SEARCH_CATEGORIES);
+        check(categories.getVisibility()==View.INVISIBLE,"restore native hidden state");
         System.out.println("BaiduConfigRefreshTest: "+checks+" assertions passed");
     }
 }

@@ -12,6 +12,7 @@ enum class NavMode(@JvmField val label: String) {
     DRIVING("驾车"),
     WALKING("步行"),
     CYCLING("骑行"),
+    EBIKE("电动车"),
     BUS("公交"),
     METRO("地铁"),
     MIXED("换乘出行"),
@@ -20,6 +21,15 @@ enum class NavMode(@JvmField val label: String) {
     SHARE("位置共享"),
     UNKNOWN("导航")
 }
+
+/** One observed leg of a journey. The label may contain a line name or walking distance. */
+data class NavigationLeg @JvmOverloads constructor(
+    @JvmField val mode: NavMode,
+    @JvmField val label: String = ""
+)
+
+/** Both values use elapsedRealtimeNanos, shared by processes since boot. A refresh changes neither. */
+internal data class NavigationSession(val id: Long, val activatedAt: Long)
 
 /**
  * Stage of a bus, metro, or mixed multi-modal trip.
@@ -73,7 +83,10 @@ data class NavigationTelemetry @JvmOverloads constructor(
     @JvmField val sourceKind: String = "vendor_sdk",
     @JvmField val timestampMs: Long = 0L,
     @JvmField val signalDirection: String = "",
-    @JvmField val followingTurn: String = ""
+    @JvmField val followingTurn: String = "",
+    @JvmField val legs: List<NavigationLeg> = emptyList(),
+    @JvmField val currentLeg: Int = -1,
+    @JvmField val sessionId: Long = 0L
 ) {
     fun hasActionableContent(): Boolean {
         return maneuver.isNotEmpty() ||
@@ -92,7 +105,23 @@ data class NavigationTelemetry @JvmOverloads constructor(
             arrivalCountdownText.isNotEmpty() ||
             alightingReminder ||
             transferGuidance.isNotEmpty() ||
-            stage != TransitStage.NONE
+            stage != TransitStage.NONE || currentLeg in legs.indices
+    }
+
+    /** True when concrete guidance (turn, step, road, or transit stage) is present, not bare ETA/summary. */
+    fun hasRichGuidance(): Boolean {
+        return maneuver.isNotEmpty() ||
+            nextStepDistance.isNotEmpty() ||
+            nextRoadName.isNotEmpty() ||
+            stage != TransitStage.NONE ||
+            lineName.isNotEmpty() ||
+            nextStop.isNotEmpty() ||
+            targetStop.isNotEmpty() ||
+            remainingStops >= 0 ||
+            arrivalCountdownText.isNotEmpty() ||
+            alightingReminder ||
+            transferGuidance.isNotEmpty() ||
+            currentLeg in legs.indices
     }
 }
 
@@ -116,9 +145,63 @@ class NavigationTelemetryHub private constructor() {
     companion object {
         const val DEFAULT_TTL_MS = 15_000L
         const val STAGE_GUARD_STALE_MS = 30_000L
+        const val STATIONARY_HOLD_MS = 120_000L
 
         private val store = ConcurrentHashMap<String, NavigationTelemetry>()
         private val storeLock = Any()
+        private val sessions = HashMap<String, NavigationSession>()
+        private var lastActivation = 0L
+
+        private fun newSession(): NavigationSession {
+            val event = maxOf(SystemClock.elapsedRealtimeNanos(), lastActivation + 1L)
+            lastActivation = event
+            return NavigationSession(event, event)
+        }
+
+        internal fun session(pkg: String): NavigationSession = synchronized(storeLock) {
+            sessions.getOrPut(pkg) { newSession() }
+        }
+
+        @JvmStatic
+        fun currentSessionId(pkg: String): Long = synchronized(storeLock) { sessions[pkg]?.id ?: 0L }
+
+        internal fun isCurrent(pkg: String, frame: NavigationTelemetry): Boolean = store[pkg] === frame
+
+        /** Call only on a new navigation, never on a location fix or leg transition. */
+        @JvmStatic
+        fun markStarted(pkg: String): Long {
+            if (pkg.isBlank()) return 0L
+            val previous: NavigationSession?
+            val next: NavigationSession
+            synchronized(storeLock) {
+                next = newSession()
+                previous = sessions.put(pkg, next)
+                store.remove(pkg)
+            }
+            if (previous != null) ModuleLiveUpdate.end(pkg, previous.id)
+            return next.id
+        }
+
+        /** An explicit resume must reach the sender even if the first guidance frame is unchanged. */
+        @JvmStatic
+        fun markResumed(pkg: String): Long {
+            if (pkg.isBlank()) return 0L
+            val resumed: NavigationSession
+            val latest: NavigationTelemetry?
+            synchronized(storeLock) {
+                val event = newSession()
+                resumed = sessions[pkg]?.copy(activatedAt = event.activatedAt) ?: event
+                sessions[pkg] = resumed
+                latest = latestFresh(pkg)
+            }
+            if (ModuleLiveUpdate.isActive(pkg)) {
+                // Keep the original deadline for a cached ETA or signal. Resume is not a fresh GPS fix.
+                ModuleLiveUpdate.resume(pkg, resumed)
+            } else if (latest != null) {
+                runCatching { listener?.onTelemetryUpdated(pkg, latest, true) }
+            }
+            return resumed.id
+        }
 
         @Volatile
         private var listener: TelemetryListener? = null
@@ -135,35 +218,7 @@ class NavigationTelemetryHub private constructor() {
             telemetry: NavigationTelemetry,
             nowMs: Long = SystemClock.uptimeMillis(),
             forceReset: Boolean = false
-        ): NavigationTelemetry {
-            if (pkg.isEmpty()) return telemetry
-            val ts = if (nowMs > 0L) nowMs else SystemClock.uptimeMillis()
-            var merged: NavigationTelemetry
-            var materialStageChange = false
-            var meaningfulChange = false
-
-            synchronized(storeLock) {
-                val prev = store[pkg]
-                val guardedStage = sanitizeStageTransition(prev, telemetry, ts, forceReset)
-                val normalized = telemetry.copy(
-                    stage = guardedStage,
-                    progressPercent = if (telemetry.progressPercent in 0..100) telemetry.progressPercent else -1,
-                    timestampMs = ts
-                )
-                merged = normalized
-                store[pkg] = merged
-                materialStageChange = isMaterialStageChange(prev, merged)
-                meaningfulChange = isMeaningfulChange(prev, merged)
-            }
-
-            if (meaningfulChange) {
-                try {
-                    listener?.onTelemetryUpdated(pkg, merged, materialStageChange)
-                } catch (_: Throwable) {
-                }
-            }
-            return merged
-        }
+        ): NavigationTelemetry = mergePartial(pkg, nowMs, forceReset) { telemetry }
 
         @JvmStatic
         @JvmOverloads
@@ -181,12 +236,22 @@ class NavigationTelemetryHub private constructor() {
 
             synchronized(storeLock) {
                 val prev = store[pkg]
+                if (prev != null && ts < prev.timestampMs) return prev
                 val rawNext = updater(prev)
+                if (rawNext === prev) return rawNext
+                if (rawNext.sessionId != 0L && rawNext.sessionId != sessions[pkg]?.id) {
+                    return prev ?: rawNext
+                }
                 val guardedStage = sanitizeStageTransition(prev, rawNext, ts, forceReset)
+                if (prev != null && guardedStage != rawNext.stage) return prev
+                val legs = rawNext.legs.toList()
                 merged = rawNext.copy(
                     stage = guardedStage,
                     progressPercent = if (rawNext.progressPercent in 0..100) rawNext.progressPercent else -1,
-                    timestampMs = ts
+                    timestampMs = ts,
+                    legs = legs,
+                    currentLeg = rawNext.currentLeg.takeIf { it in legs.indices } ?: -1,
+                    sessionId = session(pkg).id
                 )
                 store[pkg] = merged
                 materialStageChange = isMaterialStageChange(prev, merged)
@@ -222,7 +287,8 @@ class NavigationTelemetryHub private constructor() {
             return mergePartial(pkg, nowMs) { prev ->
                 val keepPrevDrive = prev != null &&
                     (prev.mode == NavMode.DRIVING || prev.mode == NavMode.CRUISE) &&
-                    (nowMs - prev.timestampMs) in 0L..DEFAULT_TTL_MS
+                    (nowMs - prev.timestampMs) in 0L..STATIONARY_HOLD_MS
+                val keepPrevLight = keepPrevDrive && (nowMs - prev.timestampMs) in 0L..DEFAULT_TTL_MS
                 NavigationTelemetry(
                     mode = NavMode.DRIVING,
                     stage = TransitStage.NONE,
@@ -239,9 +305,9 @@ class NavigationTelemetryHub private constructor() {
                     remainingDistance = remainingDistance.ifEmpty { if (keepPrevDrive) prev!!.remainingDistance else "" },
                     remainingTime = remainingTime.ifEmpty { if (keepPrevDrive) prev!!.remainingTime else "" },
                     etaText = etaText.ifEmpty { if (keepPrevDrive) prev!!.etaText else "" },
-                    trafficLightState = if (keepPrevDrive) prev!!.trafficLightState else TrafficLightState.NONE,
-                    trafficLightSeconds = if (keepPrevDrive) prev!!.trafficLightSeconds else -1,
-                    signalDirection = if (keepPrevDrive) prev!!.signalDirection else "",
+                    trafficLightState = if (keepPrevLight) prev!!.trafficLightState else TrafficLightState.NONE,
+                    trafficLightSeconds = if (keepPrevLight) prev!!.trafficLightSeconds else -1,
+                    signalDirection = if (keepPrevLight) prev!!.signalDirection else "",
                     followingTurn = followingTurn,
                     laneGuidance = laneGuidance.ifEmpty { if (keepPrevDrive) prev!!.laneGuidance else "" },
                     progressPercent = if (progressPercent in 0..100) progressPercent else if (keepPrevDrive && retainProgress) prev!!.progressPercent else -1,
@@ -292,6 +358,8 @@ class NavigationTelemetryHub private constructor() {
                     trafficLightSeconds = seconds,
                     signalDirection = if (state == TrafficLightState.NONE) "" else signalDirection,
                     followingTurn = if (activePrev) prev!!.followingTurn else "",
+                    legs = if (activePrev) prev!!.legs else emptyList(),
+                    currentLeg = if (activePrev) prev!!.currentLeg else -1,
                     laneGuidance = if (activePrev) prev!!.laneGuidance else "",
                     progressPercent = if (activePrev) prev!!.progressPercent else -1,
                     indeterminate = if (activePrev) prev!!.indeterminate else false,
@@ -315,11 +383,11 @@ class NavigationTelemetryHub private constructor() {
             progressPercent: Int = -1,
             nowMs: Long = SystemClock.uptimeMillis()
         ): NavigationTelemetry {
-            val safeMode = if (mode == NavMode.CYCLING) NavMode.CYCLING else NavMode.WALKING
-            val defaultIcon = if (safeMode == NavMode.CYCLING) "bike" else "walk"
+            val safeMode = if (mode == NavMode.CYCLING || mode == NavMode.EBIKE) mode else NavMode.WALKING
+            val defaultIcon = if (safeMode == NavMode.WALKING) "walk" else "bike"
             return mergePartial(pkg, nowMs) { prev ->
                 val keepPrev = prev != null && prev.mode == safeMode &&
-                    (nowMs - prev.timestampMs) in 0L..DEFAULT_TTL_MS
+                    (nowMs - prev.timestampMs) in 0L..STATIONARY_HOLD_MS
                 NavigationTelemetry(
                     mode = safeMode,
                     stage = TransitStage.NONE,
@@ -363,30 +431,53 @@ class NavigationTelemetryHub private constructor() {
             etaText: String = "",
             progressPercent: Int = -1,
             forceReset: Boolean = false,
-            nowMs: Long = SystemClock.uptimeMillis()
+            nowMs: Long = SystemClock.uptimeMillis(),
+            legs: List<NavigationLeg> = emptyList(),
+            currentLeg: Int = -1
         ): NavigationTelemetry {
             val safeMode = when (mode) {
                 NavMode.BUS, NavMode.METRO, NavMode.MIXED -> mode
                 else -> NavMode.MIXED
             }
             return mergePartial(pkg, nowMs, forceReset) { prev ->
-                val sameTransit = prev != null &&
-                    isTransitMode(prev.mode) &&
-                    (nowMs - prev.timestampMs) in 0L..STAGE_GUARD_STALE_MS
+                val previousTrip = prev?.takeIf { !forceReset && isTransitMode(it.mode) &&
+                    (nowMs - it.timestampMs) in 0L..STAGE_GUARD_STALE_MS }
+                val route = legs.ifEmpty { previousTrip?.legs.orEmpty() }
+                val samePlan = previousTrip != null && previousTrip.legs == route
+                val index = when {
+                    currentLeg in route.indices -> currentLeg
+                    currentLeg == -1 && lineName.isNotBlank() &&
+                        (stage == TransitStage.RIDING_TRANSIT || stage == TransitStage.WAITING_ARRIVAL) &&
+                        route.count { it.label == lineName } == 1 -> route.indexOfFirst { it.label == lineName }
+                    currentLeg == -1 && samePlan && previousTrip != null &&
+                        (lineName.isBlank() || previousTrip.lineName == lineName) &&
+                        (previousTrip.stage == stage || previousTrip.stage == TransitStage.TRANSFER &&
+                            stage == TransitStage.WAITING_ARRIVAL && lineName == previousTrip.lineName) -> previousTrip.currentLeg
+                    else -> -1
+                }
+                if (samePlan && previousTrip != null && index >= 0 && index < previousTrip.currentLeg)
+                    return@mergePartial previousTrip
+                val sameTransit = samePlan && previousTrip != null && index == previousTrip.currentLeg &&
+                    !(previousTrip.stage == TransitStage.TRANSFER && stage != TransitStage.TRANSFER) &&
+                    !(lineName.isNotBlank() && previousTrip.lineName.isNotBlank() && lineName != previousTrip.lineName)
                 val effStage = if (stage != TransitStage.NONE) stage else if (sameTransit) prev!!.stage else TransitStage.NONE
+                val legMode = route.getOrNull(index)?.mode
                 val icon = when (effStage) {
-                    TransitStage.WALK_TO_STATION, TransitStage.WALK_TO_DESTINATION -> "walk"
+                    TransitStage.WALK_TO_STATION, TransitStage.WALK_TO_DESTINATION ->
+                        NavigationPresentation.connectorIcon(legMode)
                     TransitStage.WAITING_ARRIVAL -> "wait"
                     TransitStage.TRANSFER -> "transfer"
                     TransitStage.ARRIVED -> "arrive"
-                    TransitStage.RIDING_TRANSIT, TransitStage.NONE -> when (safeMode) {
+                    TransitStage.RIDING_TRANSIT, TransitStage.NONE -> when (legMode ?: safeMode) {
                         NavMode.METRO -> "metro"
                         NavMode.BUS -> "bus"
                         else -> "bus"
                     }
                 }
                 NavigationTelemetry(
-                    mode = safeMode,
+                    mode = if (route.size > 1) NavMode.MIXED else safeMode,
+                    legs = route,
+                    currentLeg = index,
                     stage = effStage,
                     maneuver = when (effStage) {
                         TransitStage.TRANSFER -> "换乘"
@@ -432,19 +523,61 @@ class NavigationTelemetryHub private constructor() {
             return if (age in 0L..maxAgeMs) entry else null
         }
 
+        /**
+         * Stationary hold lookup: preserves concrete maneuver/step/road/transit stage across
+         * stationary GPS gaps up to [STATIONARY_HOLD_MS] (120s), while stripping expired
+         * traffic-light countdowns older than [DEFAULT_TTL_MS] so signals never linger.
+         */
+        @JvmStatic
+        @JvmOverloads
+        fun latestStationary(
+            pkg: String?,
+            nowMs: Long = SystemClock.uptimeMillis(),
+            maxAgeMs: Long = STATIONARY_HOLD_MS
+        ): NavigationTelemetry? {
+            val entry = latestFresh(pkg, nowMs, maxAgeMs) ?: return null
+            val age = nowMs - entry.timestampMs
+            if (age > DEFAULT_TTL_MS &&
+                (entry.trafficLightState != TrafficLightState.NONE || entry.trafficLightSeconds >= 0)
+            ) {
+                val safeIcon = if (entry.modeIconKey.startsWith("light_")) {
+                    if (entry.mode == NavMode.CRUISE) "cruise" else "drive"
+                } else {
+                    entry.modeIconKey
+                }
+                return entry.copy(
+                    trafficLightState = TrafficLightState.NONE,
+                    trafficLightSeconds = -1,
+                    signalDirection = "",
+                    modeIconKey = safeIcon
+                )
+            }
+            return entry
+        }
+
         @JvmStatic
         fun clear(pkg: String?) {
-            if (pkg.isNullOrEmpty()) return
-            synchronized(storeLock) {
+            if (!pkg.isNullOrEmpty()) clear(pkg, currentSessionId(pkg))
+        }
+
+        @JvmStatic
+        fun clear(pkg: String?, sessionId: Long) {
+            if (pkg.isNullOrEmpty() || sessionId <= 0L) return
+            val ended = synchronized(storeLock) {
+                val current = sessions[pkg] ?: return
+                if (current.id != sessionId) return
+                sessions.remove(pkg)
                 store.remove(pkg)
+                current
             }
-            ModuleLiveUpdate.end(pkg)
+            ModuleLiveUpdate.end(pkg, ended.id)
         }
 
         @JvmStatic
         fun resetForTest() {
             synchronized(storeLock) {
                 store.clear()
+                sessions.clear()
             }
             listener = null
         }
@@ -468,6 +601,8 @@ class NavigationTelemetryHub private constructor() {
             if (!isTransitMode(prev.mode) || !isTransitMode(next.mode)) {
                 return next.stage
             }
+            if (next.legs.isNotEmpty() && (next.legs != prev.legs ||
+                    next.currentLeg in next.legs.indices && next.currentLeg > prev.currentLeg)) return next.stage
 
             if (next.stage == TransitStage.NONE && prev.stage != TransitStage.NONE) {
                 return prev.stage
@@ -487,6 +622,7 @@ class NavigationTelemetryHub private constructor() {
                 )
                 TransitStage.TRANSFER -> next.stage in setOf(
                     TransitStage.TRANSFER,
+                    TransitStage.WAITING_ARRIVAL,
                     TransitStage.RIDING_TRANSIT,
                     TransitStage.WALK_TO_DESTINATION,
                     TransitStage.ARRIVED
@@ -506,6 +642,7 @@ class NavigationTelemetryHub private constructor() {
         ): Boolean {
             if (prev == null) return true
             if (prev.mode != curr.mode) return true
+            if (prev.currentLeg != curr.currentLeg || prev.legs != curr.legs) return true
             if (prev.stage != curr.stage) return true
             if (prev.modeIconKey != curr.modeIconKey) return true
             if (!prev.alightingReminder && curr.alightingReminder) return true

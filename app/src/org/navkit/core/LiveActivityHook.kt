@@ -34,8 +34,10 @@ class LiveActivityHook private constructor() {
     private data class CachedPayload(
         val strategy: LiveActivityPlatform.Strategy,
         val state: NavigationNotificationParser.NavigationState,
+        val card: NavigationCardData?,
         val focusParam: String?,
-        val focusPics: Bundle?
+        val focusPics: Bundle?,
+        val islandStyle: Int = LiveActivityConfig.STYLE_RELAY
     )
 
     private data class ActiveNavNotification(
@@ -46,14 +48,19 @@ class LiveActivityHook private constructor() {
         val id: Int,
         val baseNotification: Notification,
         val fromForegroundService: Boolean,
-        @Volatile var lastRefreshAtMs: Long
+        val sessionId: Long,
+        @Volatile var lastRefreshAtMs: Long,
+        val nativeParam: String? = null,
+        @Volatile var nativeTurnKey: String? = null,
+        @Volatile var lastNativeParam: String? = nativeParam
     )
 
     companion object {
         const val TAG = "NKLive"
         private const val MAX_CACHE_ENTRIES = 16
         private const val TELEMETRY_COOLDOWN_MS = 5000L
-        private const val HOST_NATIVE_FOCUS_TTL_MS = 15_000L
+        private const val HOST_NATIVE_FOCUS_TTL_MS = 90_000L
+        private const val HOST_NATIVE_RACE_GUARD_MS = 2_000L
         const val TELEMETRY_REFRESH_MIN_MS = 1000L
 
         private val installed = AtomicBoolean(false)
@@ -65,6 +72,7 @@ class LiveActivityHook private constructor() {
         private val fgNotifIds = ConcurrentHashMap.newKeySet<String>()
         private val pendingFlushByPkg = ConcurrentHashMap<String, Runnable>()
         private val activePromotedKeyByPkg = ConcurrentHashMap<String, String>()
+        private val lastContentSigByNotifKey = ConcurrentHashMap<String, String>()
 
         @Volatile
         private var embeddedRuntime: Boolean = false
@@ -82,7 +90,7 @@ class LiveActivityHook private constructor() {
         private var hostNativeFocusAtMs: Long = 0L
 
         @Volatile
-        private var hostNativeFocusIsBare: Boolean = false
+        private var hostNativeCanRefresh: Boolean = false
 
         @Volatile
         private var customRefreshDispatcher: RefreshDispatcher? = null
@@ -113,6 +121,18 @@ class LiveActivityHook private constructor() {
             ensureTelemetryListener()
 
             if (!installed.compareAndSet(false, true)) return
+            if (!isEmbedded) {
+                HostPrefs.onContextReady {
+                    val ctx = HostPrefs.hostContext()
+                    if (ctx != null) {
+                        IslandCapability.registerPongReceiver(ctx)
+                        IslandCapability.sendHookPing(ctx)
+                        if (LiveActivityPlatform.isOppoColorOs()) {
+                            ModuleLiveUpdate.probeHookStatus(ctx)
+                        }
+                    }
+                }
+            }
 
             var ok = 0
             try {
@@ -339,7 +359,7 @@ class LiveActivityHook private constructor() {
                 hostNativeFocusKey = null
                 hostNativeFocusPkg = null
                 hostNativeFocusAtMs = 0L
-                hostNativeFocusIsBare = false
+                hostNativeCanRefresh = false
             }
         }
 
@@ -358,13 +378,14 @@ class LiveActivityHook private constructor() {
             hostNativeFocusKey = null
             hostNativeFocusPkg = null
             hostNativeFocusAtMs = 0L
-            hostNativeFocusIsBare = false
+            hostNativeCanRefresh = false
             embeddedRuntime = false
             payloadCache.clear()
             throttleGate.clear()
             activeNotifications.clear()
             fgNotifIds.clear()
             activePromotedKeyByPkg.clear()
+            lastContentSigByNotifKey.clear()
             cancelAllPendingFlushes()
             lastTelemetryAt.clear()
             customRefreshDispatcher = null
@@ -421,6 +442,11 @@ class LiveActivityHook private constructor() {
             notification: Notification,
             fromForegroundService: Boolean = false
         ): Notification {
+            // Diagnostics already have an explicit platform and style. Reprocessing a test
+            // as navigation can strip its focus payload or replace it with current route data.
+            if (Build.VERSION.SDK_INT >= 26 && notification.channelId == LiveActivityPublisher.CHANNEL_ID &&
+                notifKey == "nm::" + LiveActivityPublisher.TEST_NOTIFICATION_ID
+            ) return notification
             ensureTelemetryListener()
             return enhanceNotificationInternal(
                 context = context,
@@ -458,11 +484,21 @@ class LiveActivityHook private constructor() {
 
             val isEmbedded = embeddedRuntime || HostPrefs.embedded() ||
                 EmbeddedSettingsPolicy.integrated(null, context)
+            val hostCtx = context ?: resolveContext(null)
+            val moduleRelay = !isEmbedded && LiveActivityConfig.moduleRelayActive(hostCtx)
             val strategy = LiveActivityPlatform.resolveStrategy(context, mode, isEmbedded)
-            if (strategy == LiveActivityPlatform.Strategy.NONE) return notification
+            if (strategy == LiveActivityPlatform.Strategy.NONE && !moduleRelay) return notification
 
             val nowMs = SystemClock.uptimeMillis()
-            val freshTelemetry = NavigationTelemetryHub.latestFresh(pkg, nowMs)
+            val ongoingHost = fromForegroundService ||
+                (notification.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE)) != 0
+            val rawTelemetry = NavigationTelemetryHub.latestFresh(pkg, nowMs)
+                ?: if (ongoingHost) NavigationTelemetryHub.latestStationary(pkg, nowMs) else null
+            val freshTelemetry = if (rawTelemetry != null && rawTelemetry.mode == NavMode.DRIVING) {
+                ModuleLiveUpdate.drivePlan?.invoke(rawTelemetry)?.data ?: rawTelemetry
+            } else {
+                rawTelemetry
+            }
             var overwriteBareFocus = false
             val embeddedHyperOsPromoted = isEmbedded &&
                 strategy == LiveActivityPlatform.Strategy.ANDROID_NATIVE &&
@@ -470,19 +506,70 @@ class LiveActivityHook private constructor() {
             val oemNativePromoted = strategy == LiveActivityPlatform.Strategy.ANDROID_NATIVE &&
                 context != null && LiveActivityPlatform.nativeSurface() != null && LiveActivityPlatform.supportsNativePromoted(context)
 
-            val moduleSender = !isEmbedded && Build.VERSION.SDK_INT >= 36 &&
-                strategy == LiveActivityPlatform.Strategy.ANDROID_NATIVE && LiveActivityConfig.moduleSender()
-            if (!moduleSender && hasHostNativeLivePayload(notification, strategy)) {
+            if (moduleRelay && hostCtx != null) {
+                // When the standalone module owns the native island (HyperOS Custom RV, ColorOS Root
+                // Fluid Cloud, Android 16 opt-in sender, or API 26-35 custom RemoteViews), extract
+                // guidance even from host-native focus JSON, relay it cleanly, and strip duplicate
+                // focus/promoted extras from the host notification so two islands never collide.
+                val scale = hostCtx.resources?.configuration?.fontScale ?: 1f
+                val hostFocus = HyperIslandPayload.nativeFocus(notification, pkg, fromForegroundService, freshTelemetry, scale)
+                val parsedForRelay = hostFocus?.state
+                    ?: NavigationNotificationParser.parse(notification, fromForegroundService, freshTelemetry)
+                if (parsedForRelay != null) {
+                    if (recordActive) {
+                        val cleanBase = safeCloneNotification(notification)
+                        val (tag, id) = parseTagAndId(notifKey)
+                        activeNotifications[notifKey] = ActiveNavNotification(
+                            context = hostCtx,
+                            pkg = pkg,
+                            notifKey = notifKey,
+                            tag = tag,
+                            id = id,
+                            baseNotification = cleanBase,
+                            fromForegroundService = fromForegroundService,
+                            sessionId = NavigationTelemetryHub.session(pkg).id,
+                            lastRefreshAtMs = nowMs
+                        )
+                    }
+                    ModuleLiveUpdate.send(hostCtx, pkg, parsedForRelay, freshTelemetry, notification.contentIntent)
+                    stripHostIslandPromotionExtras(notification)
+                }
+                return notification
+            }
+            if (hasHostNativeLivePayload(notification, strategy)) {
+                val hyperOs = strategy == LiveActivityPlatform.Strategy.HYPEROS
+                val extras = notification.extras ?: return notification
+                LiveUpdateCompat.restoreOriginalText(extras)
+                if (hyperOs && recordActive) {
+                    // Some hosts update a single Notification in place. Only recover the original
+                    // when the current field is exactly the one we last wrote for this card.
+                    val incoming = extras.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM)
+                    val previous = activeNotifications[notifKey] ?: activeNotifications[hostNativeFocusKey ?: ""]
+                    if (previous?.pkg == pkg && previous.nativeParam != null &&
+                        (previous.notifKey == notifKey || parseTagAndId(notifKey) == (previous.tag to previous.id)) &&
+                        (previous.nativeParam == incoming || previous.lastNativeParam == incoming)) {
+                        previous.baseNotification.extras?.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM)?.let {
+                            extras.putString(HyperIslandPayload.EXTRA_FOCUS_PARAM, it)
+                        }
+                    }
+                }
                 val existingFocus = notification.extras?.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM)
-                val isBareHyperOs = strategy == LiveActivityPlatform.Strategy.HYPEROS &&
-                    HyperIslandPayload.hasBareHostFocusPayload(existingFocus)
-                hostNativeFocusKey = notifKey
-                hostNativeFocusPkg = pkg
-                hostNativeFocusAtMs = nowMs
-                hostNativeFocusIsBare = isBareHyperOs
-                // Retroactively strip any previously enhanced secondary notifications of the same
-                // host (e.g. KeepLiveService id=99910001) so HyperOS never shows two islands at once.
-                suppressSecondaryIslands(pkg, notifKey)
+                val isBareHyperOs = hyperOs && HyperIslandPayload.hasBareHostFocusPayload(existingFocus)
+                val ctx = hostCtx
+                val scale = ctx?.resources?.configuration?.fontScale ?: 1f
+                val native = if (hyperOs && !isBareHyperOs) {
+                    HyperIslandPayload.nativeFocus(notification, pkg, fromForegroundService, freshTelemetry, scale)
+                        ?: return notification
+                } else null
+                if (recordActive) {
+                    hostNativeFocusKey = notifKey
+                    hostNativeFocusPkg = pkg
+                    hostNativeFocusAtMs = nowMs
+                    hostNativeCanRefresh = hyperOs
+                    // Strip previously enhanced secondary notifications so the primary host
+                    // notification is the only island. A telemetry update is not a new post.
+                    suppressSecondaryIslands(pkg, notifKey)
+                }
                 if (isBareHyperOs) {
                     val hasActionableTel = freshTelemetry != null && freshTelemetry.hasActionableContent()
                     // Also upgrade legacy protocol=1 focus notifications (missing param_island, e.g.
@@ -502,13 +589,14 @@ class LiveActivityHook private constructor() {
                             if (NavigationNotificationParser.parse(cleanStub, fromForegroundService, null) != null) {
                                 val (tag, id) = parseTagAndId(notifKey)
                                 activeNotifications[notifKey] = ActiveNavNotification(
-                                    context = context ?: resolveContext(null),
+                                    context = ctx,
                                     pkg = pkg,
                                     notifKey = notifKey,
                                     tag = tag,
                                     id = id,
                                     baseNotification = cleanStub,
                                     fromForegroundService = fromForegroundService,
+                                    sessionId = NavigationTelemetryHub.session(pkg).id,
                                     lastRefreshAtMs = 0L
                                 )
                             }
@@ -516,13 +604,32 @@ class LiveActivityHook private constructor() {
                         return notification
                     }
                 } else {
+                    val nativeState = native?.state ?:
+                        NavigationNotificationParser.parse(notification, fromForegroundService, freshTelemetry)
+                    if (nativeState != null) {
+                        if (recordActive && native != null) {
+                            val (tag, id) = parseTagAndId(notifKey)
+                            val base = safeCloneNotification(notification)
+                            payloadCache.remove(notifKey)
+                            throttleGate.reset(notifKey)
+                            if (base !== notification) {
+                                activeNotifications[notifKey] = ActiveNavNotification(
+                                    ctx, pkg, notifKey, tag, id, base, fromForegroundService,
+                                    NavigationTelemetryHub.session(pkg).id, nowMs, native.param, native.state.modeIconKey
+                                )
+                            }
+                        }
+                        native?.applyTo(extras)
+                        LiveUpdateCompat.labelNative(notification, pkg, nativeState, scale, !hyperOs)
+                        if (!hyperOs || notification.contentIntent == null) attachReturnIntent(ctx, pkg, notification)
+                    }
                     return notification
                 }
             }
 
             val nativeKey = hostNativeFocusKey
             val nativeAt = hostNativeFocusAtMs
-            if (!moduleSender && !overwriteBareFocus && nativeKey != null && nativeKey != notifKey &&
+            if (!overwriteBareFocus && nativeKey != null && nativeKey != notifKey &&
                 hostNativeFocusPkg == pkg && nativeAt > 0L &&
                 (nowMs - nativeAt) in 0L until HOST_NATIVE_FOCUS_TTL_MS
             ) {
@@ -549,8 +656,8 @@ class LiveActivityHook private constructor() {
             // Snapshot clean notification before mutating extras so telemetry refreshes re-parse cleanly.
             val cleanBase = if (recordActive) safeCloneNotification(notification) else null
 
-            val state = NavigationNotificationParser.parse(notification, fromForegroundService, freshTelemetry)
-            if (state == null) {
+            val parsed = NavigationNotificationParser.parse(notification, fromForegroundService, freshTelemetry)
+            if (parsed == null) {
                 logSkipDiagnostic(pkg, notifKey, notification, fromForegroundService)
                 return notification
             }
@@ -565,14 +672,15 @@ class LiveActivityHook private constructor() {
                     id = id,
                     baseNotification = cleanBase,
                     fromForegroundService = fromForegroundService,
+                    sessionId = NavigationTelemetryHub.session(pkg).id,
                     lastRefreshAtMs = nowMs
                 )
             }
 
-            if (moduleSender) {
-                ModuleLiveUpdate.send(context ?: resolveContext(null), pkg, state, freshTelemetry, notification.contentIntent)
-                return notification
-            }
+            val host = hostCtx
+            val state = NavigationPresentation.forMap(pkg, parsed, host?.resources?.configuration?.fontScale ?: 1f)
+            val card = NavigationCardData.fromState(state, freshTelemetry)
+            attachReturnIntent(host, pkg, notification)
 
             if (fromForegroundService || overwriteBareFocus || embeddedHyperOsPromoted ||
                 (notification.flags and Notification.FLAG_ONGOING_EVENT) == 0
@@ -580,37 +688,45 @@ class LiveActivityHook private constructor() {
                 notification.flags = notification.flags or Notification.FLAG_ONGOING_EVENT
             }
 
-            val payloadHash = computePayloadHash(state, strategy)
+            val islandStyle = LiveActivityConfig.islandStyle()
+            val payloadHash = computePayloadHash(state, card, strategy, islandStyle)
             if (bypassThrottle) {
                 throttleGate.reset(notifKey)
             }
 
             if (!throttleGate.shouldDeliver(notifKey, payloadHash, nowMs)) {
                 val cached = payloadCache[notifKey]
-                if (cached != null && cached.strategy == strategy) {
+                if (cached != null && cached.strategy == strategy && cached.islandStyle == islandStyle) {
                     return applyCached(notification, cached, context, overwriteBareFocus, embeddedHyperOsPromoted)
                 }
             }
+            lastContentSigByNotifKey[notifKey] = "${strategy.name}|style=$islandStyle|${card.contentSignature()}"
 
             return when (strategy) {
                 LiveActivityPlatform.Strategy.HYPEROS -> {
                     val protocol = LiveActivityPlatform.hyperOsFocusProtocol(context).let {
                         if (it in 1..3) it else 3
                     }
+                    val firstFrame = !payloadCache.containsKey(notifKey)
                     val res = HyperIslandPayload.apply(
                         notification = notification,
                         state = state,
                         protocol = protocol,
                         context = context,
-                        overwriteBareFocus = overwriteBareFocus
+                        overwriteBareFocus = overwriteBareFocus,
+                        card = card,
+                        firstFrame = firstFrame,
+                        islandStyle = islandStyle
                     )
                     if (res.applied) {
                         val extras = notification.extras
                         payloadCache[notifKey] = CachedPayload(
                             strategy = strategy,
                             state = state,
+                            card = card,
                             focusParam = res.paramJson,
-                            focusPics = extras?.getBundle(HyperIslandPayload.EXTRA_FOCUS_PICS)
+                            focusPics = extras?.getBundle(HyperIslandPayload.EXTRA_FOCUS_PICS),
+                            islandStyle = islandStyle
                         )
                         logTelemetry(notifKey, pkg, strategy, state)
                     }
@@ -618,11 +734,15 @@ class LiveActivityHook private constructor() {
                 }
                 LiveActivityPlatform.Strategy.COLOROS,
                 LiveActivityPlatform.Strategy.ANDROID_NATIVE -> {
+                    val forcePromotedRebuild = embeddedHyperOsPromoted || oemNativePromoted ||
+                        Build.VERSION.SDK_INT >= 36
                     val res = LiveUpdateCompat.enhance(
                         notification = notification,
                         state = state,
                         context = context,
-                        forceRebuildForPromoted = embeddedHyperOsPromoted || oemNativePromoted
+                        forceRebuildForPromoted = forcePromotedRebuild,
+                        card = card,
+                        islandStyle = islandStyle
                     )
                     if (embeddedHyperOsPromoted) {
                         activePromotedKeyByPkg[pkg] = notifKey
@@ -630,14 +750,22 @@ class LiveActivityHook private constructor() {
                     payloadCache[notifKey] = CachedPayload(
                         strategy = strategy,
                         state = state,
+                        card = card,
                         focusParam = null,
-                        focusPics = null
+                        focusPics = null,
+                        islandStyle = islandStyle
                     )
                     logTelemetry(notifKey, pkg, strategy, state)
                     res.notification ?: notification
                 }
                 LiveActivityPlatform.Strategy.NONE -> notification
             }
+        }
+
+        private fun attachReturnIntent(context: Context?, pkg: String, notification: Notification) {
+            if (context == null || context.packageName != pkg || Build.VERSION.SDK_INT < 31) return
+            val open = NavigationPresentation.returnIntent(context, pkg, android.os.Process.myUid(), notification.contentIntent)
+            if (open != null) notification.contentIntent = open
         }
 
         private fun onTelemetryUpdated(
@@ -648,32 +776,56 @@ class LiveActivityHook private constructor() {
             if (inHook.get() == java.lang.Boolean.TRUE) return
             if (!LiveActivityConfig.isEnabled()) return
             if (LiveActivityConfig.platformMode() == LiveActivityConfig.PLATFORM_OFF) return
+            if (!NavigationTelemetryHub.isCurrent(pkg, telemetry)) return
 
             val nowMs = SystemClock.uptimeMillis()
             val nativeKey = hostNativeFocusKey
             val nativeActive = nativeKey != null && hostNativeFocusPkg == pkg &&
                 (nowMs - hostNativeFocusAtMs) in 0L until HOST_NATIVE_FOCUS_TTL_MS
-            if (!embeddedRuntime && Build.VERSION.SDK_INT >= 36 && LiveActivityConfig.moduleSender() &&
-                LiveActivityPlatform.resolveStrategy(resolveContext(null), LiveActivityConfig.platformMode(), false) ==
-                    LiveActivityPlatform.Strategy.ANDROID_NATIVE) {
-                val source = activeNotifications.values.firstOrNull { it.pkg == pkg && it.baseNotification.contentIntent != null }
-                ModuleLiveUpdate.send(resolveContext(null), pkg, null, telemetry, source?.baseNotification?.contentIntent)
+            val hostCtx = resolveContext(null)
+            val relay = !embeddedRuntime && LiveActivityConfig.moduleRelayActive(hostCtx)
+            if (relay) {
+                val source = activeNotifications.values.filter { entry ->
+                    val open = entry.baseNotification.contentIntent
+                    entry.pkg == pkg && entry.sessionId == telemetry.sessionId && open != null &&
+                        open.creatorPackage == pkg && open.creatorUid == android.os.Process.myUid() &&
+                        (Build.VERSION.SDK_INT < 31 || open.isActivity)
+                }.maxByOrNull { it.lastRefreshAtMs }
+                ModuleLiveUpdate.send(hostCtx, pkg, null, telemetry, source?.baseNotification?.contentIntent)
                 return
             }
-            if (nativeActive && !hostNativeFocusIsBare) {
+            if (nativeActive && !hostNativeCanRefresh) {
+                return
+            }
+            // Avoid racing the host map's own native focus nm.notify() refresh loop on minor ticks.
+            if (nativeActive && !materialStageChange &&
+                (nowMs - hostNativeFocusAtMs) in 0L until HOST_NATIVE_RACE_GUARD_MS
+            ) {
                 return
             }
 
-            var target: ActiveNavNotification? = if (nativeActive && hostNativeFocusIsBare) {
-                activeNotifications[nativeKey]
+            var target: ActiveNavNotification? = if (nativeActive) {
+                activeNotifications[nativeKey]?.takeIf { it.sessionId == telemetry.sessionId }
             } else {
                 null
             }
             if (!nativeActive) {
                 for (entry in activeNotifications.values) {
-                    if (entry.pkg == pkg) {
+                    if (entry.pkg == pkg && entry.sessionId == telemetry.sessionId && entry.nativeParam == null) {
                         if (target == null || entry.notifKey.startsWith("nm:")) {
                             target = entry
+                        }
+                    }
+                }
+                // If the host posted its foreground nav notification slightly before startNavi()
+                // bumped sessionId (e.g. Tencent 99910001), adopt that active notification into
+                // the current session so SDK telemetry (remainingDistance/ETA/progress) fuses immediately.
+                if (target == null) {
+                    for (entry in activeNotifications.values) {
+                        if (entry.pkg == pkg && entry.nativeParam == null) {
+                            if (target == null || entry.notifKey.startsWith("nm:")) {
+                                target = entry
+                            }
                         }
                     }
                 }
@@ -702,7 +854,15 @@ class LiveActivityHook private constructor() {
                     bypassThrottle = materialStageChange
                 )
                 updated.flags = updated.flags or Notification.FLAG_ONLY_ALERT_ONCE
+                if (activeNotifications[target.notifKey] !== target ||
+                    telemetry.sessionId != NavigationTelemetryHub.currentSessionId(pkg)) return
                 target.lastRefreshAtMs = nowMs
+                if (target.nativeParam != null) {
+                    val param = updated.extras?.getString(HyperIslandPayload.EXTRA_FOCUS_PARAM) ?: return
+                    if (param == target.lastNativeParam && telemetry.modeIconKey == target.nativeTurnKey) return
+                    target.lastNativeParam = param
+                    target.nativeTurnKey = telemetry.modeIconKey
+                }
                 dispatchRefresh(target.context, target.tag, target.id, updated)
             } catch (t: Throwable) {
                 Log.w(TAG, "event=live_telemetry_refresh_err pkg=$pkg err=${t.javaClass.simpleName}")
@@ -742,11 +902,28 @@ class LiveActivityHook private constructor() {
             extras.remove("miui.focus.param.custom")
             extras.remove(HyperIslandPayload.EXTRA_FOCUS_PICS)
             extras.remove(HyperIslandPayload.EXTRA_FOCUS_ACTIONS)
+            extras.remove("miui.focus.rv")
+            extras.remove("miui.focus.rvNight")
+            extras.remove("miui.focus.rv.night")
+            extras.remove("miui.focus.rvAod")
+            extras.remove("miui.focus.rv.fullAod")
+            extras.remove("miui.focus.rv.island.expand")
+            extras.remove("miui.focus.rv.tiny")
+            extras.remove("miui.focus.rv.tinyNight")
             extras.remove(HyperIslandPayload.EXTRA_NK_SELF_ENHANCED)
+        }
+
+        private fun stripHostIslandPromotionExtras(notification: Notification) {
+            stripMiuiFocusExtras(notification)
+            val extras = notification.extras ?: return
+            extras.remove(LiveUpdateCompat.EXTRA_REQUEST_PROMOTED_ONGOING)
+            extras.remove(LiveUpdateCompat.EXTRA_SHORT_CRITICAL_TEXT)
+            NavigationCardData.clearNotificationExtras(extras)
         }
 
         private fun stripSelfEnhancedExtras(notification: Notification) {
             val extras = notification.extras ?: return
+            LiveUpdateCompat.restoreOriginalText(extras)
             extras.remove(HyperIslandPayload.EXTRA_FOCUS_PARAM)
             extras.remove(HyperIslandPayload.EXTRA_FOCUS_PICS)
             extras.remove(LiveUpdateCompat.EXTRA_REQUEST_PROMOTED_ONGOING)
@@ -829,6 +1006,7 @@ class LiveActivityHook private constructor() {
                 val e = it.next()
                 if (e.value.pkg == pkg) {
                     payloadCache.remove(e.key)
+                    lastContentSigByNotifKey.remove(e.key)
                     it.remove()
                 }
             }
@@ -837,8 +1015,9 @@ class LiveActivityHook private constructor() {
 
         private fun removeActiveNotification(pkg: String, nmKey: String, id: Int) {
             fgNotifIds.remove("$pkg:$id")
-            var removedNav = activeNotifications.remove(nmKey)?.pkg == pkg
+            var removedSession = activeNotifications.remove(nmKey)?.takeIf { it.pkg == pkg }?.sessionId
             payloadCache.remove(nmKey)
+            lastContentSigByNotifKey.remove(nmKey)
             if (activePromotedKeyByPkg[pkg] == nmKey) {
                 activePromotedKeyByPkg.remove(pkg)
             }
@@ -848,22 +1027,22 @@ class LiveActivityHook private constructor() {
                 val e = it.next()
                 if (e.value.pkg == pkg) {
                     if (e.value.id == id && e.key.startsWith("fg:")) {
-                        removedNav = true
+                        if (removedSession == null) removedSession = e.value.sessionId
                         if (activePromotedKeyByPkg[pkg] == e.key) {
                             activePromotedKeyByPkg.remove(pkg)
                         }
                         payloadCache.remove(e.key)
                         it.remove()
-                    } else {
+                    } else if (e.value.sessionId == NavigationTelemetryHub.currentSessionId(pkg)) {
                         anyLeft = true
                     }
                 }
             }
             // Tencent can navigate without a host notification. Cancelling an unrelated
             // notification on Activity.stop must not end a telemetry-only module session.
-            if (!anyLeft && (removedNav || !ModuleLiveUpdate.isActive(pkg))) {
+            if (!anyLeft && removedSession != null && removedSession == NavigationTelemetryHub.currentSessionId(pkg)) {
                 cancelPendingFlush(pkg)
-                NavigationTelemetryHub.clear(pkg)
+                NavigationTelemetryHub.clear(pkg, removedSession)
             }
         }
 
@@ -907,7 +1086,9 @@ class LiveActivityHook private constructor() {
                         notification = notification,
                         state = cached.state,
                         context = context,
-                        forceRebuildForPromoted = forceRebuildForPromoted
+                        forceRebuildForPromoted = forceRebuildForPromoted,
+                        card = cached.card,
+                        islandStyle = cached.islandStyle
                     )
                     res.notification ?: notification
                 }
@@ -928,10 +1109,14 @@ class LiveActivityHook private constructor() {
 
         private fun computePayloadHash(
             state: NavigationNotificationParser.NavigationState,
-            strategy: LiveActivityPlatform.Strategy
+            card: NavigationCardData,
+            strategy: LiveActivityPlatform.Strategy,
+            islandStyle: Int = LiveActivityConfig.STYLE_RELAY
         ): Int {
-            var h = state.hashCode()
+            var h = card.contentSignature().hashCode()
+            h = 31 * h + state.chipText.hashCode()
             h = 31 * h + strategy.ordinal
+            h = 31 * h + islandStyle
             return h
         }
 

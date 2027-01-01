@@ -20,6 +20,8 @@ internal class VisibleCardFilter(private vararg val rules: Rule, private val log
         val distinctSectionLabels: Set<String> = emptySet(),
         val titleContains: Set<String> = emptySet(),
         val companionContains: Set<String> = emptySet(),
+        val anyCompanionContains: Set<String> = emptySet(),
+        val maxWidthFraction: Float = 1f,
         val visible: () -> Boolean
     )
 
@@ -51,7 +53,10 @@ internal class VisibleCardFilter(private vararg val rules: Rule, private val log
     private val bound = WeakHashMap<View, Unit>()
 
     fun bind(activity: Activity) {
-        val root = activity.window?.decorView ?: return
+        bindRoot(activity.window?.decorView ?: return)
+    }
+
+    fun bindRoot(root: View) {
         if (bound.put(root, Unit) != null) return
         val watcher = Watch(root)
         root.viewTreeObserver.addOnGlobalLayoutListener(watcher)
@@ -168,6 +173,8 @@ internal class VisibleCardFilter(private vararg val rules: Rule, private val log
 
         private fun matchesAllCompanions(matches: List<String>, rule: Rule): Boolean {
             if (!rule.companionLabels.all(matches::contains)) return false
+            if (rule.anyCompanionContains.isNotEmpty() &&
+                rule.anyCompanionContains.none { sub -> matches.any { it.contains(sub) } }) return false
             if (rule.companionContains.isEmpty()) return true
             return rule.companionContains.all { sub -> matches.any { it.contains(sub) } }
         }
@@ -199,6 +206,7 @@ internal class VisibleCardFilter(private vararg val rules: Rule, private val log
             repeat(5) {
                 val parent = best.parent as? ViewGroup ?: return best
                 if (parent === root || parent.id == android.R.id.content || isScrollContainer(parent)) return best
+                if (rule.maxWidthFraction < 1f && parent.width > root.width * rule.maxWidthFraction) return best
                 if (parent.height > maxH) return best
                 val pMatches = labels.filter { (child, _) -> within(child, parent) }.map { it.second }
                 if (hasDistinctSection(pMatches, rule.distinctSectionLabels)) return best
@@ -210,7 +218,7 @@ internal class VisibleCardFilter(private vararg val rules: Rule, private val log
 
         private fun cardFor(view: View, rule: Rule, labels: List<Pair<View, String>>): View? {
             if (view === root || view.id == android.R.id.content) return null
-            if (rule.companionLabels.isEmpty() && rule.companionContains.isEmpty()) {
+            if (rule.companionLabels.isEmpty() && rule.companionContains.isEmpty() && rule.anyCompanionContains.isEmpty()) {
                 var best = view
                 val maxH = if (root.height > 0) (root.height * 0.55f).toInt() else Int.MAX_VALUE
                 repeat(5) {
@@ -230,6 +238,7 @@ internal class VisibleCardFilter(private vararg val rules: Rule, private val log
             var node = view
             repeat(8) {
                 if (node === root || node.id == android.R.id.content) return null
+                if (rule.maxWidthFraction < 1f && (root.width <= 0 || node.width > root.width * rule.maxWidthFraction)) return null
                 val matches = labels.filter { (child, _) -> within(child, node) }.map { it.second }
                 if (hasDistinctSection(matches, rule.distinctSectionLabels)) return null
                 if (matchesAllCompanions(matches, rule)) {

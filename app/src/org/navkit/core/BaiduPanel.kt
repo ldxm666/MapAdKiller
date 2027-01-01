@@ -46,7 +46,7 @@ class BaiduPanel private constructor() {
                     "搜索与地点详情", sections(
                         BmapSpec.CAT_SEARCH
                     ),
-                    "非酒店类地点详情与路线页推广已默认全部去除；此处保留搜索框快捷入口与酒店价格/预订介绍开关。"
+                    "首页快捷入口、搜索页分类图标和底部语音入口可分别设置。路线页「出行福利」默认去除。"
                 ),
 
                 PanelTypes.Group(
@@ -160,11 +160,6 @@ class BaiduPanel private constructor() {
                             "启动时自动瘦身清理",
                             "每 24 小时启动后自动清理开屏缓存、崩溃日志与临时安装包（保留账号与离线地图）。",
                             true
-                        ),
-                        PanelTypes.Item(
-                            FloatingConfig.K_FLOAT_ENABLED, "悬浮窗入口（悬浮球）",
-                            "打开显示可拖动悬浮球；关闭后彻底移除悬浮层，可随时点击地图右上角工具栏中的「净化」重新打开本面板。",
-                            false, false
                         ),
                         PanelTypes.Item(
                             org.navkit.bgeo.Cfg.K_DEBUG, "调试日志",

@@ -122,13 +122,22 @@ class ModuleResources private constructor() {
          *
          * <p>Tries, in order:
          * <ol>
+         *   <li>[PayloadHostBridge.activePayloadApkPath] when a hot-update payload is active;</li>
          *   <li>this class's [java.security.CodeSource];</li>
          *   <li>the class loader description (LSPatch renders the dex path there);</li>
+         *   <li>[PayloadHostBridge.shellApkPath] (installed bootstrap shell APK fallback);</li>
          *   <li>LSPatch's extraction directory under the host's cache, which is where the
          *       embedded module APK is unpacked before being loaded.</li>
          * </ol>
          */
         private fun locateModuleApk(): String? {
+            // 0) Active hot-update payload APK (contains updated res/raw/default_config.json & drawables).
+            try {
+                val hotPath = PayloadHostBridge.activePayloadApkPath
+                if (hotPath.isNotEmpty() && java.io.File(hotPath).isFile) return hotPath
+            } catch (ignored: Throwable) {
+            }
+
             // 1) Code source.
             try {
                 val cs = ModuleResources::class.java.protectionDomain.codeSource
@@ -154,7 +163,14 @@ class ModuleResources private constructor() {
             } catch (ignored: Throwable) {
             }
 
-            // 3) LSPatch's extraction directory. java.io.tmpdir is not the app dir, so the folder
+            // 3) Installed bootstrap shell APK fallback.
+            try {
+                val shellPath = PayloadHostBridge.shellApkPath
+                if (shellPath.isNotEmpty() && java.io.File(shellPath).isFile) return shellPath
+            } catch (ignored: Throwable) {
+            }
+
+            // 4) LSPatch's extraction directory. java.io.tmpdir is not the app dir, so the folder
             //    is built from the process's own data path instead.
             for (dir in arrayOf("cache/lspatch/modules", "cache/lspatch", "files/lspatch")) {
                 try {
@@ -182,7 +198,12 @@ class ModuleResources private constructor() {
                 if (cmdline != null && cmdline.length > 0) {
                     val nul = cmdline.indexOf('\u0000')
                     val pkg = if (nul > 0) cmdline.substring(0, nul) else cmdline
-                    return "/data/user/0/$pkg"
+                    val userId = try {
+                        android.os.Process.myUid() / 100000
+                    } catch (_: Throwable) {
+                        0
+                    }
+                    return "/data/user/$userId/$pkg"
                 }
             } catch (ignored: Throwable) {
             }

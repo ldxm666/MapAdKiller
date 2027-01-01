@@ -47,8 +47,8 @@ def verify(apk: Path, source: Path, java: Path, build_tools: Path,
                 raise ValueError(f"Official {artifact['localJar']} classes missing from DEX: {sorted(missing)}")
         scopes = [x.strip() for x in archive.read("META-INF/xposed/scope.list").decode().splitlines()
                   if x.strip() and not x.lstrip().startswith("#")]
-        if not {"com.autonavi.minimap", "com.baidu.BaiduMap"}.issubset(scopes):
-            raise ValueError("Both map packages must be declared in the module scope")
+        if not {"com.autonavi.minimap", "com.baidu.BaiduMap", "com.tencent.map", "com.android.systemui"}.issubset(scopes):
+            raise ValueError("All map packages and com.android.systemui must be declared in the module scope")
         properties = dict(line.split("=", 1) for line in archive.read("META-INF/xposed/module.prop").decode().splitlines()
                           if "=" in line and not line.lstrip().startswith("#"))
         if properties.get("minApiVersion") != "102":

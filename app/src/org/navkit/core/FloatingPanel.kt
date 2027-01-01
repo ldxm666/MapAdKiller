@@ -2,14 +2,7 @@ package org.navkit.core
 
 import android.animation.ValueAnimator
 import android.content.Context
-import android.graphics.Canvas
-import android.graphics.ColorFilter
-import android.graphics.LinearGradient
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.graphics.Shader
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.Log
@@ -37,7 +30,7 @@ import org.navkit.geoassist.CaptureLog
  *   scrim            tap to dismiss, fades with the sheet
  *   └ card           rounded glass plate, slides up from the bottom
  *     ├ header       title + live "服务已连接 / 只读" pill + close
- *     ├ rail         horizontal category chips (首页 / 工具 / 内容 / 我的 / 地图)
+ *     ├ rail         scrollable tabs (热更新 / 悬浮窗 / 超级岛 / 地图功能)
  *     └ body         scrollable switch rows for the selected category
  * </pre>
  *
@@ -61,7 +54,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
     /** Rebuilt whenever the sheet opens, so the "enabled first" tool ordering stays true. */
     private var groups: Array<PanelTypes.Group> = emptyArray()
     private val switches = java.util.LinkedHashMap<String, GlassSwitch>()
-    /** Live slider rows of the 外观 page, keyed by config key, so [sync] can refresh. */
+    /** Live slider rows of the 悬浮窗 page, keyed by config key, so [sync] can refresh. */
     private val metricRows = java.util.LinkedHashMap<String, MetricRow>()
 
     /**
@@ -89,10 +82,18 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
 
     private var versionChip: TextView? = null
     private var versionBadge: TextView? = null
-    /** The 「其他」 page's copy of the same state; null while another page is showing. */
+    /** The 「热更新」 page's copy of the same state; null while another page is showing. */
     private var aboutUpdateRow: TextView? = null
     /** 「镜像下载」 link on the same page, visible only when a newer version is known. */
     private var aboutMirrorRow: TextView? = null
+    /** Embedded hot-update 1-tap action & status row (visible only when eligible payload exists). */
+    private var aboutHotUpdateRow: TextView? = null
+    /** Subtle rollback action shown when a hot payload is active or staged. */
+    private var aboutRollbackRow: TextView? = null
+    /** Current version line in 「热更新」 page. */
+    private var aboutVersionRow: TextView? = null
+    private var hotUpdateInFlight = false
+    private var hotUpdateStatusText: String? = null
 
     /* ------------------------------------------------------- 写入失败提示（持久行） */
 
@@ -167,7 +168,13 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
 
     /** 面板重建时会被置空；倒计时线程只在还挂着窗口时才继续刷。 */
     private var captureLogButton: TextView? = null
-    private var liveModeValueView: TextView? = null
+    private var livePlatforms: LivePlatformSelector? = null
+    private var liveRouteView: TextView? = null
+    private var promotionCheck: Runnable? = null
+    private val styleButtons = linkedMapOf<Int, TextView>()
+    private var testButton: TextView? = null
+    private var updateImportRow: View? = null
+    private var updateFeedback: TextView? = null
     private var liveCapsView: TextView? = null
 
     private var hdCache: HyperDesign? = null
@@ -291,98 +298,9 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         ball = target
     }
 
-    /**
-     * 页脚动作行：「恢复默认配置」。
-     *
-     * 内置的那份 JSON 只在全新安装后自动应用一次；用户后来把开关改乱了，需要一条能
-     * 手动再来一次的入口。它和应用首启用的是同一份资源、同一段写入逻辑
-     * ([DefaultConfig.apply]），会覆盖当前配置，所以先确认。
-     *
-     * 刻意做成一行低调的文字链接而不是按钮：这一页的主角是开关，页脚只是兜底。
-     */
-    /**
-     * 内置版没有 MainActivity：2.2.5 的「赞赏支持」入口补在面板底部。
-     * 只做 UI，不动任何已有逻辑；DonateAsset 解码失败时退化为一行文字，绝不崩。
-     */
-    private fun buildDonateRow(): View {
-        // ★ 2.3.0：**点击区放大**。
-        // 原来只有「赞赏支持」那一行 13sp 文字可点：高度约 21dp、
-        // 宽度也只有文字那么宽，远低于 Android 无障碍的 48dp 最小触控尺寸，
-        // 用户反馈「点不到」。现在**整块可点**：
-        //   · 最小高度 48dp；上下各 12dp、左右各 20dp 内边距（点击热区随之扩大）；
-        //   · 浪潮背景铺满整行（原来只铺在文字上，看不出哪里能点）；
-        //   · 副标题也要能点（原来它是死的，点它没反应）。
-        val wrap = LinearLayout(ctx)
-        wrap.orientation = LinearLayout.VERTICAL
-        wrap.gravity = Gravity.CENTER_VERTICAL
-        wrap.minimumHeight = UiKit.dp(ctx, 48f)
-        wrap.setPadding(UiKit.dp(ctx, 20f), UiKit.dp(ctx, 12f),
-                UiKit.dp(ctx, 20f), UiKit.dp(ctx, 12f))
-        wrap.background = UiKit.rippleBare(cRipple(), UiKit.dpf(ctx, 10f))
-        wrap.contentDescription = "赞赏支持，感谢投喂"
-        wrap.setOnClickListener(object : View.OnClickListener {
-            override fun onClick(v: View) {
-                showDonate()
-            }
-        })
-        UiKit.pressable(wrap, 0.96f)
-
-        val title = TextView(ctx)
-        title.text = "赞赏支持"
-        title.setTextSize(HyperDesign.T_BODY3)
-        title.setLineSpacing(0f, 1.2f)
-        title.setTextColor(cTxP())
-        wrap.addView(title)
-
-        val sub = TextView(ctx)
-        sub.text = "点这里扫码 · 请作者喝杯咖啡"
-        sub.setTextSize(HyperDesign.T_LABEL)
-        sub.setLineSpacing(0f, 1.2f)
-        sub.setTextColor(cTxS())
-        sub.setPadding(0, UiKit.dp(ctx, 2f), 0, 0)
-        wrap.addView(sub)
-        return wrap
-    }
-
-    /** 收款码对话框（复用 DonateAsset 的 base64 图，不依赖 R 资源）。 */
     private fun showDonate() {
         // 统一到 DonateUi，模块版与内置版同一套观感
         DonateUi.show(ctx)
-    }
-
-    private fun buildDefaultsRow(): View {
-        val wrap = LinearLayout(ctx)
-        wrap.orientation = LinearLayout.VERTICAL
-        wrap.setPadding(UiKit.dp(ctx, 20f), 0, UiKit.dp(ctx, 20f), UiKit.dp(ctx, 14f))
-
-        val action = TextView(ctx)
-        action.text = "恢复默认配置"
-        action.setTextSize(HyperDesign.T_CAPTION)
-        action.setLineSpacing(0f, 1.2f)
-        action.setTextColor(cAccent())
-        action.paintFlags = action.paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
-        action.setPadding(UiKit.dp(ctx, 4f), UiKit.dp(ctx, 2f),
-                UiKit.dp(ctx, 4f), UiKit.dp(ctx, 2f))
-        action.background = UiKit.rippleBare(cRipple(), UiKit.dpf(ctx, 8f))
-        action.contentDescription = "重新应用模块内置的默认配置，会覆盖当前开关"
-        UiKit.pressable(action, 0.96f)
-        action.setOnClickListener(object : View.OnClickListener {
-            override fun onClick(v: View) {
-                confirmDefaults(action)
-            }
-        })
-        wrap.addView(action)
-
-        val hint = TextView(ctx)
-        hint.text = "重新套用模块内置的那套配置；会覆盖当前开关，" + "未设置的项（null）保持原样。"
-        hint.setTextSize(HyperDesign.T_LABEL)
-        hint.setLineSpacing(0f, 1.2f)
-        hint.setTextColor(cTxS())
-        val hlp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        hlp.topMargin = UiKit.dp(ctx, 2f)
-        wrap.addView(hint, hlp)
-        return wrap
     }
 
     /** 覆盖前给一次确认；确认后在后台线程写入，避免 commit() 卡住界面。 */
@@ -415,7 +333,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
             val error = failure
             post(Runnable {
                 anchor.isEnabled = true
-                anchor.text = "恢复默认配置"
+                anchor.text = "恢复默认"
                 if (error != null) {
                     toast("恢复失败：" + error.message)
                     return@Runnable
@@ -452,7 +370,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         titles.orientation = LinearLayout.VERTICAL
         val top = LinearLayout(ctx)
         top.gravity = Gravity.CENTER_VERTICAL
-        val title = skin.text("Mapadkiller", HyperDesign.T_SUBTITLE, Skin.MEDIUM, cTxP())
+        val title = skin.text("MapAdKiller", HyperDesign.T_SUBTITLE, Skin.MEDIUM, cTxP())
         title.isSingleLine = true
         title.ellipsize = android.text.TextUtils.TruncateAt.END
         top.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -471,11 +389,10 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         close.gravity = Gravity.CENTER
         close.contentDescription = "关闭面板"
         close.isFocusable = true
-        close.setPadding(skin.dp(14f), skin.dp(14f), skin.dp(14f), skin.dp(14f))
-        close.background = UiKit.rippleBare(cRipple(), skin.dp(24f).toFloat())
+        close.background = SquircleDrawable(tint(cTxS()), skin.dp(18f).toFloat())
         close.setOnClickListener { closeFrom("close_button") }
         UiKit.pressable(close, HyperDesign.PRESS_BUTTON)
-        head.addView(close, LinearLayout.LayoutParams(skin.dp(48f), skin.dp(48f)))
+        head.addView(close, LinearLayout.LayoutParams(skin.dp(44f), skin.dp(44f)))
         return head
     }
 
@@ -494,59 +411,6 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
             row.addView(button, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
         return row
-    }
-
-    /**
-     * The GitHub entry point, styled as a quiet text link next to the status pill.
-     *
-     * No filled background and no accent colour at rest: it sits at the same visual
-     * weight as the status pill beside it, and only the mark keeps a hint of colour so the
-     * row still reads as something tappable. Pressing it ripples and brightens.
-     *
-     * Opened through {@code ACTION_VIEW} rather than an in-app WebView. A WebView would
-     * drag a browser engine into a module that otherwise never opens a network page, and the
-     * user's own browser already has their GitHub session.
-     */
-    private fun authorLink(): View {
-        val url = "https://github.com/ldxm666/MapAdKiller"
-
-        val link = LinearLayout(ctx)
-        link.orientation = LinearLayout.HORIZONTAL
-        link.gravity = Gravity.CENTER_VERTICAL
-        link.setPadding(UiKit.dp(ctx, 6f), UiKit.dp(ctx, 3f),
-                UiKit.dp(ctx, 8f), UiKit.dp(ctx, 3f))
-        link.background = UiKit.rippleBare(cRipple(), UiKit.dpf(ctx, 10f))
-        link.contentDescription = "打开 GitHub 项目主页：Mapadkiller"
-
-        val linkLp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        linkLp.setMarginStart(UiKit.dp(ctx, 6f))
-        link.layoutParams = linkLp
-
-        val mark = GithubMark(ctx)
-        mark.setColor(cTxS())
-        val ms = UiKit.dp(ctx, 12f)
-        val markLp = LinearLayout.LayoutParams(ms, ms)
-        markLp.setMarginEnd(UiKit.dp(ctx, 5f))
-        link.addView(mark, markLp)
-
-        val label = TextView(ctx)
-        label.text = "GitHub"
-        label.setTextSize(HyperDesign.T_LABEL)
-        label.setLineSpacing(0f, 1.2f)
-        label.setTextColor(cTxS())
-        link.addView(label)
-
-        // Underline the label so it is unmistakably a link, and brighten the pair on press.
-        label.isSingleLine = true
-        label.ellipsize = android.text.TextUtils.TruncateAt.END
-        UiKit.pressable(link, 0.96f)
-        link.setOnClickListener(object : View.OnClickListener {
-            override fun onClick(v: View) {
-                openUrl(url)
-            }
-        })
-        return link
     }
 
     /** Fire an external VIEW intent, falling back to the raw string if nothing handles it. */
@@ -693,15 +557,8 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         chip.background = UiKit.rippleBare(cRipple(), UiKit.dpf(ctx, 10f))
         chip.setOnClickListener(object : View.OnClickListener {
             override fun onClick(v: View) {
-                // A known-newer version: the useful action is opening it, not re-checking.
-                if (updateState == U_NEW) {
-                    openUrl(updateDownloadUrl())
-                    return
-                }
-                if (updateState == U_FAILED) {
-                    Log.i(TAG, "event=update_check_retry")
-                }
-                startUpdateCheck(true)
+                if (query.isNotEmpty()) clearSearch()
+                if (selected == 0) startUpdateCheck(true) else select(0, true)
             }
         })
         versionChip = chip
@@ -733,26 +590,162 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
      * One state machine, several surfaces -- they must never disagree, and they must never
      * each fire their own request.
      */
+    private fun activeVersionTag(): String {
+        return try {
+            val label = PayloadHostBridge.activeVersionLabel()
+            if (label.isNotBlank()) label else ("v" + Version.NAME)
+        } catch (_: Throwable) {
+            "v" + Version.NAME
+        }
+    }
+
+    private fun compactVersionTag(): String {
+        return try {
+            val name = PayloadHostBridge.activePayloadVersionName.ifBlank { Version.NAME }
+            if (PayloadHostBridge.isHotPayloadActive()) "v$name (热更)" else "v$name"
+        } catch (_: Throwable) {
+            "v" + Version.NAME
+        }
+    }
+
+    private fun eligibleHotPayload(): PayloadUpdater.PayloadRelease? {
+        if (!FloatingConfig.isEmbedded()) return null
+        return try {
+            val release = UpdateChecker.latestPayload(ctx) ?: return null
+            if (PayloadUpdater.isEligible(release)) release else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun hasRollbackTarget(): Boolean {
+        if (!FloatingConfig.isEmbedded()) return false
+        return try {
+            PayloadHostBridge.isHotPayloadActive() ||
+                PayloadBootstrap.readActiveSlot(PayloadHostBridge.payloadRootDir(ctx)) != null
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun importUpdate() {
+        if (hotUpdateInFlight) return
+        val activity = ctx as? android.app.Activity
+        if (activity == null || !FloatingHooks.pickUpdate(activity) { uri ->
+            runPayloadTask("正在校验热更新文件…") { app ->
+                app.contentResolver.openInputStream(uri)?.use {
+                    PayloadUpdater.importLocal(PayloadHostBridge.payloadRootDir(app), it)
+                } ?: PayloadUpdater.StageResult(false, false, 0, "", "无法打开所选文件")
+            }
+        }) toast("无法打开系统文件选择器，请稍后重试")
+    }
+
+    private fun startHotPayloadUpdate(release: PayloadUpdater.PayloadRelease) {
+        runPayloadTask("正在下载 v${release.versionName}…") { app ->
+            PayloadUpdater.downloadAndStage(app, release) { pct ->
+                updateHandler.post {
+                    if (hotUpdateInFlight) {
+                        hotUpdateStatusText = "正在下载 v${release.versionName} · $pct%"
+                        paintUpdate()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun performFactoryRollback() {
+        if (hotUpdateInFlight) return
+        MotionDialog.confirm(ctx, "回退内置版本？", "将移除当前热更新并重启地图，保留已保存的设置。", "回退并重启", Runnable {
+            runPayloadTask("正在回退…") { app ->
+                val ok = PayloadUpdater.rollbackToFactory(PayloadHostBridge.payloadRootDir(app))
+                PayloadUpdater.StageResult(ok, ok, PayloadHostBridge.shellVersionCode,
+                    PayloadHostBridge.shellVersionName, if (ok) "" else "无法回退，请重试")
+            }
+        })
+    }
+
+    private fun runPayloadTask(label: String, task: (Context) -> PayloadUpdater.StageResult) {
+        if (!updateBusy.compareAndSet(false, true)) {
+            toast("正在处理更新，请稍候")
+            return
+        }
+        hotUpdateInFlight = true
+        hotUpdateStatusText = label
+        paintUpdate()
+        val app = ctx.applicationContext ?: ctx
+        Thread({
+            val result = try {
+                task(app)
+            } catch (error: Throwable) {
+                Log.w(TAG, "event=update_failed error=" + error.javaClass.simpleName)
+                PayloadUpdater.StageResult(false, false, 0, "", "更新失败，请检查文件和存储空间")
+            }
+            // A detached panel never flushes View.post. Finish the transition on the main looper.
+            updateHandler.post {
+                fun showStatus(message: String, busy: Boolean) {
+                    if (!busy) updateBusy.set(false)
+                    hotUpdateInFlight = busy
+                    hotUpdateStatusText = message
+                    CaptureGate.toast(app, message)
+                    if (isAttachedToWindow) paintUpdate()
+                }
+                if (!result.ok || !result.needsRestart) {
+                    showStatus(result.message, false)
+                    return@post
+                }
+                showStatus("v${result.versionName} 已就绪，正在重启地图", true)
+                // Give the document picker time to return focus. Never relaunch over another app.
+                updateHandler.postDelayed({
+                    if (!restartVisibleMap()) {
+                        showStatus("v${result.versionName} 已就绪，请手动重启地图", false)
+                    }
+                }, 850L)
+            }
+        }, "nk-payload-update").start()
+    }
+
+    /** A delayed alarm cannot open a background map on HyperOS. Start the new task while visible. */
+    private fun restartVisibleMap(): Boolean {
+        val activity = ctx as? android.app.Activity ?: return false
+        if (activity.isFinishing || activity.isDestroyed || !activity.hasWindowFocus() ||
+            CaptureGate.capturing(activity)) return false
+        return try {
+            val component = activity.packageManager.getLaunchIntentForPackage(activity.packageName)
+                ?.component ?: return false
+            if (component.packageName != activity.packageName) return false
+            val launch = android.content.Intent.makeRestartActivityTask(component)
+            activity.startActivity(launch)
+            Log.i(TAG, "event=update_restart package=" + activity.packageName)
+            // End this process on the same main-loop turn, before it can handle the new launch.
+            android.os.Process.killProcess(android.os.Process.myPid())
+            true
+        } catch (error: Throwable) {
+            Log.w(TAG, "event=update_restart_failed error=" + error.javaClass.simpleName)
+            false
+        }
+    }
+
     private fun paintUpdate() {
         var color = cTxS()
         var badge = false
-        var text = "v" + Version.NAME
+        val currentTag = compactVersionTag()
+        var text = currentTag
         when (updateState) {
             U_CHECKING -> {
                 text = "检查中…"
                 color = cTxS()
             }
             U_LATEST -> {
-                text = "v" + Version.NAME
+                text = currentTag
                 color = if (dark) 0xFF6BD68A.toInt() else 0xFF2E7D32.toInt()     // green
             }
             U_NEW -> {
-                text = "v" + Version.NAME + " → v" + updateLatest
+                text = currentTag + " → v" + updateLatest
                 color = hd().error
                 badge = true
             }
             else -> {
-                text = "v" + Version.NAME
+                text = currentTag
                 color = cTxS()
             }
         }
@@ -762,11 +755,18 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
             chip.setTextColor(color)
             chip.background = SquircleDrawable(tint(color), UiKit.dpf(ctx, HyperDesign.R_PILL))
             chip.contentDescription = if (badge)
-                "当前版本 v" + Version.NAME + "，线上有 v" + updateLatest + "，点此查看"
+                "当前版本 " + activeVersionTag() + "，线上有 v" + updateLatest + "，点此查看"
             else
-                "当前版本 v" + Version.NAME + "，点此检查更新"
+                "当前版本 " + activeVersionTag() + "，点此检查更新"
         }
         versionBadge?.visibility = if (badge) View.VISIBLE else View.GONE
+        aboutVersionRow?.text = "v" + PayloadHostBridge.activePayloadVersionName.removePrefix("v")
+        updateImportRow?.let { it.isEnabled = !hotUpdateInFlight }
+        updateFeedback?.let {
+            it.text = hotUpdateStatusText
+            it.visibility = if (hotUpdateStatusText == null) GONE else VISIBLE
+            it.setTextColor(if (hotUpdateInFlight) cAccent() else cTxS())
+        }
         aboutUpdateRow?.let { row ->
             row.text = aboutUpdateText()
             row.setTextColor(color)
@@ -775,7 +775,17 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
             // 「镜像下载」 only makes sense when there is something to download, and it names
             // the mirror it will open so the user knows what is about to happen.
             row.visibility = if (badge) View.VISIBLE else View.GONE
-            if (badge) row.text = "从服务器下载（" + mirrorHost() + "）"
+            if (badge) row.text = "从服务器下载完整包（" + mirrorHost() + "）"
+        }
+        aboutHotUpdateRow?.let { row ->
+            val hotRelease = eligibleHotPayload()
+            row.visibility = if (hotRelease != null) VISIBLE else GONE
+            row.isEnabled = !hotUpdateInFlight
+            if (hotRelease != null) row.text = "在线更新至 v${hotRelease.versionName}"
+        }
+        aboutRollbackRow?.let { row ->
+            row.visibility = if (hasRollbackTarget()) VISIBLE else GONE
+            row.isEnabled = !hotUpdateInFlight
         }
     }
 
@@ -810,13 +820,13 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         return (color and 0x00FFFFFF) or (if (dark) 0x26 shl 24 else 0x1A shl 24)
     }
 
-    /** The 「其他」 page line, worded for the same state. */
+    /** The 「热更新」 page line, worded for the same state. */
     private fun aboutUpdateText(): String {
         return when (updateState) {
             U_CHECKING -> "检查中…"
             // 带上命中的源（host），便于诊断「为什么这台机器查不到/查到的是旧版」。
             U_NEW -> "有新版本 v" + updateLatest + "（点此查看）" + sourceSuffix()
-            U_LATEST -> "✓ 已是最新 v" + Version.NAME
+            U_LATEST -> "已是最新版本 · 再次检查"
             U_FAILED -> "线上版本未获取（点此重试）"
             else -> "检查更新"
         }
@@ -930,15 +940,11 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         wrapLp.bottomMargin = UiKit.dp(ctx, 10f)
         wrap.layoutParams = wrapLp
 
-        val glyph = TextView(ctx)
-        glyph.text = "⌕"
-        glyph.setTextSize(HyperDesign.T_BODY1)
-        glyph.setLineSpacing(0f, 1.2f)
-        glyph.setTextColor(cTxS())
-        wrap.addView(glyph)
+        wrap.addView(Icon(ctx, Icon.SEARCH, cTxS()),
+            LinearLayout.LayoutParams(UiKit.dp(ctx, 18f), UiKit.dp(ctx, 18f)))
 
         val field = EditText(ctx)
-        field.hint = "搜索设置项 / 工具名"
+        field.hint = "搜索设置或工具"
         field.setHintTextColor(cTxS())
         field.setTextColor(cTxP())
         field.setTextSize(HyperDesign.T_BODY3)
@@ -1033,7 +1039,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         scroll.clipToPadding = false
         scroll.setPadding(UiKit.dp(ctx, 12f), 0, UiKit.dp(ctx, 12f), UiKit.dp(ctx, 8f))
         railScroll = scroll
-        val tabs = MiuixTabs(ctx, dark)
+        val tabs = MiuixTabs(ctx, dark, cAccent())
         rail = tabs
         scroll.addView(tabs, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         rebuildRail()
@@ -1050,14 +1056,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         tabs.select(selected.coerceIn(0, groups.size - 1), false)
     }
 
-    /**
-     * Bring the selected chip fully into view.
-     *
-     * 「外观」 is the last chip and starts off-screen, so the page the user just opened was
-     * unreachable without first swiping the chip row. Scrolling the rail on every selection
-     * also keeps a category reachable when the list grows, and it is one short animation per
-     * tap -- no loop, no idle work.
-     */
+    /** Keep the active tab visible after both taps and horizontal swipes. */
     private fun scrollRailToSelected(index: Int) {
         val scroller = railScroll ?: return
         val railView = rail ?: return
@@ -1099,12 +1098,21 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         body.alpha = 1f
         body.translationX = 0f
         body.translationY = 0f
-        // The about row is rebuilt with every page switch; drop the stale reference so a late
+        // The update rows are rebuilt on each page switch. Drop stale references so a late
         // update result cannot paint into a detached view.
         aboutUpdateRow = null
         aboutMirrorRow = null
         captureLogButton = null
-        liveModeValueView = null
+        livePlatforms = null
+        cancelPromotionCheck()
+        liveRouteView = null
+        styleButtons.clear()
+        testButton = null
+        aboutHotUpdateRow = null
+        aboutRollbackRow = null
+        aboutVersionRow = null
+        updateImportRow = null
+        updateFeedback = null
         liveCapsView = null
         body.removeAllViews()
         // The old rows (and their sliders / switches) are gone with the body; drop the refs so
@@ -1123,13 +1131,9 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
             renderSearchResults()
         } else {
             val g = groups[index]
-            // 服务器公告：**第一个 chip 的顶部**细横幅（未读时高亮 + 红点，已读后退成一行常驻）。
-            // ★ 不能用 label=="首页" 判断：高德第一页叫「首页」，百度叫「界面」，腾讯叫「悬浮窗」
-            //   —— 按名字匹配会让百度/腾讯永远看不到横幅（百度真机验证时踩到）。
-            // 「其他」页那两行是兜底入口，主入口在这里 —— 用户不会为了看公告翻进其他页。
-            if (index == 0) {
-                val announce = buildAnnounceBanner()
-                if (announce != null) body.addView(announce)
+            if (g.label == PAGE_UPDATE) {
+                body.addView(buildUpdateRows())
+                buildAnnounceBanner()?.let { body.addView(it) }
             }
             // 首次使用：高德地图官方基线数据抓取（仅高德需要；百度/腾讯无服务端下发卡片基线）
             if ("首页" == g.label && !Vendor.baidu() && !Vendor.tmap()) {
@@ -1161,27 +1165,12 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
                     for (item in sectionItems) body.addView(buildRow(item))
                 }
             }
-            // 滑块行**独立于 items/sections** 渲染：巡航页要「先开关、后阈值」。
-            // 「恢复默认」和「关闭悬浮窗」只属于纯外观页 —— 巡航页挂上去就是错的，
-            // 所以用 items == null 做判据，别让它跑到别的页面。
-            val metrics = g.metrics
-            if (metrics != null) {
-                for (m in metrics) body.addView(buildMetricRow(m))
-                if (g.items == null && g.sections == null) {
-                    body.addView(buildAppearanceResetRow())
-                    val offRow = buildFloatOffRow()
-                    if (offRow != null) body.addView(offRow)
-                }
-            }
-            // 当前版本 / 检查更新：挂在「其他」页底部。免 root 内置版没有 MainActivity，
-            // 这两行是它唯一的版本信息与更新入口。
+            g.metrics?.forEach { body.addView(buildMetricRow(it)) }
+            if (g.label == PAGE_FLOAT) body.addView(buildAppearanceResetRow())
+            if (g.label == PAGE_ISLAND) body.addView(buildLiveActivityRows())
             if (g.about) {
-                // 服务器公告：一行开关 + 一行入口。排在版本行上面 —— 公告是作者要用户
-                // 立刻看到的东西，版本号是查资料时才看的。
                 body.addView(buildAnnounceRows())
-                body.addView(buildLiveActivityRows())
                 body.addView(buildCaptureLogRow())
-                body.addView(buildAboutRows())
             }
         }
         bodyScroll?.post {
@@ -1241,6 +1230,20 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
             total++
         }
 
+        val pageHits = listOf(
+            PAGE_UPDATE to "热更新 导入文件 本地更新 版本 检查更新 回退 apk",
+            PAGE_ISLAND to "超级岛 实况通知 平台模式 小米 hyperos oppo coloros 流体云 android 样式 接力 进度条 测试通知",
+            PAGE_FLOAT to "悬浮窗 外观 面板 重置"
+        ).filter { (_, terms) -> terms.contains(query) }
+        total += pageHits.size
+        for ((label, _) in pageHits) {
+            body.addView(captureButton("打开「$label」").apply {
+                setOnClickListener {
+                    clearSearch()
+                    select(indexOfGroup(label), false)
+                }
+            }, matchWrap().apply { topMargin = UiKit.dp(ctx, 6f) })
+        }
         searchCount?.visibility = View.VISIBLE
         searchCount?.text = total.toString() + " 项"
 
@@ -1260,7 +1263,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
             for (item in e.value) body.addView(buildRow(item))
         }
         if (metricHits.isNotEmpty()) {
-            body.addView(sectionHeader("外观", metricHits.size))
+            body.addView(sectionHeader(PAGE_FLOAT, metricHits.size))
             for (m in metricHits) body.addView(buildMetricRow(m))
         }
     }
@@ -1282,6 +1285,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
 
         val texts = LinearLayout(ctx)
         texts.orientation = LinearLayout.VERTICAL
+        if (item.key != null) texts.setPaddingRelative(0, 0, UiKit.dp(ctx, 12f), 0)
 
         val title = TextView(ctx)
         title.text = item.title
@@ -1339,6 +1343,10 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
                             switches["mine_apply"]?.setChecked(true, true)
                         }
                     }
+                    if (key == FloatingConfig.K_FLOAT_ENABLED && !next) {
+                        if (isOpen()) close()
+                        toast("悬浮窗已关闭。" + floatRecoveryHint())
+                    }
                     if (key == LiveActivityConfig.K_LIVE_ACTIVITY_ENABLED) {
                         refreshLiveActivityViews()
                     }
@@ -1389,21 +1397,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
 
     /* ------------------------------------------------------------------ 服务器公告 */
 
-    /**
-     * 「首页」顶部那条细横幅 —— 公告的**主入口**。
-     *
-     * 两种状态，同一处渲染：
-     *
-     *  * **有未读**：accent 色调底 + 红点 + 「查看 ›」，一眼能看见；
-     *  * **已读**：退成一行常驻的「最新公告 ›」，只提供重看。
-     *
-     * 用的全是这个文件已有的原子：[UiKit.plate] 做底色、[UiKit.ripple] 做水波、
-     * [UiKit.pressable] 做按压反馈，配色取 `cAccent/cTxS/cDotBad`，
-     * 和首页「首次使用」卡片是同一套观感。
-     *
-     * 2026：底色原子已从 UiKit.plate（四分之一圆弧）换成 SquircleDrawable
-     * （连续曲率），与模块版 Skin.solid() 同一套几何。
-     */
+    /** 热更新操作下方保留最近公告，未读时强调显示。 */
     private fun buildAnnounceBanner(): View? {
         var unread = false
         var latest: String? = null
@@ -1584,98 +1578,82 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         return row
     }
 
-    /* ------------------------------------------------------------------ 关于 / 更新 */
+    /** 默认第一页，集中显示运行版本、本地导入、在线更新和回退。 */
+    private fun buildUpdateRows(): View {
+        val skin = Skin(ctx, dark)
+        val wrap = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(skin.dp(10f), skin.dp(6f), skin.dp(10f), skin.dp(8f))
+        }
+        val status = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = skin.solid(if (dark) 0x0FFFFFFF else 0x09000000, 18f)
+            setPadding(skin.dp(16f), skin.dp(14f), skin.dp(16f), skin.dp(14f))
+        }
+        val head = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(skin.text("当前模块", 13f, Skin.MEDIUM, cTxS()),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val origin = if (PayloadHostBridge.isHotPayloadActive()) "热更新运行中" else "内置版运行中"
+        head.addView(skin.text(origin, 12f, Skin.MEDIUM, cAccent()))
+        status.addView(head, matchWrap())
+        val version = skin.text("", 24f, Skin.MEDIUM, cTxP())
+        aboutVersionRow = version
+        status.addView(version, matchWrap().apply { topMargin = skin.dp(4f) })
+        val base = PayloadHostBridge.shellVersionName.removePrefix("v")
+        val host = when {
+            Vendor.baidu() -> "百度地图"
+            Vendor.tmap() -> "腾讯地图"
+            else -> "高德地图"
+        }
+        status.addView(skin.text("$host  ·  内置版本 v$base", 13f, Skin.REGULAR, cTxS()),
+            matchWrap().apply { topMargin = skin.dp(4f) })
+        wrap.addView(status, matchWrap())
+        val feedback = skin.caption("").apply { visibility = GONE }
+        updateFeedback = feedback
+        wrap.addView(feedback, matchWrap().apply { topMargin = skin.dp(10f) })
 
-    /**
-     * 当前版本 + 检查更新。渲染在带 [PanelTypes.Group.about] 的那一页（「其他」）底部。
-     *
-     * 必须在面板里而不是 `MainActivity` 里：免 root 内置版**没有** MainActivity，
-     * 悬浮面板是它唯一的设置界面。
-     *
-     * 用 [UpdateChecker] 的现有入口，不另造 API：
-     * `latest(Context)` / `isOutdated(Context)` / `check(Context, boolean, Callback)`。
-     * `check` 的回调**已经**在主线程（内部有 Handler），所以这里直接改控件。
-     *
-     * 四种状态与文案：检查中「检查中…」；有新版「有新版本 vX（点此查看）」→ 点击打开
-     * [Version.RELEASES]；已最新「✓ 已是最新 v当前」；失败「线上版本未获取（点此重试）」。
-     * 打开发链接沿用面板既有的 [openUrl]（ACTION_VIEW + NEW_TASK）。
-     */
-    private fun buildAboutRows(): View {
-        val wrap = LinearLayout(ctx)
-        wrap.orientation = LinearLayout.VERTICAL
-        wrap.setPadding(UiKit.dp(ctx, 20f), UiKit.dp(ctx, 8f),
-                UiKit.dp(ctx, 20f), UiKit.dp(ctx, 14f))
+        val local = LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = skin.solid(tint(cAccent()), 16f)
+            minimumHeight = skin.dp(56f)
+            setPadding(skin.dp(16f), skin.dp(8f), skin.dp(16f), skin.dp(8f))
+            addView(Icon(ctx, Icon.DOWNLOAD, cAccent()), LinearLayout.LayoutParams(skin.dp(22f), skin.dp(22f)))
+            addView(skin.text("导入热更新文件", 16f, Skin.MEDIUM, cAccent()),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = skin.dp(10f) })
+            addView(Icon(ctx, Icon.CHEVRON, cAccent()), LinearLayout.LayoutParams(skin.dp(18f), skin.dp(18f)))
+            isFocusable = true
+            setOnClickListener { importUpdate() }
+            UiKit.pressable(this, HyperDesign.PRESS_ROW)
+        }
+        updateImportRow = local
+        wrap.addView(local, matchWrap().apply { topMargin = skin.dp(12f) })
+        val hot = captureButton("").apply {
+            setOnClickListener { eligibleHotPayload()?.let(::startHotPayloadUpdate) }
+        }
+        aboutHotUpdateRow = hot
+        wrap.addView(hot, matchWrap().apply { topMargin = skin.dp(8f) })
+        wrap.addView(skin.text("请选择模块热更新包（APK）。校验通过后会自动重启$host，当前导航将中断。", 13f, Skin.REGULAR, cTxS()).apply {
+            setLineSpacing(0f, 1.18f)
+            setPadding(skin.dp(4f), 0, skin.dp(4f), 0)
+        }, matchWrap().apply { topMargin = skin.dp(10f) })
 
-        val version = TextView(ctx)
-        version.text = "当前版本 v" + Version.NAME
-        version.setTextSize(HyperDesign.T_CAPTION)
-        version.setLineSpacing(0f, 1.2f)
-        version.setTextColor(cTxS())
-        wrap.addView(version)
-
-        val update = TextView(ctx)
-        update.setTextSize(HyperDesign.T_CAPTION)
-        update.setLineSpacing(0f, 1.2f)
-        update.setTextColor(cAccent())
-        update.paintFlags = update.paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
-        update.setPadding(UiKit.dp(ctx, 4f), UiKit.dp(ctx, 6f),
-                UiKit.dp(ctx, 4f), UiKit.dp(ctx, 6f))
-        update.background = UiKit.rippleBare(cRipple(), UiKit.dpf(ctx, 8f))
-        UiKit.pressable(update, 0.96f)
-        // Same state machine as the header chip: this row never queries on its own.
-        aboutUpdateRow = update
-        update.setOnClickListener(object : View.OnClickListener {
-            override fun onClick(v: View) {
-                if (updateState == U_NEW) {
-                    openUrl(updateDownloadUrl())
-                    return
-                }
-                startUpdateCheck(true)
-            }
-        })
-        val ulp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        ulp.topMargin = UiKit.dp(ctx, 2f)
-        wrap.addView(update, ulp)
-
-        // 「镜像下载」：GitHub 下载页在国内常常打不开，给一个反代入口。
-        // 只在有新版时出现，避免平时占位置。
-        val mirror = TextView(ctx)
-        mirror.setTextSize(HyperDesign.T_CAPTION)
-        mirror.setLineSpacing(0f, 1.2f)
-        mirror.setTextColor(cAccent())
-        mirror.paintFlags = mirror.paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
-        mirror.setPadding(UiKit.dp(ctx, 4f), UiKit.dp(ctx, 2f),
-                UiKit.dp(ctx, 4f), UiKit.dp(ctx, 6f))
-        mirror.background = UiKit.rippleBare(cRipple(), UiKit.dpf(ctx, 8f))
-        UiKit.pressable(mirror, 0.96f)
-        mirror.setOnClickListener(object : View.OnClickListener {
-            override fun onClick(v: View) {
-                val url = UpdateChecker.downloadUrl(ctx)
-                if (url == null) {
-                    toast("尚未获取下载地址，请先检查更新")
-                    return
-                }
-                openUrl(url)
-            }
-        })
+        val check = captureButton("").apply {
+            setOnClickListener { if (updateState == U_NEW) openUrl(updateDownloadUrl()) else startUpdateCheck(true) }
+        }
+        aboutUpdateRow = check
+        wrap.addView(check, matchWrap().apply { topMargin = skin.dp(16f) })
+        val mirror = captureButton("").apply {
+            setOnClickListener { UpdateChecker.downloadUrl(ctx)?.let(::openUrl) ?: toast("请先检查更新") }
+        }
         aboutMirrorRow = mirror
-        val mlp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        wrap.addView(mirror, mlp)
-
-        val sigNote = TextView(ctx)
-        sigNote.text = "安装与签名说明：同系列免 Root 内置版（如 2.3.7 → 2.3.8）签名一致，可直接覆盖升级；" +
-                "若安装提示“签名不一致 / 无法安装”，请先彻底卸载官方原版或其它修改版地图（勿勾选保留数据）后再安装。"
-        sigNote.setTextSize(HyperDesign.T_LABEL)
-        sigNote.setLineSpacing(0f, 1.25f)
-        sigNote.setTextColor(cTxS())
-        val slp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        slp.topMargin = UiKit.dp(ctx, 8f)
-        wrap.addView(sigNote, slp)
-
-        paintUpdate()       // paint from the shared state, not from a fresh request
+        wrap.addView(mirror, matchWrap().apply { topMargin = skin.dp(6f) })
+        val rollback = skin.textButton("回退到内置版本").apply {
+            setTextColor(cTxS())
+            setOnClickListener { performFactoryRollback() }
+        }
+        aboutRollbackRow = rollback
+        wrap.addView(rollback, matchWrap().apply { topMargin = skin.dp(6f) })
+        paintUpdate()
         return wrap
     }
 
@@ -1794,17 +1772,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
             pillLp.bottomMargin = UiKit.dp(ctx, 8f)
             wrap.addView(pill, pillLp)
 
-            val button = TextView(ctx)
-            button.text = label
-            button.setTextSize(HyperDesign.T_BODY3)
-            button.setLineSpacing(0f, 1.2f)
-            button.setTextColor(0xFFFFFFFF.toInt())
-            button.setTypeface(android.graphics.Typeface.DEFAULT_BOLD)
-            button.gravity = Gravity.CENTER
-            button.setPadding(0, UiKit.dp(ctx, 13f), 0, UiKit.dp(ctx, 13f))
-            button.minimumHeight = UiKit.dp(ctx, 40f)
-            button.background = UiKit.gradient(cAccentTop(), cAccentBottom(),
-                    UiKit.dpf(ctx, 14f))
+            val button = captureButton(label)
             button.contentDescription = label
             UiKit.pressable(button, 0.97f)
             button.setOnClickListener(object : View.OnClickListener {
@@ -1934,11 +1902,9 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         banner.gravity = Gravity.CENTER_VERTICAL
         banner.setPadding(UiKit.dp(ctx, HyperDesign.ROW_PAD.toFloat()), UiKit.dp(ctx, HyperDesign.S2.toFloat()),
                 UiKit.dp(ctx, HyperDesign.ROW_PAD.toFloat()), UiKit.dp(ctx, HyperDesign.S2.toFloat()))
-        // 两种状态同一套几何：squircle 16dp + 纯色。渐变只留给 CTA 按钮。
-        banner.background = if (all)
-            SquircleDrawable(cAccent(), UiKit.dpf(ctx, HyperDesign.R_CARD))
-        else
-            SquircleDrawable(cWarn(), UiKit.dpf(ctx, HyperDesign.R_CARD))
+        val tone = if (all) cAccent() else cWarn()
+        banner.setTextColor(tone)
+        banner.background = SquircleDrawable(tint(tone), UiKit.dpf(ctx, HyperDesign.R_CARD))
         banner.contentDescription = if (all)
             "净化拦截已开启，点这里查看或调整"
         else
@@ -1963,7 +1929,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
     /**
      * 「一键省电」and friends: a full-width accent button above the group's body.
      *
-     * Uses the same accent gradient as the selected chip and the same press feel as the
+     * Uses the same muted fill and press feedback as the
      * footer link, so it reads as part of the sheet rather than as a system button. After the
      * action runs, [sync] re-reads every switch so the rows below show the new state
      * instead of the stale one.
@@ -1974,17 +1940,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         wrap.setPadding(UiKit.dp(ctx, 20f), UiKit.dp(ctx, 10f),
                 UiKit.dp(ctx, 20f), UiKit.dp(ctx, 4f))
 
-        val button = TextView(ctx)
-        button.text = action.label()
-        button.setTextSize(HyperDesign.T_BODY3)
-        button.setLineSpacing(0f, 1.2f)
-        button.setTextColor(0xFFFFFFFF.toInt())
-        button.setTypeface(android.graphics.Typeface.DEFAULT_BOLD)
-        button.gravity = Gravity.CENTER
-        button.setPadding(0, UiKit.dp(ctx, 13f), 0, UiKit.dp(ctx, 13f))
-        button.minimumHeight = UiKit.dp(ctx, 40f)
-        button.background = UiKit.gradient(cAccentTop(), cAccentBottom(),
-                UiKit.dpf(ctx, 14f))
+        val button = captureButton(action.label())
         button.contentDescription = action.label() + "：一次把所有净化拦截打开"
         UiKit.pressable(button, 0.97f)
         button.setOnClickListener(object : View.OnClickListener {
@@ -2122,6 +2078,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         }
         keys.add(LiveActivityConfig.K_LIVE_ACTIVITY_ENABLED)
         keys.add(LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM)
+        keys.add(LiveActivityConfig.KEY_ISLAND_STYLE)
         return java.util.Collections.singletonMap(groupKey, keys)
     }
 
@@ -2266,125 +2223,159 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
     }
 
     private fun buildLiveActivityRows(): View {
-        val wrap = LinearLayout(ctx)
-        wrap.orientation = LinearLayout.VERTICAL
-        wrap.setPadding(UiKit.dp(ctx, 6f), UiKit.dp(ctx, 4f),
-                UiKit.dp(ctx, 6f), 0)
-
-        wrap.addView(sectionHeader("系统实况活动通知", 3))
-        wrap.addView(buildRow(PanelTypes.Item(
-            LiveActivityConfig.K_LIVE_ACTIVITY_ENABLED,
-            "开启实况活动通知",
-            "导航进行中自动增强小米超级岛、OPPO 流体云或 Android 原生实况胶囊。"
-        )))
-
-        // 平台模式选择器（0..4）
-        val modeRow = LinearLayout(ctx)
-        modeRow.orientation = LinearLayout.HORIZONTAL
-        modeRow.gravity = Gravity.CENTER_VERTICAL
-        modeRow.minimumHeight = UiKit.dp(ctx, HyperDesign.ROW_H.toFloat())
-        modeRow.setPadding(
-            UiKit.dp(ctx, HyperDesign.ROW_PAD.toFloat()), UiKit.dp(ctx, HyperDesign.S2.toFloat()),
-            UiKit.dp(ctx, HyperDesign.ROW_PAD.toFloat()), UiKit.dp(ctx, HyperDesign.S2.toFloat())
-        )
-        modeRow.background = UiKit.rippleBare(cRipple(), UiKit.dpf(ctx, HyperDesign.R_CONTROL))
-        modeRow.isClickable = true
-        UiKit.pressable(modeRow, HyperDesign.PRESS_ROW)
-
-        val modeTexts = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        val modeTitle = TextView(ctx).apply {
-            text = "实况通知平台模式"
-            setTextSize(HyperDesign.T_BODY1)
-            setLineSpacing(0f, 1.2f)
-            setTextColor(cTxP())
-            typeface = Skin.MEDIUM
+        val skin = Skin(ctx, dark)
+        val wrap = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(skin.dp(10f), 0, skin.dp(10f), skin.dp(6f))
         }
-        modeTexts.addView(modeTitle)
-        val modeVal = TextView(ctx).apply {
-            setTextSize(HyperDesign.T_BODY3)
-            setLineSpacing(0f, 1.2f)
+        val heading = LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(skin.dp(6f), 0, skin.dp(6f), 0)
+            addView(skin.text("通知平台", 13f, Skin.MEDIUM, cTxS()))
+            val routeView = skin.text("", 13f, Skin.MEDIUM, cAccent()).apply {
+                gravity = Gravity.END
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            }
+            liveRouteView = routeView
+            addView(routeView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        wrap.addView(heading, matchWrap())
+        val platforms = LivePlatformSelector(ctx, dark, cAccent()) { mode ->
+            val saved = FloatingConfig.writeInt(LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM, mode)
+            FloatingConfig.invalidate()
+            if (saved && LiveActivityConfig.readPlatform(ctx.packageName) == mode) {
+                LiveActivityPublisher.cancelTestNotification(ctx)
+            } else {
+                toast(writeFailedHint())
+                refreshStatus()
+            }
+            refreshLiveActivityViews()
+        }
+        livePlatforms = platforms
+        wrap.addView(platforms, matchWrap().apply { topMargin = skin.dp(6f) })
+        val hint = skin.text("", 13f, Skin.REGULAR, cTxS()).apply {
+            setLineSpacing(0f, 1.15f)
+            setPadding(skin.dp(6f), 0, skin.dp(6f), 0)
+        }
+        liveCapsView = hint
+        wrap.addView(hint, matchWrap().apply { topMargin = skin.dp(8f) })
+
+        val styles = LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = skin.solid(if (dark) 0x0DFFFFFF else 0x09000000, 16f)
+            val pad = skin.dp(4f)
+            setPadding(pad, pad, pad, pad)
+        }
+        for ((style, name) in listOf(LiveActivityConfig.STYLE_RELAY to "接力卡片",
+                                     LiveActivityConfig.STYLE_PROGRESS to "多段进度条")) {
+            val pill = skin.text(name, 14f, Skin.MEDIUM, cTxP()).apply {
+                gravity = Gravity.CENTER
+                minimumHeight = skin.dp(40f)
+                isFocusable = true
+                setOnClickListener {
+                    if (LiveActivityConfig.writeIslandStyle(ctx, style)) {
+                        LiveActivityPublisher.cancelTestNotification(ctx)
+                        refreshLiveActivityViews()
+                    } else toast(writeFailedHint())
+                }
+            }
+            styleButtons[style] = pill
+            styles.addView(pill, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        wrap.addView(styles, matchWrap().apply { topMargin = skin.dp(12f) })
+        val test = captureButton("发送测试通知").apply {
             setTextColor(cAccent())
-        }
-        liveModeValueView = modeVal
-        modeTexts.addView(modeVal, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = UiKit.dp(ctx, 3f) })
-        modeRow.addView(modeTexts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        modeRow.addView(TextView(ctx).apply {
-            text = "›"
-            setTextSize(HyperDesign.T_SUBTITLE)
-            setTextColor(cTxS())
-        })
-        modeRow.setOnClickListener { showLivePlatformDialog() }
-        wrap.addView(modeRow, matchWrap())
-
-        val capsView = TextView(ctx).apply {
-            setTextSize(HyperDesign.T_LABEL)
-            setLineSpacing(0f, 1.25f)
-            setTextColor(cTxS())
-            setPadding(
-                UiKit.dp(ctx, HyperDesign.ROW_PAD.toFloat()), UiKit.dp(ctx, 2f),
-                UiKit.dp(ctx, HyperDesign.ROW_PAD.toFloat()), UiKit.dp(ctx, 8f)
-            )
-        }
-        liveCapsView = capsView
-        wrap.addView(capsView, matchWrap())
-
-        val testBtn = captureButton("发送测试实况通知")
-        testBtn.setOnClickListener {
-            try {
-                val res = LiveActivityPublisher.postTestNotification(ctx)
-                toast(res.message)
-                refreshLiveActivityViews()
-            } catch (t: Throwable) {
-                toast("发送测试通知失败：" + (t.message ?: t.javaClass.simpleName))
+            background = skin.solid(tint(cAccent()), 14f)
+            setOnClickListener {
+                cancelPromotionCheck()
+                try {
+                    val result = LiveActivityPublisher.postTestNotification(ctx)
+                    toast(result.message)
+                    refreshLiveActivityViews(result)
+                } catch (error: Throwable) {
+                    liveRouteView?.text = "发送失败"
+                    liveRouteView?.setTextColor(cDotBad())
+                    toast("通知发送失败，请检查通知权限")
+                    Log.w(TAG, "event=test_post_error error=" + error.javaClass.simpleName)
+                }
             }
         }
-        val testWrap = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(UiKit.dp(ctx, 14f), 0, UiKit.dp(ctx, 14f), UiKit.dp(ctx, 6f))
-            addView(testBtn, matchWrap())
-        }
-        wrap.addView(testWrap, matchWrap())
+        testButton = test
+        wrap.addView(test, matchWrap().apply { topMargin = skin.dp(10f) })
         refreshLiveActivityViews()
         return wrap
     }
 
-    private fun showLivePlatformDialog() {
-        val modes = IntArray(5) { it }
-        val labels = Array(5) { i -> LiveActivityConfig.platformLabel(modes[i]) }
-        val cur = LiveActivityConfig.normalizePlatform(
-            FloatingConfig.readInt(LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM, LiveActivityConfig.DEFAULT_PLATFORM)
-        )
-        android.app.AlertDialog.Builder(ctx)
-            .setTitle("选择实况通知平台模式")
-            .setSingleChoiceItems(labels, cur) { dlg, which ->
-                val ok = FloatingConfig.writeInt(LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM, which)
-                if (ok) {
-                    FloatingConfig.invalidate()
-                    refreshLiveActivityViews()
-                    toast("已切换为：${LiveActivityConfig.platformLabel(which)}")
-                } else {
-                    toast(writeFailedHint())
-                    refreshStatus()
-                }
-                dlg.dismiss()
-            }
-            .setNegativeButton("取消", null)
-            .show()
+    private fun cancelPromotionCheck() {
+        promotionCheck?.let { liveRouteView?.removeCallbacks(it) }
+        promotionCheck = null
     }
 
-    private fun refreshLiveActivityViews() {
-        val mode = LiveActivityConfig.normalizePlatform(
-            FloatingConfig.readInt(LiveActivityConfig.K_LIVE_ACTIVITY_PLATFORM, LiveActivityConfig.DEFAULT_PLATFORM)
-        )
-        liveModeValueView?.text = LiveActivityConfig.platformLabel(mode)
-        val caps = try {
-            LiveActivityPlatform.probeCapabilities(ctx, ctx.packageName, mode).summaryText()
-        } catch (t: Throwable) {
-            "capability_probe_failed: ${t.javaClass.simpleName}"
+    private fun refreshLiveActivityViews(result: LiveActivityPublisher.PublishResult? = null) {
+        cancelPromotionCheck()
+        val platforms = livePlatforms ?: return
+        // Read through the same preference decoder as the publisher, including legacy strings.
+        val mode = LiveActivityConfig.readPlatform(ctx.packageName)
+        platforms.select(mode)
+        val enabled = LiveActivityConfig.readEnabled(ctx.packageName) && mode != LiveActivityConfig.PLATFORM_OFF
+        val style = if (LiveActivityConfig.readIslandStyle(ctx.packageName) == LiveActivityConfig.STYLE_PROGRESS)
+            LiveActivityConfig.STYLE_PROGRESS else LiveActivityConfig.STYLE_RELAY
+        for ((id, button) in styleButtons) {
+            val chosen = id == style
+            button.isSelected = chosen
+            button.setTextColor(if (chosen) cAccent() else cTxS())
+            button.background = if (chosen) SquircleDrawable(tint(cAccent()), UiKit.dpf(ctx, 12f))
+                else UiKit.rippleBare(cRipple(), UiKit.dpf(ctx, 12f))
         }
-        liveCapsView?.text = "设备能力：$caps"
+        val caps = if (enabled) runCatching {
+            LiveActivityPlatform.probeCapabilities(ctx, ctx.packageName, mode)
+        }.getOrNull() else null
+        liveRouteView?.apply {
+            text = when {
+                !enabled -> "已关闭"
+                result != null -> result.requestLabel()
+                else -> caps?.routeLabel().orEmpty()
+            }
+            setTextColor(when {
+                !enabled -> cTxS()
+                result?.posted == false -> cDotBad()
+                else -> cAccent()
+            })
+        }
+        liveCapsView?.text = when {
+            !enabled -> "实况通知已关闭"
+            result?.posted == false -> result.message
+            caps == null -> "暂时无法读取系统通知能力"
+            else -> caps.routeHint(embedded = true)
+        }
+        testButton?.apply {
+            text = when {
+                !enabled -> "实况通知已关闭"
+                caps?.islandRoute == IslandCapability.RenderRoute.HYPEROS_TEMPLATE_V2 -> "测试小米原生模板"
+                caps?.islandRoute == IslandCapability.RenderRoute.ANDROID_LIVE_UPDATE -> "测试 Android 实况"
+                else -> "发送测试通知"
+            }
+            isEnabled = enabled
+            alpha = if (enabled) 1f else 0.55f
+        }
+        if (!enabled) LiveActivityPublisher.cancelTestNotification(ctx)
+        val checkId = result?.promotionCheckId ?: return
+        val label = liveRouteView ?: return
+        if (!enabled || checkId == 0L) return
+        // A test uses a fixed notification ID. Verify the exact request after Android has processed it.
+        val check = Runnable {
+            promotionCheck = null
+            if (!label.isAttachedToWindow || liveRouteView !== label) return@Runnable
+            val promoted = LiveActivityPublisher.readTestPromotion(ctx, checkId)
+            Log.i(LiveActivityPublisher.TAG, "event=live_test_checked package=${ctx.packageName} promoted=$promoted")
+            label.text = when (promoted) {
+                true -> "系统已确认 Android 实况"
+                false -> "暂未获准 Android 实况"
+                null -> "暂未确认 Android 实况"
+            }
+        }
+        promotionCheck = check
+        label.postDelayed(check, 1200L)
     }
 
     /* ------------------------------------------------------------ 主动抓包（诊断） */
@@ -2407,14 +2398,14 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         }
 
         val capTitle = TextView(ctx)
-        capTitle.text = "运行诊断日志抓取（排障用 txt，非高德云端基线）"
+        capTitle.text = "运行诊断"
         capTitle.setTextSize(HyperDesign.T_CAPTION)
         capTitle.setTypeface(android.graphics.Typeface.DEFAULT_BOLD)
         capTitle.setTextColor(cTxP())
         capTitle.setPadding(UiKit.dp(ctx, 2f), 0, UiKit.dp(ctx, 2f), UiKit.dp(ctx, 8f))
         wrap.addView(capTitle, matchWrap())
 
-        val before = captureButton("导出完整诊断日志（立即生成 txt）")
+        val before = captureButton("导出诊断日志")
         before.setOnClickListener(object : View.OnClickListener {
             override fun onClick(v: View) {
                 toast("正在整理完整诊断日志…")
@@ -2434,7 +2425,8 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
                 }, "nk-float-diag").start()
             }
         })
-        wrap.addView(before, matchWrap())
+        val actions = LinearLayout(ctx)
+        actions.addView(before, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
         val after = captureButton(captureLogLabel())
         after.setOnClickListener(object : View.OnClickListener {
@@ -2452,14 +2444,12 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
             }
         })
         captureLogButton = after
-        val lp = matchWrap()
-        lp.topMargin = UiKit.dp(ctx, 8f)
-        wrap.addView(after, lp)
-
+        actions.addView(after, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = UiKit.dp(ctx, 8f)
+        })
+        wrap.addView(actions, matchWrap())
         val hint = TextView(ctx)
-        hint.text = "作用：记录当前【${hostName} (${ctx.packageName})】的 Hook 拦截状态、界面结构与开关读写日志，用于问题反馈排障。\n" +
-                "「前 10 分钟」立刻导出已记录内容；「后 10 分钟」从点击起录制并同步落盘。" +
-                "文件存到「Download/Mapadkiller/」（若无权限则写入 Android/data/${ctx.packageName}/files/NavKit/）。"
+        hint.text = "导出${hostName}现有日志，或从现在开始录制。文件保存在 Download/Mapadkiller，写入受限时存入应用文件夹。"
         hint.setTextSize(HyperDesign.T_LABEL)
         hint.setLineSpacing(0f, 1.25f)
         hint.setTextColor(cTxS())
@@ -2567,18 +2557,15 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
     }
 
     private fun captureButton(text: String): TextView {
-        val button = TextView(ctx)
-        button.text = text
-        button.setTextSize(HyperDesign.T_BODY3)
-        button.setLineSpacing(0f, 1.2f)
-        button.setTextColor(0xFFFFFFFF.toInt())
-        button.setTypeface(android.graphics.Typeface.DEFAULT_BOLD)
-        button.gravity = Gravity.CENTER
-        button.setPadding(0, UiKit.dp(ctx, 13f), 0, UiKit.dp(ctx, 13f))
-        button.minimumHeight = UiKit.dp(ctx, 40f)
-        button.background = UiKit.gradient(cAccentTop(), cAccentBottom(),
-                UiKit.dpf(ctx, 14f))
-        UiKit.pressable(button, 0.97f)
+        val skin = Skin(ctx, dark)
+        val button = skin.text(text, 14f, Skin.MEDIUM, cTxP()).apply {
+            gravity = Gravity.CENTER
+            isFocusable = true
+            minimumHeight = skin.dp(46f)
+            setPadding(skin.dp(8f), skin.dp(8f), skin.dp(8f), skin.dp(8f))
+            background = skin.solid(if (dark) 0x12FFFFFF else 0x0C000000, 14f)
+        }
+        UiKit.pressable(button, HyperDesign.PRESS_BUTTON)
         return button
     }
 
@@ -2588,10 +2575,10 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
     }
 
     private fun captureLogLabel(): String {
-        if (!CaptureLog.running()) return "抓取后 10 分钟日志（从现在开始录）"
+        if (!CaptureLog.running()) return "录制 10 分钟"
         val left = CaptureLog.remainSeconds()
         return String.format(java.util.Locale.US,
-                "正在录制运行诊断日志… 剩余 %d:%02d（点此提前结束）", left / 60, left % 60)
+                "停止 · %d:%02d", left / 60, left % 60)
     }
 
     /** 面板开着时每秒刷一次倒计时；面板关了（没有 windowToken）就自动停。 */
@@ -2730,7 +2717,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
     }
 
     /**
-     * 外观页脚：「恢复默认外观」。
+     * 悬浮窗页脚：「恢复默认外观」。
      *
      * Deliberately the same quiet underlined text link as [buildDefaultsRow]: the
      * rows above it are the feature, this is the way back. It resets only the four appearance
@@ -2790,101 +2777,6 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         if (ok) FloatingConfig.invalidate()
         toast(if (ok) "已恢复默认外观" else "部分设置未写入：" + writeFailedHint())
         refreshStatus()
-    }
-
-    /**
-     * 「关闭悬浮窗」——真正把悬浮层摘掉，并持久化。
-     *
-     * 与右上角 ✕ 的区别写在文案里：✕ 只是收起这个面板（悬浮球还在），这一行才是关掉整个
-     * 悬浮窗。两个动作的语义必须分得开，否则用户会以为「✕」把功能关了、下次找不到。
-     *
-     * 做成描边按钮而不是系统 Button：模块只用框架 API，`UiKit.outlined` 生成的圆角描边
-     * 与面板其它玻璃元素同一套语言，同时用警示色把「这是一个会改变入口的动作」讲清楚。
-     *
-     * **找回路径是这个功能成立的前提**：关掉后 `float_enabled=false`，没有 layer，
-     * 长按底部「我的」时 `FloatingController.openPanelNear` 必然失败，于是
-     * `AmapMineEntry.showOwnPanel` 会自托管一个同样的面板 —— 那个面板的「其他」组里
-     * 就有 `悬浮窗入口（悬浮球）` 开关，翻回去即恢复。所以这里必须把找回方式写在提示里。
-     */
-    private fun buildFloatOffRow(): View? {
-        val wrap = LinearLayout(ctx)
-        wrap.orientation = LinearLayout.VERTICAL
-        wrap.setPadding(UiKit.dp(ctx, 20f), UiKit.dp(ctx, 10f),
-                UiKit.dp(ctx, 20f), UiKit.dp(ctx, 14f))
-
-        val amap = !Vendor.baidu() && !Vendor.tmap()
-        val action = TextView(ctx)
-        action.text = "关闭悬浮窗"
-        action.setTextSize(HyperDesign.T_CAPTION)
-        action.setLineSpacing(0f, 1.2f)
-        action.setTextColor(cWarn())
-        action.setTypeface(android.graphics.Typeface.DEFAULT_BOLD)
-        action.gravity = Gravity.CENTER
-        action.setPadding(0, UiKit.dp(ctx, 10f), 0, UiKit.dp(ctx, 10f))
-        action.background = SquircleDrawable(cWarnFill(), UiKit.dpf(ctx, HyperDesign.R_CARD),
-                cWarn(), Math.max(1f, UiKit.dpf(ctx, 1f)))
-        action.contentDescription = if (amap) {
-            "关闭后彻底移除悬浮层，点击右上角「+」菜单中的「Mapadkiller」可随时打开"
-        } else {
-            "关闭后彻底移除悬浮层，点击右上角工具栏中的「Mapadkiller」可随时打开"
-        }
-        UiKit.pressable(action, 0.97f)
-        action.setOnClickListener(object : View.OnClickListener {
-            override fun onClick(v: View) {
-                closeFloatWindow()
-            }
-        })
-        wrap.addView(action, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-
-        val hint = TextView(ctx)
-        hint.text = if (amap) {
-            "关闭后悬浮球和面板将彻底移除，不留浮层；点击地图右上角「+」菜单中的「Mapadkiller」即可随时打开。"
-        } else {
-            "关闭后悬浮球和面板将彻底移除，不留浮层；点击地图右上角工具栏中的「Mapadkiller」即可随时打开。"
-        }
-        hint.setTextSize(HyperDesign.T_LABEL)
-        hint.setLineSpacing(0f, 1.2f)
-        hint.setTextColor(cTxS())
-        val hlp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        hlp.topMargin = UiKit.dp(ctx, 6f)
-        wrap.addView(hint, hlp)
-        return wrap
-    }
-
-    /**
-     * Persist `float_enabled=false` and tear down the floating overlay completely.
-     */
-    private fun closeFloatWindow() {
-        val ok: Boolean
-        try {
-            ok = FloatingConfig.write(FloatingConfig.K_FLOAT_ENABLED, false)
-        } catch (t: Throwable) {
-            // 原版这里写的是 `ok = false` —— 语义一样（下面走失败分支），保持等价即可。
-            toast(writeFailedHint())
-            refreshStatus()
-            return
-        }
-        if (!ok) {
-            toast(writeFailedHint())
-            refreshStatus()
-            return
-        }
-        FloatingConfig.invalidate()
-        try {
-            FloatingController.setEnabled(false)
-        } catch (t: Throwable) {
-            android.util.Log.w("NKFloat", "close float failed: " + t.javaClass.name)
-        }
-        if (isOpen()) close()
-        toast(
-            when {
-                Vendor.baidu() -> "悬浮窗已关闭；点击右上角工具栏「净化」可随时打开"
-                Vendor.tmap() -> "悬浮窗已关闭；点击右上角工具栏底部的净化图标可随时打开"
-                else -> "悬浮窗已关闭；点击右上角「+」→「净化设置」可随时打开"
-            }
-        )
     }
 
     /** Push one appearance value into the live views; no storage access. */
@@ -3035,11 +2927,14 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
         // 采集模式抓到数据后的「✓ 已获取官方数据」弹窗 + 自动重启由 CaptureGate.tick() 统一负责
         // （它在 onActivityResumed 里轮询 restart.pending），这里不再重复弹一次。
         clearSearch()
+        selected = 0
         // Rebuild the category data so the tool sections reflect switches flipped since the
         // last time the sheet was open (enabled entries sort to the top of each section).
         groups = buildGroups()
         rebuildRail()
-        select(Math.max(0, Math.min(selected, groups.size - 1)), false)
+        select(0, false)
+        categoryScroll.remove(0)
+        bodyScroll?.scrollTo(0, 0)
         sync()
         // Version state: always from the cache (no request per open); the automatic check runs
         // once per process, on the first open, in the background.
@@ -3373,7 +3268,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
     private fun cBg(): Int = hd().surface
 
     /** 卡片底。HyperOS 浅色下与页面同色，靠页边距和圆角切分。 */
-    private fun cGlass(): Int = hd().surfaceContainer
+    private fun cGlass(): Int = if (dark) 0xFF1C1C21.toInt() else 0xFFFCFBFF.toInt()
 
     /** 描边两端：HyperOS 不用高光边，只保留一点方向感。 */
     private fun cRimHi(): Int = HyperDesign.mix(hd().outline, 0xFFFFFFFF.toInt(),
@@ -3383,11 +3278,11 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
 
     private fun cTxP(): Int = hd().onSurface
 
-    private fun cTxS(): Int = hd().onSurfaceVariantSummary
+    private fun cTxS(): Int = if (dark) 0xFFB8B6C3.toInt() else 0xFF65636F.toInt()
 
-    private fun cAccent(): Int = hd().primary
+    private fun cAccent(): Int = if (dark) 0xFFC9B6FF.toInt() else 0xFF63469B.toInt()
 
-    private fun cRipple(): Int = HyperDesign.alpha(hd().primary, if (dark) 0.16f else 0.10f)
+    private fun cRipple(): Int = HyperDesign.alpha(cAccent(), if (dark) 0.16f else 0.10f)
 
     private fun cDotOk(): Int = if (dark) 0xFF34D399.toInt() else 0xFF12A150.toInt()
 
@@ -3398,11 +3293,8 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
 
     private fun cWarnFill(): Int = HyperDesign.alpha(cWarn(), if (dark) 0.16f else 0.10f)
 
-    private fun cAccentTop(): Int = HyperDesign.mix(hd().primary, 0xFFFFFFFF.toInt(),
+    private fun cAccentTop(): Int = HyperDesign.mix(cAccent(), 0xFFFFFFFF.toInt(),
             if (dark) 0.10f else 0.18f)
-
-    private fun cAccentBottom(): Int = HyperDesign.mix(hd().primary, 0xFF000000.toInt(),
-            if (dark) 0.14f else 0.10f)
 
     companion object {
         /** The four appearance rows, in the order the 外观 page shows them. */
@@ -3508,39 +3400,39 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
             }
         }
 
-        /**
-         * The catalogue for whichever map this orb is drawn over, plus the 外观 page.
-         *
-         * Never both vendors: each vendor's list lives in its own file, and the 免 root 内置
-         * build for a given map replaces the other vendor's panel with a no-op stub (see
-         * tools/build_variant.py).
-         *
-         * 外观 is appended **here** rather than inside a vendor panel on purpose: the orb's
-         * own size and opacity belong to [FloatingController], not to the map's catalogue,
-         * and adding it here gives all three vendors the page without editing a file that the
-         * variant builder substitutes (the generated stubs would not carry a new method).
-         */
+        /** Shared embedded pages precede each vendor's own tabs. */
         private fun buildGroups(): Array<PanelTypes.Group> {
             var vendor: Array<PanelTypes.Group> =
                     if (Vendor.tmap()) TmapPanel.groups()
                     else if (Vendor.baidu()) BaiduPanel.groups()
                     else AmapPanel.groups()
-            // 服务器公告与厂商无关，落点统一收在「其他」页：高德 / 百度的目录自带这一页
-            // （about=true），腾讯的目录里没有，这里补一页。放在厂商目录之外，
-            // 三份目录就不必各维护一遍同样的两行。
             vendor = withAnnouncePage(vendor)
-            // 模块模式（root/LSPosed）**没有悬浮窗** ⇒ 「外观」整页（球大小/透明度/关闭悬浮窗）
-            // 不注册，chip 也不出现。内置版保持原样。
             if (!FloatingConfig.isEmbedded()) return vendor
-            // 原版是 new Group[n+1] + System.arraycopy；Kotlin 用 `+` 生成同样内容的新数组。
-            return vendor + PanelTypes.Group("外观", APPEARANCE,
-                    "悬浮球与面板的外观。拖动滑块即时预览，松手后保存。")
+            val orb = PanelTypes.Item(FloatingConfig.K_FLOAT_ENABLED, "显示悬浮球", floatRecoveryHint())
+            val live = PanelTypes.Item(LiveActivityConfig.K_LIVE_ACTIVITY_ENABLED, "导航实况通知")
+            return arrayOf(
+                PanelTypes.Group(PAGE_UPDATE, emptyArray<PanelTypes.Item>()),
+                PanelTypes.Group(PAGE_FLOAT, arrayOf(orb), APPEARANCE, null),
+                PanelTypes.Group(PAGE_ISLAND, arrayOf(live))
+            ) + vendor
+        }
+
+        private val updateBusy = java.util.concurrent.atomic.AtomicBoolean()
+        private val updateHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+        private const val PAGE_UPDATE = "热更新"
+        private const val PAGE_FLOAT = "悬浮窗"
+        private const val PAGE_ISLAND = "超级岛"
+
+        private fun floatRecoveryHint(): String = when {
+            Vendor.baidu() -> "关闭后可从右上角「净化」找回。"
+            Vendor.tmap() -> "关闭后可从右侧净化图标找回。"
+            else -> "关闭后可从「+」→「净化设置」找回。"
         }
 
         /**
          * 保证存在一页带 `about` 的「其他」。
          *
-         * 这一页承载的东西与厂商无关：**服务器公告**（开关 + 最新公告入口）和版本行。
+         * 所有地图共用这里的公告设置与诊断入口。
          * 高德 `othersItems()` 与百度 `groups()` 自己声明了 `about=true`；
          * 腾讯的分类全部来自 `Spec.cats()`，没有这一页 —— 于是它的公告入口曾经无处可放。
          */
@@ -3548,7 +3440,7 @@ class FloatingPanel(c: Context, darkTheme: Boolean) : FrameLayout(c), PanelTypes
             val vendor = vendorIn ?: emptyArray<PanelTypes.Group>()
             for (g in vendor) if (g.about) return vendor
             return vendor + PanelTypes.Group("其他", emptyArray<PanelTypes.Item>(),
-                    "服务器公告与版本信息。", true)
+                    "服务器公告与诊断。", true)
         }
     }
 }
