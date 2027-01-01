@@ -36,6 +36,11 @@ class BaiduHooks private constructor() {
             val version: android.content.pm.PackageInfo? =
                     org.navkit.core.Compatibility.packageInfo(cl, MainHook.PKG_BMAP)
             H.log("baidu_adapter version=" + (if (version == null) "unknown" else version.versionName) + " mode=capabilities")
+            try {
+                BaiduMapEgl.install(cl)
+            } catch (error: Throwable) {
+                H.log(Log.WARN, MainHook.TAG, "map EGL fallback unavailable: " + error.javaClass.simpleName)
+            }
             // 宿主进程 Application：给 Spec 落盘/读回「已发现宫格文案」用（见 Spec.loadDiscovered）。
             // 失败只降级为纯内存模式，不影响任何 hook。
             try {

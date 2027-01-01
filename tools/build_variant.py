@@ -394,6 +394,7 @@ TARGETS = {
         ),
         "required": FLOATING_REQUIRED + (
             b"Lorg/navkit/bgeo/BaiduHooks;",
+            b"Lorg/navkit/bgeo/BaiduMapEgl;",
             b"Lorg/navkit/bgeo/BaiduHomeReselect;",
             b"Lorg/navkit/bgeo/BaiduPower;",
             b"Lorg/navkit/bgeo/BaiduPoiLayer;",
@@ -1018,7 +1019,7 @@ def main() -> int:
     ap.add_argument("--BuildToolsVersion", default="35.0.0", help="validated production toolchain (default: 35.0.0)")
     ap.add_argument("--LspatchJar", type=Path)
     ap.add_argument("--CacheDirectory", type=Path)
-    ap.add_argument("--SignatureBypass", type=int, choices=[0], default=0)
+    ap.add_argument("--SignatureBypass", type=int, choices=[0, 1, 2, 3], default=2)
     ap.add_argument("--KeepWork", action="store_true")
     ap.add_argument("--CompatibilityKeystore", type=Path,
                     help="same-certificate keystore for standard-ZIP/16KB-aligned/v1+v2+v3 base APK packaging (defaults to --HostKeystore)")

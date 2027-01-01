@@ -1,3 +1,10 @@
+## v2.4.4.1（versionCode 24410，2027-01-02）
+
+- **全面修复高德国内、高德 Play 与百度免 Root 内置版启动问题**：恢复 `tools/build_variant.py` / `tools/build_nonroot.py` / `tools/build-nonroot.ps1` 的 LSPatch `--SignatureBypass 2` 默认值，并保留 Play 四分包标准 ZIP 规范化、16 KiB 页对齐与 v1+v2+v3 签名校验。彻底消除高德国内 `17.06.0.2020` 与高德 Play `17.06.0.2022` 的「检测到当前版本出现错误，请重新下载、安装」（`CpuArchErrorActivity`），以及百度 `22.4.0` 的启动自杀循环（SIG 9）与无响应；保留百度 `BaiduMapEgl` 图形配置回退，兼顾部分模拟器与驱动环境。
+- **合并腾讯地图 11.9.0 入口防遮挡修复并真机验收**：右上角工具栏左侧圆形「净化设置」按钮距定位键 646 px、无遮挡，关闭悬浮球后点击即可重新打开面板并恢复悬浮球。
+- **恢复 Root 版小米 HyperOS 3 超级岛 SystemUI 钩子**：恢复 `HyperOsSystemUiHook` 与 `SystemUiIslandHook` 中仅针对本模块与三款地图的定向焦点放行与状态探针（所有免 Root 内置包与热更新包仍严格裁剪并封禁全部 `SystemUi*` 类）。真机实测「接力（小米 14-2）」与「深午夜蓝 5 段卡（自定义展开卡）」均通过系统焦点通知渲染（`onAuthSuccess`）。
+- **全套实机测试通过（小米 13 Pro · HyperOS 3 / Android 16）**：Python 测试 14/14、C++ 原生测试 2/2（12,343 + 34 断言）、Android 单测 49/49、正式产物 DEX 回归 115/115（含 `24410` 热更新载荷验签加载，合计 164/164）；四套免 Root 内置版全部完成真机安装、双次冷启动、面板与 Android 16 实况晋升（`PROMOTED_ONGOING`）验收。[验证记录](docs/VALIDATION-2.4.4.md)
+
 ## v2.4.4-r1（腾讯内置版 24409，2027-01-02）
 
 - 修复腾讯地图 11.9.0 的设置入口与定位键重叠。入口移至右上角工具栏左侧，关掉悬浮球后仍可进入面板。

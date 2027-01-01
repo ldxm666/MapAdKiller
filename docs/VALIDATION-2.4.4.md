@@ -1,8 +1,45 @@
-# MapAdKiller 2.4.4 验证记录
+# MapAdKiller 2.4.4 / 2.4.4.1 验证记录
 
-2027 年 1 月 1 日 · versionCode `24408` · [返回项目说明](../README.md)
+2027 年 1 月 2 日 · `v2.4.4.1`（versionCode `24410`） · [返回项目说明](../README.md)
 
-## 2027 年 1 月 2 日补测与腾讯修订版
+## 2027 年 1 月 2 日 v2.4.4.1（24410）真机全量实测
+
+测试设备：小米 13 Pro 国行版（`2210132C / nuwa`，`OS3.0.310.0.WMBCNXM`，Android 16 / API 36，HyperOS 3，1080 × 2400 @ 420 dpi）。
+
+### 自动化与产线回归
+
+| 范围 | 结果 | 验证内容 |
+| --- | --- | --- |
+| Python 打包与脚本测试 | **14/14** | 模块裁剪、归档校验、16 KiB 对齐与 v1/v2/v3 签名、`BaiduMapEgl` 必备校验、生产回归输入。 |
+| C++ 原生测试 | **2/2** | `NativeLabelTest`（12,343 项断言）、`NativeHookDispatchTest`（34 项断言）。 |
+| Android 单元测试（真机） | **49/49** | 涵盖平台路由、接力与进度卡片、热更新签名/回滚、配置迁移与三家地图核心逻辑。 |
+| 正式产物 DEX 回归（真机） | **115/115** | 模块 49、高德国内 21、高德 Play 21、百度 14、腾讯 10（合计 164/164）。四套内置壳均通过真实加载器验签并加载 `Mapadkiller-payload-v2.4.4.1.apk`（`24410`），高德国内与 Play 功能 DEX 完全一致。 |
+
+### 真机整包安装与功能实测
+
+| 对象 | 安装方式与配置 | 真机实测结果 |
+| --- | --- | --- |
+| **高德国内 `17.06.0.2020`** | 全新安装免 Root 内置版（`sigBypassLevel=2`） | **通过。** 两次冷启动均正常进入 `NewMapActivity`（2.40s / 1.19s），彻底消除 `CpuArchErrorActivity` 报错；悬浮球打开面板确认 `v2.4.4.1`；自动适配测试实况获 `PROMOTED_ONGOING` 系统确认。 |
+| **高德 Play `17.06.0.2022`** | `adb install-multiple` 安装 4 个已规范化签名分包（`sigBypassLevel=2`） | **通过。** 两次冷启动均正常进入 `NewMapActivity`（2.64s / 1.03s），彻底消除 `CpuArchErrorActivity` 报错；悬浮球打开面板确认 `v2.4.4.1`；自动适配测试实况获 `PROMOTED_ONGOING` 系统确认。 |
+| **百度地图 `22.4.0`** | 覆盖安装免 Root 内置版（`sigBypassLevel=2` + `BaiduMapEgl`） | **通过。** 两次冷启动均正常进入 `MapsActivity`（1.19s / 1.87s），驻留 14 秒主进程 PID 无变化、零 SIG 9 退出、零 ANR；面板确认 `v2.4.4.1`；自动适配测试实况获 `PROMOTED_ONGOING` 系统确认且状态栏实拍胶囊 `3站下车`。 |
+| **腾讯地图 `11.9.0`** | 覆盖安装免 Root 内置版（`sigBypassLevel=2` + `TmapEntry` 侧边入口） | **通过。** 两次冷启动正常进入首页（2.23s / 1.68s）；面板确认 `v2.4.4.1`；关闭悬浮球后，右上角工具栏左侧圆形「净化设置」按钮位置 `[785,360][890,465]`（距定位键 646 px、无遮挡），点击正常重开设置面板并恢复悬浮球；自动适配测试实况获 `PROMOTED_ONGOING` 系统确认。 |
+| **Root 通用模块 `2.4.4.1`** | 覆盖安装 + LSPosed 勾选 `com.android.systemui` | **通过。** `HyperOsSystemUiHook` 6 项钩子全部挂载进 `miui.systemui.plugin`，主页显示「超级岛自定义展开卡（SystemUI 钩子已就绪）」；「接力（14-2 `focusType=PARAMS`）」与「深午夜蓝 5 段卡（`focusType=CUSTOM`）」均获 `FocusPlugin: onAuthSuccess`（零 `-300`），桌面实拍超级岛胶囊 `导航预览 · 剩3站下车`。 |
+
+### 2.4.4.1 核心文件校验
+
+| 对象 | SHA-256 |
+| --- | --- |
+| 通用模块 `Mapadkiller-lsp-v2.4.4.1.apk` | `4a1804588bf72a96822acd749662fc6a15923128a8cbcff6212a01ed87fb3d7b` |
+| 热更新包 `Mapadkiller-payload-v2.4.4.1.apk` | `8e8bdc7c460be23c1de1ab18b76d3b860b469296ca71f917d6a55667a21f0882` |
+| 高德国内内置版 `Amap-2.4.4.1-nonroot-embedded.apk` | `d2566fca3def415c5c0f45e0a85d9cca976b9145d643465634238692f1f4a6ae` |
+| 高德 Play 内置版 `Amap-Play-2.4.4.1-nonroot-embedded.apks` | `9c3d430194d28fb3f179377368f5a0fbc9cbfb236e556423aabd65510c1aa70e` |
+| 百度 22.4.0 内置版 `Baidu-2.4.4.1-nonroot-embedded.apk` | `fe333574ef9cd86297b9c357887b972f92634fc1259612bedb35c5c8e4db923a` |
+| 腾讯 11.9.0 内置版 `Tencent-2.4.4.1-nonroot-embedded.apk` | `2103f38447e37d4ea20a82fce964a4d7c8b0880ade78d19b11067d4ed3f8e748` |
+| 模块及热更新签名证书 | `d22c658646a73aa151b19577b2e6e7ae8b981bb0ddca77ddc719648fe50dd51f` |
+
+---
+
+## 2027 年 1 月 2 日补测与腾讯修订版（历史记录）
 
 [腾讯内置版 v2.4.4-r1](https://github.com/ldxm666/MapAdKiller/releases/tag/v2.4.4-r1) 的内置模块为 `24409`，腾讯地图版本仍为 `11.9.0`。通用模块、热更新和原标签保持不变。本轮使用 Android 15 临时模拟器，屏幕 720 × 1520，密度 320 dpi，x86_64 系统通过转译运行 arm64 应用。未登录账号，未授予可选权限。
 

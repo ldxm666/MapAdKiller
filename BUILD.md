@@ -1,6 +1,6 @@
-# MapAdKiller 2.4.4 构建说明
+# MapAdKiller 2.4.4.1 构建说明
 
-正式版本为 `2.4.4 / 24408`，包名为 `org.navkit.geoassist`。版本以 `app/src/org/navkit/core/Version.kt` 为准，同时核对 `app/AndroidManifest.xml` 和 `app/META-INF/xposed/module.prop`。各发布包的验证范围见[验证记录](docs/VALIDATION-2.4.4.md)。
+正式版本为 `2.4.4.1 / 24410`，包名为 `org.navkit.geoassist`。版本以 `app/src/org/navkit/core/Version.kt` 为准，同时核对 `app/AndroidManifest.xml` 和 `app/META-INF/xposed/module.prop`。各发布包的验证范围见[验证记录](docs/VALIDATION-2.4.4.md)。
 
 ## 环境
 
@@ -48,22 +48,24 @@ g++ -std=c++17 -O2 -I app/native tests/NativeHookDispatchTest.cpp -o native_hook
 模块裁剪掉地图内的悬浮设置入口。热更新单独构建，只用于有兼容引导壳的内置版，不含系统界面入口和原生库。
 
 ```powershell
-$out = 'output/release-public-24408'
+$out = 'output/release-2.4.4.1'
 python tools/module_prune.py --src app/src --out "$out/module-src"
-pwsh -NoProfile -File app/build.ps1 -SrcOverride "$out/module-src" -OutputDirectory "$out/module"
-python tools/verify_module.py --ModuleApk "$out/module/Mapadkiller-lsp-v2.4.4.apk" --ExpectedVersion 2.4.4 --ExpectedVersionCode 24408 --Java D:/JDK/bin/java.exe --OutputReport "$out/module-verification.json"
-python tools/build_payload.py --Version 2.4.4 --VersionCode 24408 --MinShellCode 24400 --OutputDirectory "$out/payload" --OutputReport "$out/payload-verification.json"
+powershell -NoProfile -ExecutionPolicy Bypass -File app/build.ps1 -SrcOverride "$out/module-src" -OutputDirectory "$out/module"
+python tools/verify_module.py --ModuleApk "$out/module/Mapadkiller-lsp-v2.4.4.1.apk" --ExpectedVersion 2.4.4.1 --ExpectedVersionCode 24410 --Java D:/JDK/bin/java.exe --OutputReport "$out/module-verification.json"
+python tools/build_payload.py --Version 2.4.4.1 --VersionCode 24410 --MinShellCode 24400 --OutputDirectory "$out/payload" --OutputReport "$out/payload-verification.json"
 ```
 
 ### 免 Root 完整包
 
-将有权使用的原版 APK 和解开的 Play 四个分包分别放到下方输入路径。公开构建保留原应用的签名校验，安装验证与 DEX 回归分开记录。两款高德和百度的内置构建仅用于本地排查。腾讯修订版通过参数同步设置内置模块的版本名和版本码，只修改临时副本，通用模块保持 24408。
+将有权使用的原版 APK 和解开的 Play 四个分包分别放到下方输入路径。`tools/build_variant.py` 默认使用 `--SignatureBypass 2`，并自动对 `base.apk` 与 Play 三个配置分包执行标准 ZIP 规范化、16 KiB 页对齐与 v1+v2+v3 签名校验。
 
 ```powershell
 $jar = 'output/.build-tools/lspatch-v1.2-487-release.jar'
-$jdk = @('--Java','D:/JDK/bin/java.exe','--Javac','D:/JDK/bin/javac.exe','--Jar','D:/JDK/bin/jar.exe')
-python tools/build_variant.py --Target amap --OriginalApk output/official/amap-play-17.06.0.2022-splits --OutputDirectory "$out/play" --ArtifactName Amap-Play-2.4.4-nonroot-embedded --LspatchJar $jar @jdk
-python tools/build_variant.py --Version 2.4.4-r1 --VersionCode 24409 --Target tmap --OriginalApk output/official/tencent-11.9.0-official.apk --OutputDirectory "$out/tmap" --ArtifactName Tencent-2.4.4-r1-nonroot-embedded.apk --LspatchJar $jar @jdk
+$jdk = @('--Java','D:/JDK/bin/java.exe','--Javac','D:/JDK/bin/javac.exe','--Jar','D:/JDK/bin/jar.exe','--SignatureBypass','2')
+python tools/build_variant.py --Target amap --OriginalApk output/official-2.4.2/amap-17.06.0.2020-official.apk --OutputDirectory "$out/amap" --ArtifactName Amap-2.4.4.1-nonroot-embedded.apk --LspatchJar $jar @jdk
+python tools/build_variant.py --Target amap --OriginalApk output/official-2.4.2/amap-play-17.06.0.2022-splits --OutputDirectory "$out/play" --ArtifactName Amap-Play-2.4.4.1-nonroot-embedded --LspatchJar $jar @jdk
+python tools/build_variant.py --Target baidu --OriginalApk output/official-2.4.4/baidu/base.apk --OutputDirectory "$out/baidu" --ArtifactName Baidu-2.4.4.1-nonroot-embedded.apk --LspatchJar $jar @jdk
+python tools/build_variant.py --Target tmap --OriginalApk output/official-2.4.2/tencent-11.9.0-official.apk --OutputDirectory "$out/tmap" --ArtifactName Tencent-2.4.4.1-nonroot-embedded.apk --LspatchJar $jar @jdk
 ```
 
 高德 Play 的 `base.apk`、`split_config.arm64_v8a.apk`、`split_config.xxxhdpi.apk`、`split_config.zh.apk` 必须使用同一签名。核对每个分包后，以不压缩的 ZIP 平铺四个文件，扩展名为 `.apks`。保留 LSPatch 许可证和来源说明。
@@ -71,7 +73,7 @@ python tools/build_variant.py --Version 2.4.4-r1 --VersionCode 24409 --Target tm
 ### 源码归档
 
 ```powershell
-python tools/build_source_zip.py --OutputZip "$out/MapAdKiller-2.4.4-r1-source.zip"
+python tools/build_source_zip.py --OutputZip "$out/MapAdKiller-2.4.4.1-source.zip"
 ```
 
 归档包含 `SOURCE_MANIFEST.json`。核对源码与标签一致后，把下载文件的 SHA-256 写入 `SHA256SUMS.txt`，主仓库和模块仓库各用一份清单。

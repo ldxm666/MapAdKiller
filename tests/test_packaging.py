@@ -275,6 +275,7 @@ class PackagingTest(unittest.TestCase):
         self.assertIn(b"Lorg/navkit/core/PayloadUpdater;", floating_req)
         self.assertIn(b"Lorg/navkit/geoassist/AmapLiveTelemetry;", build_variant.TARGETS["amap"]["required"])
         self.assertIn(b"Lorg/navkit/bgeo/BaiduLiveTelemetry;", build_variant.TARGETS["baidu"]["required"])
+        self.assertIn(b"Lorg/navkit/bgeo/BaiduMapEgl;", build_variant.TARGETS["baidu"]["required"])
         self.assertIn(b"Lorg/navkit/tgeo/TmapLiveTelemetry;", build_variant.TARGETS["tmap"]["required"])
 
         # Deleted overlay sources must not exist, and all 5 SystemUI root hooks + overlay descriptors must be banned

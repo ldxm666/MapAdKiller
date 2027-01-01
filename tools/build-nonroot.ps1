@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory=$true)][string[]]$OriginalApks,
     [Parameter(Mandatory=$true)][string]$OutputDirectory,
     [ValidateSet('integrated','manager')][string]$Mode = 'integrated',
-    [ValidateSet(0)][int]$SignatureBypass = 0,
+    [ValidateSet(0,1,2,3)][int]$SignatureBypass = 2,
     [string]$LspatchJar,
     [string]$CacheDirectory,
     [string]$Java = 'java',

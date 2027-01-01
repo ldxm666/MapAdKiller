@@ -133,6 +133,8 @@ object SystemUiIslandHook {
     private fun buildPongIntent(): Intent {
         val safeMode = SystemUiCrashGuard.isSafeMode()
         val vendor = detectedVendor
+        val customFocus = if (vendor == VENDOR_HYPEROS) HyperOsSystemUiHook.isCustomFocusUnlocked() else false
+        val passXms = if (vendor == VENDOR_HYPEROS) HyperOsSystemUiHook.isXmsUnlocked() else false
         val fluidCloud = if (vendor == VENDOR_COLOROS) invokeColorOsBoolean("isActive") else false
         val customViewReady = if (vendor == VENDOR_COLOROS) invokeColorOsBoolean("isCustomViewReady") else false
         val active = when (vendor) {
@@ -150,8 +152,8 @@ object SystemUiIslandHook {
             setPackage(MODULE_PACKAGE)
             putExtra("active", active)
             putExtra("vendor", vendor)
-            putExtra("customFocus", false)
-            putExtra("passXms", false)
+            putExtra("customFocus", customFocus)
+            putExtra("passXms", passXms)
             putExtra("fluidCloud", fluidCloud)
             putExtra("customViewReady", customViewReady)
             putExtra("safeMode", safeMode)

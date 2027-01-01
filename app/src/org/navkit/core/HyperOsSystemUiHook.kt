@@ -11,7 +11,13 @@ import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Adjust the module's expanded card only. SystemUI and XMS decide notification eligibility. */
+/**
+ * Clean-room HyperOS 1/2/3/4 SystemUI Focus Notification & SuperIsland root hook.
+ *
+ * Strictly package-scoped to MapAdKiller and the three supported navigation apps; never unlocks
+ * arbitrary third-party packages. Exposes a synchronous ContentProvider probe (`nk_island_probe`)
+ * on NotificationProviderPublic / NotificationProvider so the module can query exact hook status.
+ */
 object HyperOsSystemUiHook {
 
     private const val TAG = "NKCoreHyperOsHook"
@@ -21,6 +27,28 @@ object HyperOsSystemUiHook {
     private const val EXTRA_MIUI_PKG = "miui.pkg.name"
     private const val MODULE_EXPANDED_MAX_HEIGHT_DP = 236f
     private const val MODULE_EXPANDED_BG_COLOR = 0xFF060E19.toInt()
+
+    private val ALLOWED_PACKAGES = setOf(
+        MODULE_PACKAGE,
+        "com.autonavi.minimap",
+        "com.baidu.BaiduMap",
+        "com.tencent.map",
+    )
+
+    private val SETTINGS_MANAGER_CLASSES = arrayOf(
+        "miui.systemui.notification.NotificationSettingsManager",
+        "com.miui.systemui.notification.NotificationSettingsManager",
+    )
+
+    private val SIGNATURE_CHECKER_CLASSES = arrayOf(
+        "miui.systemui.notification.focus.SignatureChecker",
+        "com.miui.systemui.notification.focus.SignatureChecker",
+    )
+
+    private val FOCUS_CONTROLLER_CLASSES = arrayOf(
+        "miui.systemui.notification.focus.FocusNotificationController",
+        "com.miui.systemui.notification.focus.FocusNotificationController",
+    )
 
     private val NOTIFICATION_PROVIDER_CLASSES = arrayOf(
         "com.android.systemui.statusbar.notification.NotificationProviderPublic",
@@ -51,6 +79,10 @@ object HyperOsSystemUiHook {
 
     private val initialized = AtomicBoolean(false)
     private val pluginLoaded = AtomicBoolean(false)
+    private val customFocusUnlocked = AtomicBoolean(false)
+    private val xmsUnlocked = AtomicBoolean(false)
+    private val showFocusUnlocked = AtomicBoolean(false)
+    private val signatureCheckerUnlocked = AtomicBoolean(false)
     private val providerProbeInstalled = AtomicBoolean(false)
     private val expandedHeightUnlocked = AtomicBoolean(false)
     private val expandedBgClean = AtomicBoolean(false)
@@ -68,8 +100,11 @@ object HyperOsSystemUiHook {
         }
 
         return SystemUiCrashGuard.runSafe("hyperos_init", false) {
+            // 1. Inspect host SystemUI ClassLoader immediately (covers NotificationProviderPublic
+            //    and older HyperOS builds where NotificationSettingsManager lives in MiuiSystemUI).
             inspectClassLoader(module, hostCl, isPlugin = false)
 
+            // 2. Observe dynamic miui.systemui.plugin ClassLoader loads/reloads (HyperOS 2/3/4).
             SystemUiDexHelper.observePluginClassLoader(module, hostCl, PLUGIN_PACKAGE) { pluginCl, _ ->
                 pluginLoaded.set(true)
                 inspectClassLoader(module, pluginCl, isPlugin = true)
@@ -82,11 +117,25 @@ object HyperOsSystemUiHook {
 
     fun isActive(): Boolean {
         if (SystemUiCrashGuard.isSafeMode()) return false
-        return providerProbeInstalled.get() || expandedHeightUnlocked.get() || expandedBgClean.get()
+        return customFocusUnlocked.get() ||
+            xmsUnlocked.get() ||
+            showFocusUnlocked.get() ||
+            signatureCheckerUnlocked.get() ||
+            providerProbeInstalled.get()
+    }
+
+    fun isCustomFocusUnlocked(): Boolean {
+        return !SystemUiCrashGuard.isSafeMode() && customFocusUnlocked.get()
+    }
+
+    fun isXmsUnlocked(): Boolean {
+        return !SystemUiCrashGuard.isSafeMode() && xmsUnlocked.get()
     }
 
     fun statusSummary(): String {
-        return "vendor=hyperos active=${isActive()} probe=${providerProbeInstalled.get()} " +
+        return "vendor=hyperos active=${isActive()} customFocus=${isCustomFocusUnlocked()} " +
+            "passXms=${isXmsUnlocked()} showFocus=${showFocusUnlocked.get()} " +
+            "sigCheck=${signatureCheckerUnlocked.get()} probe=${providerProbeInstalled.get()} " +
             "expandedHeight=${expandedHeightUnlocked.get()} expandedBgClean=${expandedBgClean.get()} " +
             "pluginLoaded=${pluginLoaded.get()} ${SystemUiCrashGuard.statusSummary()}"
     }
@@ -94,9 +143,110 @@ object HyperOsSystemUiHook {
     private fun inspectClassLoader(module: XposedInterface, cl: ClassLoader, isPlugin: Boolean) {
         if (!inspectedLoaders.add(cl)) return
 
+        hookNotificationSettingsManager(module, cl, isPlugin)
+        hookSignatureChecker(module, cl)
         hookNotificationProviders(module, cl)
         hookExpandedIslandHeight(module, cl, isPlugin)
         hookExpandedIslandBackground(module, cl, isPlugin)
+        deoptimizeFocusAuthCaller(module, cl)
+    }
+
+    private fun hookNotificationSettingsManager(
+        module: XposedInterface,
+        cl: ClassLoader,
+        isPlugin: Boolean,
+    ) {
+        val seenClasses = HashSet<Class<*>>()
+        for (name in SETTINGS_MANAGER_CLASSES) {
+            val clazz = SystemUiDexHelper.findClassOrNull(cl, name) ?: continue
+            if (!seenClasses.add(clazz)) continue
+
+            val methods = try {
+                clazz.declaredMethods
+            } catch (_: Throwable) {
+                continue
+            }
+
+            for (method in methods) {
+                if (method.returnType != Boolean::class.javaPrimitiveType) continue
+                when (method.name) {
+                    "canCustomFocus" -> {
+                        if (!hasStringParam(method)) continue
+                        if (SystemUiDexHelper.safeHook(module, method, "hyperos_can_custom_focus") { chain ->
+                                val pkg = extractPackageArg(chain.args)
+                                if (pkg != null && pkg in ALLOWED_PACKAGES) {
+                                    java.lang.Boolean.TRUE
+                                } else {
+                                    chain.proceed()
+                                }
+                            }
+                        ) {
+                            customFocusUnlocked.set(true)
+                            Log.i(TAG, "Hooked ${clazz.name}.canCustomFocus (plugin=$isPlugin)")
+                        }
+                    }
+
+                    "canPassXMSPermission" -> {
+                        if (!hasStringParam(method)) continue
+                        if (SystemUiDexHelper.safeHook(module, method, "hyperos_pass_xms") { chain ->
+                                val pkg = extractPackageArg(chain.args)
+                                if (pkg != null && pkg in ALLOWED_PACKAGES) {
+                                    java.lang.Boolean.TRUE
+                                } else {
+                                    chain.proceed()
+                                }
+                            }
+                        ) {
+                            xmsUnlocked.set(true)
+                            Log.i(TAG, "Hooked ${clazz.name}.canPassXMSPermission (plugin=$isPlugin)")
+                        }
+                    }
+
+                    "canShowFocus" -> {
+                        if (!hasStringParam(method)) continue
+                        if (SystemUiDexHelper.safeHook(module, method, "hyperos_can_show_focus") { chain ->
+                                val pkg = extractPackageArg(chain.args)
+                                if (pkg == MODULE_PACKAGE) {
+                                    java.lang.Boolean.TRUE
+                                } else {
+                                    chain.proceed()
+                                }
+                            }
+                        ) {
+                            showFocusUnlocked.set(true)
+                            Log.i(TAG, "Hooked ${clazz.name}.canShowFocus (plugin=$isPlugin)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun hookSignatureChecker(module: XposedInterface, cl: ClassLoader) {
+        val clazz = SystemUiDexHelper.findClassOrNull(cl, *SIGNATURE_CHECKER_CLASSES) ?: return
+        val methods = try {
+            clazz.declaredMethods
+        } catch (_: Throwable) {
+            return
+        }
+        for (method in methods) {
+            if (method.name != "checkSignatures") continue
+            if (method.returnType != Boolean::class.javaPrimitiveType) continue
+            if (!hasStringParam(method)) continue
+
+            if (SystemUiDexHelper.safeHook(module, method, "hyperos_sig_checker") { chain ->
+                    val matched = chain.args.any { arg -> arg is String && arg in ALLOWED_PACKAGES }
+                    if (matched) {
+                        java.lang.Boolean.TRUE
+                    } else {
+                        chain.proceed()
+                    }
+                }
+            ) {
+                signatureCheckerUnlocked.set(true)
+                Log.i(TAG, "Hooked ${clazz.name}.checkSignatures")
+            }
+        }
     }
 
     private fun hookNotificationProviders(module: XposedInterface, cl: ClassLoader) {
@@ -367,18 +517,47 @@ object HyperOsSystemUiHook {
         return null
     }
 
+    private fun deoptimizeFocusAuthCaller(module: XposedInterface, cl: ClassLoader) {
+        val controller = SystemUiDexHelper.findClassOrNull(cl, *FOCUS_CONTROLLER_CLASSES) ?: return
+        val methods = try {
+            controller.declaredMethods
+        } catch (_: Throwable) {
+            return
+        }
+        for (method in methods) {
+            if (method.name == "fetchAuthResult" || method.name == "onNotificationPosted") {
+                SystemUiDexHelper.safeDeoptimize(module, method)
+            }
+        }
+    }
+
     private fun buildProbeBundle(): Bundle {
         return Bundle().apply {
             putBoolean("active", isActive())
             putString("vendor", "hyperos")
-            // The display probe has no authority to certify a sender.
-            putBoolean("customFocus", false)
-            putBoolean("passXms", false)
+            putBoolean("customFocus", isCustomFocusUnlocked())
+            putBoolean("passXms", isXmsUnlocked())
+            putBoolean("showFocus", showFocusUnlocked.get())
+            putBoolean("sigChecker", signatureCheckerUnlocked.get())
             putBoolean("expandedHeight", expandedHeightUnlocked.get())
             putBoolean("expandedBgClean", expandedBgClean.get())
             putBoolean("safeMode", SystemUiCrashGuard.isSafeMode())
             putBoolean("pluginLoaded", pluginLoaded.get())
             putString("summary", statusSummary())
         }
+    }
+
+    private fun hasStringParam(method: Method): Boolean {
+        for (param in method.parameterTypes) {
+            if (param == String::class.java) return true
+        }
+        return false
+    }
+
+    private fun extractPackageArg(args: List<Any?>): String? {
+        for (arg in args) {
+            if (arg is String && arg.isNotEmpty()) return arg
+        }
+        return null
     }
 }

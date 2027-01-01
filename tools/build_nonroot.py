@@ -333,7 +333,7 @@ def main() -> None:
                         default=Path(os.getenv("ANDROID_SDK_ROOT") or os.getenv("ANDROID_HOME") or
                                      (Path(os.getenv("LOCALAPPDATA", "")) / "Android" / "Sdk")))
     parser.add_argument("--BuildToolsVersion", "--build-tools-version")
-    parser.add_argument("--SignatureBypass", "--signature-bypass", type=int, choices=[0], default=0)
+    parser.add_argument("--SignatureBypass", "--signature-bypass", type=int, choices=[0, 1, 2, 3], default=2)
     parser.add_argument("--VerifyOnly", "--verify-only", action="store_true")
     args = parser.parse_args()
     java_version = re.search(r'version "(\d+)', run([args.Java, "-version"]))
