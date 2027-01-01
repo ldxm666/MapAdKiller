@@ -766,6 +766,20 @@ def rewrite_manifest(dest: Path, version_name: str, version_code: int, target: d
     return [name for _, name in drops]
 
 
+def rewrite_embedded_version(path: Path, name: str, code: int) -> None:
+    """Keep the embedded UI and payload version checks in sync with its manifest."""
+    if not re.fullmatch(r"[0-9][0-9A-Za-z.+_-]*", name) or not 0 < code <= 2100000000:
+        raise ValueError("invalid embedded version")
+    text = path.read_text(encoding="utf-8")
+    for field, pattern, value in (("NAME", r'"[^"]*"', f'"{name}"'),
+                                  ("LABEL", r'"[^"]*"', f'"{name}"'),
+                                  ("CODE", r'\d+', str(code))):
+        text, count = re.subn(rf'(\b{field}\s*=\s*){pattern}', rf'\g<1>{value}', text)
+        if count != 1:
+            raise ValueError(f"expected one Version.{field} in copied sources")
+    path.write_text(text, encoding="utf-8")
+
+
 def rewrite_module_prop(dest: Path, version_name: str, version_code: int, target: dict) -> None:
     path = dest / "META-INF" / "xposed" / "module.prop"
     lines = []
@@ -953,8 +967,7 @@ def resolve_original(path: Path) -> list:
 
     A **directory** means an App-Bundle install (Play 商店). Android 11+ keeps the split
     APKs in the app's own data dir, so `adb pull` of that dir yields base.apk plus
-    split_config.*.apk. LSPatch's CLI takes `apks...` -- plural -- and folds the splits
-    into the base output via ApkPatcher.packSplit, producing one integrated APK. No
+    split_config.*.apk. LSPatch's CLI keeps the base and each split separate. No
     APKEditor merge step is needed, and none is wanted: merging first would re-write the
     resource table and native libs that the split already provides correctly.
 
@@ -977,7 +990,8 @@ def resolve_original(path: Path) -> list:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--Version", default=None, help="defaults to the version in Version.java")
+    ap.add_argument("--Version", default=None, help="embedded build name, defaults to Version.kt")
+    ap.add_argument("--VersionCode", type=int, help="embedded build code, defaults to Version.kt")
     ap.add_argument("--OriginalApk", type=Path, required=True,
                     help="host APK, or a directory holding base.apk + split_config.*.apk "
                          "for an App-Bundle (Play 商店) install")
@@ -1033,6 +1047,8 @@ def main() -> int:
     version_file = version_path.read_text(encoding="utf-8")
     version_name = args.Version or re.search(r'NAME\s*=\s*"([^"]+)"', version_file).group(1)
     version_code = int(re.search(r'CODE\s*=\s*(\d+)', version_file).group(1))
+    if args.VersionCode is not None:
+        version_code = args.VersionCode
 
     sdk = args.AndroidSdk.resolve(strict=True)
     build_tools = sdk_build_tools(sdk, args.BuildToolsVersion)
@@ -1059,6 +1075,8 @@ def main() -> int:
         slim = work / "app"
         print("== 1/4 slim sources ==")
         plan = copy_slim_sources(slim, target)
+        if args.Version is not None or args.VersionCode is not None:
+            rewrite_embedded_version(slim / version_path.relative_to(APP), version_name, version_code)
         rewrite_scope(slim, target)
         rewrite_native_init(slim)
         rewrite_manifest(slim, version_name, version_code, target)
@@ -1170,8 +1188,19 @@ def main() -> int:
             record["splits"] = []
             for src in original_list[1:]:
                 dst = final / src.name
-                shutil.copy2(match_produced(produced, src), dst)
-                record["splits"].append(verify_split(dst, src, build_tools))
+                patched = match_produced(produced, src)
+                if compatibility is not None:
+                    split_report = repack(patched, dst, java=args.Java,
+                                          apksigner=build_tools / "lib" / "apksigner.jar",
+                                          zipalign=tool(build_tools, "zipalign"),
+                                          keystore=compat_ks, password_env=compat_env,
+                                          split_signer=compatibility["signerSha256"])
+                else:
+                    shutil.copy2(patched, dst)
+                split = verify_split(dst, src, build_tools)
+                if compatibility is not None:
+                    split["installationCompatibility"] = split_report
+                record["splits"].append(split)
             record["bundle"] = {
                 "install": "adb install-multiple " + " ".join(
                     [f'"{final.name}/base.apk"']

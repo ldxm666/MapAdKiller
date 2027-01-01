@@ -17,6 +17,25 @@ import build_variant
 
 
 class PackagingTest(unittest.TestCase):
+    def test_embedded_revision_updates_only_copied_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "Version.kt"
+            src = build_variant.APP / "src/org/navkit/core/Version.kt"
+            original = src.read_bytes()
+            dest.write_bytes(original)
+            build_variant.rewrite_embedded_version(dest, "2.4.4-r1", 24409)
+            updated = dest.read_text(encoding="utf-8")
+            for field in ("NAME", "LABEL"):
+                self.assertIn(f'const val {field} = "2.4.4-r1"', updated)
+            self.assertIn("const val CODE = 24409", updated)
+            self.assertEqual(src.read_bytes(), original)
+            for name, code in (('2"bad', 1), ("2", 0), ("2", 2100000001)):
+                with self.assertRaises(ValueError):
+                    build_variant.rewrite_embedded_version(dest, name, code)
+            dest.write_text(updated.replace("const val LABEL", "const val TITLE"), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                build_variant.rewrite_embedded_version(dest, "2.4.4-r2", 24410)
+
     def test_baidu_descriptor_mismatch_keeps_payload(self):
         class Stream(io.BytesIO):
             def seekable(self): return False
@@ -163,6 +182,14 @@ class PackagingTest(unittest.TestCase):
                                      slim_outer=False)
                 self.assertEqual(report_full["prunedOuterAssets"], 0)
                 self.assertEqual(payloads(out_full_apk, standard=True), src_payloads)
+                split_apk = tdir / "split.apk"
+                with self.assertRaisesRegex(ValueError, "signed like the base"):
+                    repack(signed_src, split_apk, java=java_bin, apksigner=apksigner_jar,
+                           keystore=ks, zipalign=zipalign_bin, split_signer=["0" * 64])
+                split = repack(signed_src, split_apk, java=java_bin, apksigner=apksigner_jar,
+                               keystore=ks, zipalign=zipalign_bin, split_signer=report["signerSha256"])
+                self.assertEqual(split["prunedOuterAssets"], 0)
+                self.assertEqual(payloads(split_apk, standard=True), src_payloads)
                 verify_proc = subprocess.run(
                     [str(java_bin), "-jar", str(apksigner_jar), "verify",
                      "--verbose", "--min-sdk-version", "21", "--print-certs", str(out_apk)],

@@ -227,6 +227,7 @@ def build_slim_standard_zip(
     tmp_dir: Path,
     *,
     manifest_override: bytes | None = None,
+    prune_outer_assets: bool = True,
 ) -> set[str]:
     """Rewrite a compact LSPatch APK into a clean non-overlapping slim ZIP.
 
@@ -248,7 +249,7 @@ def build_slim_standard_zip(
                 name = entry.filename
                 if entry.is_dir() or SIGNATURE.fullmatch(name) or name == "stamp-cert-sha256":
                     continue
-                if is_redundant_outer_asset(name) and name in origin_members:
+                if prune_outer_assets and is_redundant_outer_asset(name) and name in origin_members:
                     pruned.add(name)
                     continue
                 zi = zipfile.ZipInfo(name, date_time=entry.date_time)
@@ -280,7 +281,7 @@ def build_slim_standard_zip(
 def repack(source: Path, destination: Path, *, java: Path, apksigner: Path, keystore: Path,
            password_env: str = "NAVKIT_HOST_KS_PASS", zipalign: Path | None = None,
            slim_outer: bool = True, extra_permissions: list[str] | None = None,
-           manifest_editor_jar: Path | None = None) -> dict:
+           manifest_editor_jar: Path | None = None, split_signer: list[str] | None = None) -> dict:
     source, destination = source.resolve(), destination.resolve()
     if source == destination or destination.exists():
         raise ValueError("output must be a new path distinct from input")
@@ -293,7 +294,11 @@ def repack(source: Path, destination: Path, *, java: Path, apksigner: Path, keys
         raise ValueError("input has no verified signer")
     before = payloads(source, standard=False)
     if ORIGIN not in before:
-        raise ValueError("expected an integrated LSPatch base APK")
+        raise ValueError("expected an integrated LSPatch APK")
+    # The pinned patcher embeds a separate origin.apk in each split. Preserve
+    # configuration assets verbatim. Only the base gets manifest edits.
+    if split_signer is not None and (before_certs != split_signer or extra_permissions):
+        raise ValueError("expected a configuration split signed like the base")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="nk-compat-") as tmp:
         tmp_dir = Path(tmp)
@@ -319,7 +324,8 @@ def repack(source: Path, destination: Path, *, java: Path, apksigner: Path, keys
             )
         if slim_outer:
             slimmed = tmp_dir / "slimmed.apk"
-            pruned = build_slim_standard_zip(source, slimmed, tmp_dir, manifest_override=manifest_override)
+            pruned = build_slim_standard_zip(source, slimmed, tmp_dir, manifest_override=manifest_override,
+                                             prune_outer_assets=split_signer is None)
             run([zipalign_bin, "-P", "16", "-f", "4", slimmed, aligned])
             slimmed.unlink(missing_ok=True)
         else:

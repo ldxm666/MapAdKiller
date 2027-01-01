@@ -57,13 +57,13 @@ python tools/build_payload.py --Version 2.4.4 --VersionCode 24408 --MinShellCode
 
 ### 免 Root 完整包
 
-将有权使用的原版 APK 和解开的 Play 四个分包分别放到下方输入路径。公开构建保留原应用的签名校验，安装验证与 DEX 回归分开记录。高德国内与百度这次只做本地构建回归。
+将有权使用的原版 APK 和解开的 Play 四个分包分别放到下方输入路径。公开构建保留原应用的签名校验，安装验证与 DEX 回归分开记录。两款高德和百度的内置构建仅用于本地排查。腾讯修订版通过参数同步设置内置模块的版本名和版本码，只修改临时副本，通用模块保持 24408。
 
 ```powershell
 $jar = 'output/.build-tools/lspatch-v1.2-487-release.jar'
 $jdk = @('--Java','D:/JDK/bin/java.exe','--Javac','D:/JDK/bin/javac.exe','--Jar','D:/JDK/bin/jar.exe')
 python tools/build_variant.py --Target amap --OriginalApk output/official/amap-play-17.06.0.2022-splits --OutputDirectory "$out/play" --ArtifactName Amap-Play-2.4.4-nonroot-embedded --LspatchJar $jar @jdk
-python tools/build_variant.py --Target tmap --OriginalApk output/official/tencent-11.9.0-official.apk --OutputDirectory "$out/tmap" --ArtifactName Tencent-2.4.4-nonroot-embedded.apk --LspatchJar $jar @jdk
+python tools/build_variant.py --Version 2.4.4-r1 --VersionCode 24409 --Target tmap --OriginalApk output/official/tencent-11.9.0-official.apk --OutputDirectory "$out/tmap" --ArtifactName Tencent-2.4.4-r1-nonroot-embedded.apk --LspatchJar $jar @jdk
 ```
 
 高德 Play 的 `base.apk`、`split_config.arm64_v8a.apk`、`split_config.xxxhdpi.apk`、`split_config.zh.apk` 必须使用同一签名。核对每个分包后，以不压缩的 ZIP 平铺四个文件，扩展名为 `.apks`。保留 LSPatch 许可证和来源说明。
@@ -71,7 +71,7 @@ python tools/build_variant.py --Target tmap --OriginalApk output/official/tencen
 ### 源码归档
 
 ```powershell
-python tools/build_source_zip.py --OutputZip "$out/MapAdKiller-2.4.4-source.zip"
+python tools/build_source_zip.py --OutputZip "$out/MapAdKiller-2.4.4-r1-source.zip"
 ```
 
 归档包含 `SOURCE_MANIFEST.json`。核对源码与标签一致后，把下载文件的 SHA-256 写入 `SHA256SUMS.txt`，主仓库和模块仓库各用一份清单。

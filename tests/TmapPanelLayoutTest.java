@@ -6,6 +6,8 @@ import android.os.Looper;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.RelativeLayout;
 import android.widget.TextView;
 import java.lang.reflect.*;
 import java.util.*;
@@ -15,6 +17,42 @@ import io.github.libxposed.api.XposedInterface;
 public final class TmapPanelLayoutTest {
     private static int checks;
     private static void check(boolean ok,String text){checks++;if(!ok)throw new AssertionError(text);}
+    public static final class Toolbar extends RelativeLayout {
+        final LinearLayout group;
+        Toolbar(Context c) {
+            super(c);
+            LinearLayout container = new LinearLayout(c);
+            container.setId(View.generateViewId());
+            group = new LinearLayout(c);
+            container.addView(group);
+            RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(96, 320);
+            lp.addRule(ALIGN_PARENT_RIGHT);
+            addView(container, lp);
+        }
+        public LinearLayout getLayerBtnGroup() { return group; }
+    }
+    private static void checkToolbar(Context c) throws Exception {
+        // The standalone module drops TmapEntry. Only the embedded build adds this UI.
+        Class<?> entry;
+        try { entry = Class.forName("org.navkit.tgeo.TmapEntry"); }
+        catch (ClassNotFoundException absent) { return; }
+        Method bind = entry.getMethod("bindToolBar", View.class, Boolean.class);
+        Toolbar bar = new Toolbar(c);
+        View plate = bar.getChildAt(0);
+        for (boolean dark : new boolean[]{false, false, true}) {
+            bind.invoke(null, bar, dark);
+            bar.measure(View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY));
+            bar.layout(0, 0, 720, 640);
+            check(bar.getChildCount() == 2, "single settings entry after rebind");
+            View settings = bar.getChildAt(1);
+            check(settings.getLeft() >= 0 && settings.getRight() < plate.getLeft()
+                  && settings.getTop() == plate.getTop(), "settings outside native button column");
+            check(settings.hasOnClickListeners() && settings.getWidth() > 0, "settings reachable");
+            check(plate.getRight() == 720 && plate.getHeight() == 320, "toolbar geometry unchanged");
+        }
+        System.out.println("TmapEntry side button verified");
+    }
     private static void cfg(Map<String,Object> values, String key, boolean value) throws Exception {
         values.put(key,value);Cfg.invalidate();
     }
@@ -82,6 +120,7 @@ public final class TmapPanelLayoutTest {
             Field f=Cfg.class.getDeclaredField(key);f.setAccessible(true);f.set(null,prefs);
         }
         Field emb=Cfg.class.getDeclaredField("embState");emb.setAccessible(true);emb.set(null,1);
+        checkToolbar(c);
         FrameLayout content=new FrameLayout(c);content.layout(0,0,500,1000);
         View background=new View(c);content.addView(background);background.layout(0,0,500,1000);
         FrameLayout row=new FrameLayout(c);content.addView(row);row.layout(0,50,500,250);

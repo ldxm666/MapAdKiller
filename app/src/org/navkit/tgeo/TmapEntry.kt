@@ -3,22 +3,23 @@ package org.navkit.tgeo
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.RelativeLayout
 import android.widget.TextView
 import org.navkit.core.FloatingConfig
 import org.navkit.core.FloatingController
 import org.navkit.core.UiKit
 
 /**
- * 腾讯地图免 root 内置版的<b>右上角 `ToolBar` 胶囊原生入口</b>：
- * 按宿主 `tool_bar.xml` 实测尺寸动态克隆同级按钮槽位（32×32dp 按钮、20×20dp 镂空图标、
- * 24×0.5dp 分隔线与上下对称 6dp 间距），同步宿主日夜色与原生 `setupItemPressState` 按压态；
- * 当宿主按钮全部隐藏时自动收起顶部分隔线，避免孤立横线。
+ * 腾讯地图内置版的设置入口。11.9 的定位键由另一层布局独立定位，
+ * 在短屏上会盖住工具栏第四格。将入口固定在工具栏左上侧，保留原生按钮的布局和触摸区域。
+ * 旧版没有可用的相对布局锚点时，仍使用原来的纵向槽位。
  */
 object TmapEntry {
 
@@ -50,6 +51,8 @@ object TmapEntry {
             val dividerSpec = sampleSiblingDivider(ctx, container, dark)
             val tintColor = sampleText?.currentTextColor
                 ?: if (dark) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
+
+            if (toolBar is RelativeLayout && bindSideEntry(toolBar, container, dark, iconSizeDp, tintColor)) return
 
             val prevNative = findLastVisibleNativeChild(container)
             val prevIsDivider = prevNative != null && isThinDivider(ctx, prevNative)
@@ -156,10 +159,7 @@ object TmapEntry {
             if (!applyPressState(toolBar, item)) {
                 UiKit.pressable(item, 0.92f)
             }
-            item.setOnClickListener {
-                FloatingConfig.ensureServiceFrom(it.context)
-                FloatingController.openEmbeddedPanel(it)
-            }
+            item.setOnClickListener(::openPanel)
 
             val itemLp = LinearLayout.LayoutParams(itemWidth, itemHeight).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -168,6 +168,48 @@ object TmapEntry {
             APPLIED_STATE[toolBar] = stateSig
         } catch (_: Throwable) {
         }
+    }
+
+    private fun openPanel(view: View) {
+        FloatingConfig.ensureServiceFrom(view.context)
+        FloatingController.openEmbeddedPanel(view)
+    }
+
+    private fun bindSideEntry(
+        bar: RelativeLayout, container: View, dark: Boolean, iconDp: Float, tint: Int
+    ): Boolean {
+        var plate = container
+        while (plate.parent !== bar) plate = plate.parent as? View ?: return false
+        if (plate.id == View.NO_ID) return false
+        val ctx = bar.context
+        val size = UiKit.dp(ctx, 40f)
+        val existing = bar.findViewWithTag<ImageView>(ICON_TAG)
+        val state = (tint.toLong() shl 32) or (size.toLong() shl 1) or (if (dark) 1L else 0L)
+        if (existing?.parent === bar && APPLIED_STATE[bar] == state &&
+            (existing.layoutParams as? RelativeLayout.LayoutParams)?.getRule(RelativeLayout.LEFT_OF) == plate.id
+        ) return true
+        val button = existing?.takeIf { it.parent === bar } ?: ImageView(ctx).apply {
+            tag = ICON_TAG
+            contentDescription = ENTRY_DESC
+            scaleType = ImageView.ScaleType.CENTER
+            isFocusable = true
+            elevation = UiKit.dpf(ctx, 2f)
+            UiKit.pressable(this, 0.92f)
+            setOnClickListener(::openPanel)
+        }
+        button.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(if (dark) 0xF22A2C31.toInt() else 0xF9FFFFFF.toInt())
+        }
+        button.setImageDrawable(FloatingController.createEntryIcon(ctx, iconDp, tint, tint))
+        val lp = RelativeLayout.LayoutParams(size, size).apply {
+            addRule(RelativeLayout.LEFT_OF, plate.id)
+            addRule(RelativeLayout.ALIGN_TOP, plate.id)
+            rightMargin = UiKit.dp(ctx, 8f)
+        }
+        if (button.parent == null) bar.addView(button, lp) else button.layoutParams = lp
+        APPLIED_STATE[bar] = state
+        return true
     }
 
     private class DividerSpec(val widthPx: Int, val heightPx: Int, val color: Int)

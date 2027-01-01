@@ -12,17 +12,19 @@
 
 </div>
 
-**[下载 v2.4.4](https://github.com/ldxm666/MapAdKiller/releases/tag/v2.4.4)** · [LSPosed 模块仓库](https://github.com/Xposed-Modules-Repo/io.github.ldxm666.mapadkiller/releases/tag/24408-2.4.4) · [更新记录](CHANGELOG.md) · [验证记录](docs/VALIDATION-2.4.4.md)
+**[腾讯内置版 v2.4.4-r1](https://github.com/ldxm666/MapAdKiller/releases/tag/v2.4.4-r1)** · [通用模块与原版地图 v2.4.4](https://github.com/ldxm666/MapAdKiller/releases/tag/v2.4.4) · [LSPosed 模块仓库](https://github.com/Xposed-Modules-Repo/io.github.ldxm666.mapadkiller/releases/tag/24408-2.4.4) · [更新记录](CHANGELOG.md) · [验证记录](docs/VALIDATION-2.4.4.md)
+
+> **请暂停安装高德 Play v2.4.4 内置版。** 已复现「我们检测到当前版本出现错误，请重新下载、安装」。[官方签名的原版四分包](https://github.com/ldxm666/MapAdKiller/releases/download/v2.4.4/amap-play-17.06.0.2022-official.apks)已验证可进入首页。换装前请先备份本地数据。
 
 ## 先选安装方式
 
 | 我的情况 | 下载与使用 |
 | --- | --- |
 | 已用 LSPosed 等支持 API 102 的框架 | 安装 [通用模块](https://github.com/ldxm666/MapAdKiller/releases/download/v2.4.4/Mapadkiller-lsp-v2.4.4.apk)，搭配原版地图。Android 8.0 起可用。 |
-| 免 Root，想装完整内置版 | 提供 [高德 Play 分包](https://github.com/ldxm666/MapAdKiller/releases/download/v2.4.4/Amap-Play-2.4.4-nonroot-embedded.apks) 和 [腾讯地图](https://github.com/ldxm666/MapAdKiller/releases/download/v2.4.4/Tencent-2.4.4-nonroot-embedded.apk)。Android 9.0 起，且须满足地图自身要求。两包均待整包安装验证。 |
+| 免 Root，想装完整内置版 | 下载 [腾讯地图 11.9.0 内置版 v2.4.4-r1](https://github.com/ldxm666/MapAdKiller/releases/download/v2.4.4-r1/Tencent-2.4.4-r1-nonroot-embedded.apk)。已在 Android 15 模拟器验证可从本站腾讯 v2.4.4 内置版覆盖安装。 |
 | 已用带「热更新」页的内置测试版 | 仅适用于兼容的 `24400–24407`。下载 [热更新文件](https://github.com/ldxm666/MapAdKiller/releases/download/v2.4.4/Mapadkiller-payload-v2.4.4.apk)，在地图内选「热更新 → 导入热更新文件」。校验后地图会重启，中断当前导航。 |
 
-**高德国内版和百度地图请用原版搭配模块。** 在保留应用原有校验的测试中，高德国内版曾提示重新安装，百度曾启动闪退。本次不提供这两款的完整内置包。高德 Play 版也未排除相同风险。
+**高德和百度请优先使用原版。** 已有兼容框架时可搭配通用模块。高德国内内置版曾提示重新安装，百度内置候选版仍会启动退出。下列原版下载保留官方签名。
 
 | 适配基线 | 高德国内 | 高德 Play | 百度 | 腾讯 |
 | --- | --- | --- | --- | --- |
@@ -42,7 +44,7 @@
 
 ## 地图内设置
 
-内置版可从悬浮球进入。关掉悬浮球后，高德从右上角「＋ → 净化设置」进入，腾讯从右上角工具栏底部进入。「悬浮窗」只调整地图内的入口和设置面板。下图和上图均为自绘示意，实际显示由设备和系统决定。
+内置版可从悬浮球进入。关掉悬浮球后，腾讯 v2.4.4-r1 可从右上角工具栏左侧的「净化设置」重新进入。旧版高德的入口在右上角「＋ → 净化设置」。「悬浮窗」只调整地图内的入口和设置面板。上下两图均为自绘示意，实际显示由设备和系统决定。
 
 ![内置版设置示意图，悬浮窗页调节悬浮球和面板，超级岛页选择平台与样式](docs/images/2.4.4/panel.png)
 
